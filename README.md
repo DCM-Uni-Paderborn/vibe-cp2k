@@ -1,5 +1,7 @@
 # vibe-cp2k
 
+[![Linux and macOS tests](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/actions/workflows/ci.yml/badge.svg)](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/actions/workflows/ci.yml)
+
 Generate and check CP2K inputs from XYZ coordinates, run MPI/OpenMP jobs and inspect electronic structure results in compatible vibyverse applications. Python 3.12 or later and a separate CP2K installation are required.
 
 ## Try a water molecule
@@ -92,6 +94,21 @@ The results hook builds `embedded.qvf` from the actual inactive and active orbit
 
 ## Verification
 
+GitHub Actions builds and installs the wheel on Ubuntu and macOS with Python 3.12.
+The numerical checks use parallel CP2K with Open MPI, public QVF sources and the
+public Viewer. They compare serial and parallel energies, integrate the molecular
+density and compare three MD frames with independent CP2K density cubes.
+To repeat these checks in a fresh environment with CP2K 2026.2 and its data files
+available, run the following from the repository root.
+
+```sh
+python -m pip install . -r integration/requirements-ci.txt
+python -m unittest discover -s tests
+(cd integration && python -m unittest test_models test_cell_api test_plugins.PluginTests test_portable)
+python integration/ci_cp2k.py
+```
+
+The full desktop suite additionally needs the proposed application interfaces and local fixtures.
 After installing the host interfaces, run `python -m unittest discover -s integration`
 with the local fixtures described above. For an independent check of portable MD output,
 run `python integration/local_portable.py`. This starts a two-rank, two-thread calculation,

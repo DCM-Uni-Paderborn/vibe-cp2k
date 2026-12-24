@@ -1,16 +1,17 @@
 """Exercise the portable QVF conversion and compare with independent CP2K density cubes."""
 
-import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import numpy as np
-from local_matrix import h2o, structure
 from qvf.convert import _validated
 from vibeviewer.qvf import QVFReader
+from water_case import water
 
+from vibe_cp2k.core import Structure
 from vibe_cp2k.evaluate import Request, evaluate, resolve
 from vibe_cp2k.generator import build
 
@@ -39,8 +40,56 @@ def check_ao(reader, sid):
     np.testing.assert_allclose(dm, dm.swapaxes(-1, -2).conj(), atol=1.0e-12)
 
 
-def check(folder):
-    st = structure("OHH", h2o + np.asarray([2.4, 1.9, 1.8]), 4.7)
+CLI = Path(sys.executable).with_name("vibe-cp2k")
+
+
+def run_cp2k(folder, ranks, threads):
+    """Check that the requested parallel layout reached CP2K."""
+    subprocess.run([CLI, "--check", "-i", "calculation.inp"], cwd=folder, check=True, timeout=90)
+    try:
+        subprocess.run(
+            [CLI, "--mpi", str(ranks), "--omp", str(threads)],
+            cwd=folder,
+            check=True,
+            timeout=300,
+        )
+    except subprocess.SubprocessError:
+        output = folder / "calculation.out"
+        if output.exists():
+            print(output.read_text(errors="replace")[-2000:])
+        raise
+    log = (folder / "calculation.out").read_text()
+    for label, count in [
+        ("Total number of message passing processes", ranks),
+        ("Number of threads for this process", threads),
+    ]:
+        match = re.search(rf"GLOBAL\| {label}\s+(\d+)", log)
+        assert match and int(match[1]) == count, (label, count)
+    assert "PROGRAM ENDED AT" in log and "SCF run converged" in log
+    assert "SCF run NOT converged" not in log
+    print(f"CP2K confirmed {ranks} MPI ranks and {threads} threads per rank")
+    return log
+
+
+def orbital_density(reader, section, grid):
+    """Public Viewer 4.1.8 evaluates individual Bloch sums normalized over the BvK cell."""
+    data = reader.read_wavefunction_bloch(section.id)
+    np.testing.assert_array_equal(data.mesh, [2, 1, 1])
+    np.testing.assert_allclose(data.weights, [0.5, 0.5])
+    assert data.n_spin == 1
+    rho = np.zeros((grid,) * 3)
+    for k, spin, band in np.argwhere(data.occupations > 0):
+        req = Request(field="mo", kpoint=k + 1, orbital=band + 1, component="magnitude", grid=grid)
+        _, amplitude, _ = evaluate(reader, section, req)
+        rho += data.weights[k] * data.occupations[k, spin, band] * amplitude**2
+    return rho * np.prod(data.mesh)
+
+
+def check(folder, *, threads=2, individual_orbitals=False):
+    atoms = water().atoms
+    for atom in atoms:
+        atom.position[:] += [2.4, 1.9, 1.8]
+    st = Structure(atoms, (True,) * 3, np.eye(3) * 4.7)
     settings = {
         "run": "MD",
         "ensemble": "NVE",
@@ -56,24 +105,7 @@ def check(folder):
         "&E_DENSITY_CUBE ON\n STRIDE 2 2 2\n &EACH\n MD 1\n &END EACH\n &END E_DENSITY_CUBE\n &MO_KP ON",
     )
     (folder / "calculation.inp").write_text(inp)
-    with (folder / "run.log").open("w") as log:
-        subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "from vibe_cp2k.runtime import main;main()",
-                "--mpi",
-                "2",
-                "--omp",
-                "2",
-            ],
-            cwd=folder,
-            env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
-            check=True,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            timeout=240,
-        )
+    run_cp2k(folder, 2, threads)
     out = folder / "calculation-pos-1.qvf"
     assert out.exists() and not list(folder.glob("calculation-orbitals-*.qvf"))
     _validated(out)
@@ -90,7 +122,10 @@ def check(folder):
                 for _ in range(atoms):
                     next(f)
                 ref = np.fromstring(f.read(), sep=" ").reshape(shape)
-            _, rho, _ = evaluate(reader, wf, Request(grid=shape[0] + 1))
+            if individual_orbitals:
+                rho = orbital_density(reader, wf, shape[0] + 1)
+            else:
+                _, rho, _ = evaluate(reader, wf, Request(grid=shape[0] + 1))
             relative = np.linalg.norm(rho[:-1, :-1, :-1] - ref) / np.linalg.norm(ref)
             print("step", i, "relative density error", relative)
             assert relative < 3.0e-5

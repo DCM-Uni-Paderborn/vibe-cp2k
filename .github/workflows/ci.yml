@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Python 3.12 and CP2K on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      VECLIB_MAXIMUM_THREADS: "1"
+      MPLBACKEND: Agg
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            integration/requirements-ci.txt
+
+      - name: Check formatting and lint
+        run: |
+          python -m pip install build twine 'ruff>=0.16'
+          ruff format --check vibe_cp2k integration tests
+          ruff check vibe_cp2k integration tests
+
+      - name: Build and verify the source distribution and wheel
+        run: |
+          python -m build
+          python -m twine check --strict dist/*
+          python -m pip install dist/*.whl
+          python -m pip check
+
+      - name: Test the installed wheel without desktop packages
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -I -m unittest discover -v -s "$GITHUB_WORKSPACE/tests"
+          vibe-cp2k --version
+          test "$(vibe-cp2k --version)" = "vibe-cp2k $(python -c 'from importlib.metadata import version; print(version("vibe-cp2k"))')"
+
+      - name: Install parallel CP2K and Open MPI
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          fi
+          brew install --force-bottle cp2k
+          cp2k="$(brew --prefix cp2k)"
+          mpi="$(brew --prefix open-mpi)/bin/mpirun"
+          "$cp2k/bin/cp2k.psmp" --version
+          "$mpi" --version
+          {
+            echo "CP2K_EXECUTABLE=$cp2k/bin/cp2k.psmp"
+            echo "CP2K_DATA_DIR=$cp2k/share/cp2k/data"
+            echo "CP2K_MPIEXEC=$mpi"
+          } >> "$GITHUB_ENV"
+
+      - name: Test the XML catalogue and input generator
+        working-directory: integration
+        run: |
+          vibe-cp2k --capabilities
+          python -m unittest -v test_models
+
+      - name: Install public QVF and Viewer sources
+        run: |
+          python -m pip install -r integration/requirements-ci.txt
+          python -m pip check
+
+      - name: Test public plugin interfaces and portable conversion
+        working-directory: integration
+        run: python -m unittest -v test_cell_api test_plugins.PluginTests test_portable
+
+      - name: Check serial and parallel energies, QVF matrices and densities
+        run: python -u integration/ci_cp2k.py

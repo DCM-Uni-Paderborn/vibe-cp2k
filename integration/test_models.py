@@ -2,7 +2,7 @@
 
 import unittest
 
-from test_editor import water
+from water_case import water
 
 from vibe_cp2k import schema
 from vibe_cp2k.fields import GRID, MODELS, NDDO, RUN_ALIASES, installed_fields

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
-from test_editor import water
+from water_case import water
 
 from vibe_cp2k.bloch import Rows
 from vibe_cp2k.generator import build

@@ -1,0 +1,3 @@
+# The CP2K cell and run importers landed after the qvf-writer 0.12.2 tag.
+qvf-writer[validate] @ https://codeload.github.com/vibyverse/qvf/tar.gz/5e228bca2450f5f72d25efe75dd2a239a327a6a8#sha256=a0ddd9ef5eb16eefd8599d681caf02006ba9d6663f951f71d327d476811d1d6d&subdirectory=python
+vibeviewer @ https://vibyverse.com/updates/vibe-viewer/releases/4.1.8/vibe-viewer-4.1.8-source.tar.gz#sha256=c94c726656c4fa75ae736a8c15178359f79166c4bcd560a259d4412f38f62c58
