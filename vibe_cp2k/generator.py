@@ -289,11 +289,24 @@ def electronic(o, symbols, axes, charge, mult):
     elif o.k_reduction != "Full grid":
         raise ValueError("Enter k points or choose Full grid")
     inline_spinors = False
-    if soc and export != "Off":
-        from .schema import MO_KP_SPINORS, catalog
+    legacy_molden = False
+    if export != "Off":
+        from .schema import ENGINE, MO_KP_SPINORS, catalog
 
-        inline_spinors = MO_KP_SPINORS in catalog()["paths"]
-    scf = scf_section(o, bloch_virtual=-1 if soc else virtual if o.kmesh else 0)
+        # Offline generation targets the current input format. With an installed
+        # executable, follow its actual print keys, including older releases.
+        if ENGINE.is_file():
+            paths = catalog()["paths"]
+            if o.kmesh and "FORCE_EVAL/DFT/PRINT/MO_KP/AO_EXPORT_TYPE" not in paths:
+                raise ValueError(
+                    "This CP2K lacks MO_KP export. Set wavefunction output to Off or select a newer CP2K."
+                )
+            legacy_molden = not o.kmesh and "FORCE_EVAL/DFT/PRINT/MO_MOLDEN/NLUMO" not in paths
+            inline_spinors = soc and MO_KP_SPINORS in paths
+        if legacy_molden and virtual and o.scf == "OT":
+            raise ValueError("Virtual orbitals with this MO_MOLDEN require diagonalization")
+    extra_mos = virtual if o.kmesh or legacy_molden else 0
+    scf = scf_section(o, bloch_virtual=-1 if soc else extra_mos)
     vdw = ""
     if o.dispersion != "None":
         pair = section(
@@ -311,12 +324,13 @@ def electronic(o, symbols, axes, charge, mult):
             section(
                 "MO_KP ON" if o.kmesh else "MO_MOLDEN ON",
                 "FILENAME " + file,
-                "UNIT BOHR",
+                "" if legacy_molden else "UNIT BOHR",
                 "NDIGITS 16",
                 "SPINORS T" if soc and inline_spinors else "",
-                "AO_EXPORT_TYPE GTO_BASIS"
-                if o.kmesh
-                else f"GTO_KIND SPHERICAL\nMARK_GHOST T\nWRITE_CELL T\nWRITE_PSEUDO T\nNLUMO {virtual}",
+                "AO_EXPORT_TYPE GTO_BASIS" if o.kmesh else "GTO_KIND SPHERICAL",
+                ""
+                if o.kmesh or legacy_molden
+                else f"MARK_GHOST T\nWRITE_CELL T\nWRITE_PSEUDO T\nNLUMO {virtual}",
                 section("EACH", "MD 1") if md else "",
             )
         )

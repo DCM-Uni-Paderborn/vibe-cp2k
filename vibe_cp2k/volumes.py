@@ -144,6 +144,48 @@ def add_sections(builder, base, extra, label):
     return attached
 
 
+# CP2K builds with fixed-width Fortran output may fill a whole column with
+# a negative number. Separate adjacent columns without touching exponent signs.
+_CUBE_BOUNDARY = re.compile(r"([EeDd][+-][0-9]{2,3})(?=[+-](?:[0-9]|\.[0-9]))")
+
+
+def cube_values(text):
+    return _CUBE_BOUNDARY.sub(r"\1 ", text)
+
+
+def import_grid(path, destination, quickstep, **options):
+    try:
+        return import_cube(path, destination, **options)
+    except ValueError:
+        # Keep QVF in charge of all validation. Retry only when a CP2K
+        # scalar grid actually contains touching columns. Preserve the source.
+        if not quickstep or Path(path).stat().st_size > 64 * 1024**2:
+            raise
+        with tempfile.TemporaryDirectory(prefix="cp2k-cube-") as work:
+            fixed = Path(work) / "field.cube"
+            changed = False
+            with Path(path).open(encoding="utf-8") as src, fixed.open("w", encoding="utf-8") as out:
+                header = [src.readline() for _ in range(6)]
+                if not header[2].split():
+                    raise
+                count = int(header[2].split()[0])
+                if count <= 0:
+                    raise
+                out.writelines(header)
+                for _ in range(count):
+                    line = src.readline()
+                    if not line:
+                        raise
+                    out.write(line)
+                for line in src:
+                    row = cube_values(line)
+                    changed |= row != line
+                    out.write(row)
+            if not changed:
+                raise
+            return import_cube(fixed, destination, **options)
+
+
 def cube_field(path, destination, quantity, axes, format_name):
     if axes not in AXES:
         raise ValueError("Select the periodic axes of this grid")
@@ -170,9 +212,10 @@ def cube_field(path, destination, quantity, axes, format_name):
         quantity = next((v for pattern, v in patterns if pattern in title), "Other scalar field")
     if quantity not in QUANTITIES:
         raise ValueError("Unknown cube field kind")
-    import_cube(
+    import_grid(
         path,
         destination,
+        quickstep,
         kind=QUANTITIES[quantity],
         periodic=tuple(a in axes for a in "XYZ"),
         includes_endpoint=not quickstep and format_name != "Grid without endpoint",

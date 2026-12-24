@@ -37,6 +37,19 @@ class Portable(unittest.TestCase):
             self.assertNotIn("&QVF", inp)
             self.assertEqual("VIBE_CP2K DENSITY_MATRIX" in inp, writer.endswith("matrix"))
 
+    def test_older_molden_export(self):
+        with patch(
+            "vibe_cp2k.schema.catalog",
+            return_value={"paths": {"FORCE_EVAL/DFT/PRINT/MO_MOLDEN/GTO_KIND": 0}},
+        ):
+            text = build(water(), {"wavefunction": "Occupied + 3 virtual"})
+            self.assertIn("ADDED_MOS 3", text)
+            self.assertIn("GTO_KIND SPHERICAL", text)
+            for key in ("UNIT BOHR", "NLUMO", "WRITE_PSEUDO", "WRITE_CELL", "MARK_GHOST"):
+                self.assertNotIn(key, text)
+            with self.assertRaisesRegex(ValueError, "diagonalization"):
+                build(water(), {"wavefunction": "Occupied + 3 virtual", "scf": "OT"})
+
     def test_inline_spinors(self):
         block = """# BEGIN_SPINORS ikp = 1
 # SPINOR_EIGENVALUES

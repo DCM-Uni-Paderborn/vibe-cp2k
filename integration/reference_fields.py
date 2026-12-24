@@ -13,6 +13,7 @@ from water_case import water
 from vibe_cp2k.core import Atom, Structure
 from vibe_cp2k.evaluate import Request, evaluate
 from vibe_cp2k.generator import build
+from vibe_cp2k.volumes import cube_values
 
 
 def read_cube(folder, pattern):
@@ -24,7 +25,9 @@ def read_cube(folder, pattern):
         axes = np.array([next(stream).split() for _ in range(3)], float)
         for _ in range(int(count)):
             next(stream)
-        ref = np.fromstring(stream.read(), sep=" ").reshape(tuple(axes[:, 0].astype(int)))
+        ref = np.fromstring(cube_values(stream.read()), sep=" ").reshape(
+            tuple(axes[:, 0].astype(int))
+        )
     return np.array(origin, float), axes[:, 1:], ref
 
 
@@ -54,6 +57,10 @@ def molecule(folder, radical):
     with QVFReader(folder / "calculation.qvf") as reader:
         wf = reader.get_section("wf")
 
+        (density,) = [section for section in reader.sections if section.kind == "volume.density"]
+        _, _, expected = read_cube(folder, "ELECTRON_DENSITY")
+        np.testing.assert_allclose(reader.read_volume_data(density.id), expected, rtol=1e-6, atol=0)
+
         def compare(field, pattern, **kwargs):
             grid, values, _ = evaluate(reader, wf, Request(field, 115, **kwargs))
             return compare_cube(
@@ -69,14 +76,19 @@ def molecule(folder, radical):
 
 
 def spinors(folder):
-    # Compare one occupied SOC state. The components are in the structure's Cartesian frame.
+    # The two time-reversed k points are degenerate. CP2K can select either
+    # one for the HOMO cube. Use that same k point for all four components.
+    points = [k for k in (1, 2) if (folder / f"calculation-SPINOR_K{k}_8_N-1_0.cube").is_file()]
+    assert points, "Missing CP2K spinor density cube for occupied band 8"
+    kpoint = points[0]
+    print("Comparing CP2K spinor 8 at k point", kpoint, flush=True)
     with QVFReader(folder / "calculation.qvf") as reader:
         wf = reader.get_section("wf")
         for key, component in zip("NXYZ", ("density", "mx", "my", "mz"), strict=True):
             grid, values, _ = evaluate(
-                reader, wf, Request("spinor", 46, orbital=8, kpoint=2, component=component)
+                reader, wf, Request("spinor", 46, orbital=8, kpoint=kpoint, component=component)
             )
-            ref = reference(folder, f"SPINOR_K2_8_{key}", grid)
+            ref = reference(folder, f"SPINOR_K{kpoint}_8_{key}", grid)
             assert np.linalg.norm(ref) > 1.0e-8
             error = np.linalg.norm(values - ref) / np.linalg.norm(ref)
             print("Spinor", key, "relative L2", error, flush=True)

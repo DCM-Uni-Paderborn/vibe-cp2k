@@ -14,6 +14,7 @@ from vibe_cp2k.evaluate import Request, evaluate, resolve
 from vibe_cp2k.generator import build
 from vibe_cp2k.runtime import SUITE
 from vibe_cp2k.trajectory import pack
+from vibe_cp2k.volumes import cube_values
 
 
 def run(folder, inp):
@@ -80,7 +81,7 @@ def check(folder):
                 shape = tuple(int(next(f).split()[0]) for _ in range(3))
                 for _ in range(atoms):
                     next(f)
-                ref = np.fromstring(f.read(), sep=" ").reshape(shape)
+                ref = np.fromstring(cube_values(f.read()), sep=" ").reshape(shape)
             _, rho, _ = evaluate(reader, wf, Request(grid=shape[0] + 1))
             relative = np.linalg.norm(rho[:-1, :-1, :-1] - ref) / np.linalg.norm(ref)
             print("step", step, "relative density error", relative)

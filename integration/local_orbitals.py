@@ -10,6 +10,7 @@ from local_reports import run, w
 from vibeviewer.qvf import GridData, QVFReader
 from vibeviewer.renderers.wavefunction import WavefunctionRenderer, _MolecularBox
 
+from vibe_cp2k.volumes import cube_values
 from vibe_cp2k.wavefunction import convert
 
 
@@ -22,7 +23,7 @@ def cube(path):
         for _ in range(int(atom_count)):
             next(stream)
         shape = tuple(map(int, axes[:, 0]))
-        values = np.fromstring(stream.read(), sep=" ").reshape(shape)
+        values = np.fromstring(cube_values(stream.read()), sep=" ").reshape(shape)
     np.testing.assert_array_equal(np.array(origin, float), np.zeros(3))
     step = axes[:, 1:]
     np.testing.assert_array_equal(step, np.eye(3) * step[0, 0])

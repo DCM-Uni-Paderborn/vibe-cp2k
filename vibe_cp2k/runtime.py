@@ -293,6 +293,8 @@ def capabilities():
         "data": str(DATA),
         "data_available": (DATA / "BASIS_MOLOPT").is_file(),
         "quickstep_soc": "FORCE_EVAL/DFT/&SOC" in paths,
+        "mo_molden_nlumo": "FORCE_EVAL/DFT/PRINT/MO_MOLDEN/NLUMO" in paths,
+        "mo_kp_export": "FORCE_EVAL/DFT/PRINT/MO_KP/AO_EXPORT_TYPE" in paths,
         "mo_kp_spinors": "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS" in paths,
         "spinor_executable": str(spinor_engine() or ENGINE)
         if "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS" in paths

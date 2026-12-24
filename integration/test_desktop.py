@@ -4,21 +4,62 @@ import os
 import unittest
 from importlib.metadata import entry_points
 from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
+import numpy as np
 from vibesketcher.document import Conformer, JobSpec, Species
 from vibesketcher.inputs import get_writer, register, writers
 from vibeviewer.input_generators import get_input_generator
 from vibeviewer.input_writers import InputSettings
+from vibeviewer.qvf import QVFReader
 from vibeviewer.renderer_plugins import plugin_kinds
 from water_case import water
 
 from vibe_cp2k.diagnostics import installation
 from vibe_cp2k.extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
 from vibe_cp2k.runtime import check_text
+from vibe_cp2k.volumes import cube_field
 
 
 class Desktop(unittest.TestCase):
+    def test_fixed_width_cp2k_cube(self):
+        # A negative value can occupy an entire 13-character Fortran column.
+        text = """-Quickstep-
+ ELECTRON DENSITY
+ 1 0 0 0
+ 2 1 0 0
+ 2 0 1 0
+ 2 0 0 1
+ 1 1 0 0 0
+-0.71677E-017-0.75463E-017 0.45646E-017-0.61975E-017-0.51510E-017-0.33588E-017
+ 0.19211E-002-0.11861E-002
+"""
+        expected = [
+            -0.71677e-17,
+            -0.75463e-17,
+            0.45646e-17,
+            -0.61975e-17,
+            -0.51510e-17,
+            -0.33588e-17,
+            0.19211e-2,
+            -0.11861e-2,
+        ]
+        with TemporaryDirectory() as work:
+            cube = Path(work) / "field.cube"
+            dest = Path(work) / "field.qvf"
+            cube.write_text(text)
+            self.assertEqual(cube_field(cube, dest, "Auto", "NONE", "Auto"), "Electron density")
+            self.assertEqual(cube.read_text(), text)
+            with QVFReader(dest) as reader:
+                np.testing.assert_allclose(
+                    reader.read_volume_data("volume").ravel(), expected, rtol=1e-6, atol=0
+                )
+            cube.write_text(text.replace("-0.11861E-002", ""))
+            with self.assertRaises(ValueError):
+                cube_field(cube, Path(work) / "invalid.qvf", "Auto", "NONE", "CP2K")
+
     def test_installed_interfaces(self):
         info = installation()
         features = info["features"]

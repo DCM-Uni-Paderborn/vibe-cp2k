@@ -16,6 +16,7 @@ from vibe_cp2k.archive import validate_archive
 from vibe_cp2k.core import Structure
 from vibe_cp2k.evaluate import Request, evaluate, resolve
 from vibe_cp2k.generator import build
+from vibe_cp2k.volumes import cube_values
 
 
 def check_ao(reader, sid):
@@ -148,7 +149,7 @@ def check(folder, *, threads=2, individual_orbitals=False):
                 shape = tuple(int(next(f).split()[0]) for _ in range(3))
                 for _ in range(atoms):
                     next(f)
-                ref = np.fromstring(f.read(), sep=" ").reshape(shape)
+                ref = np.fromstring(cube_values(f.read()), sep=" ").reshape(shape)
             if individual_orbitals:
                 rho = orbital_density(reader, wf, shape[0] + 1)
             else:

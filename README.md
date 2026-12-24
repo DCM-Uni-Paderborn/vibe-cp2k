@@ -56,6 +56,9 @@ Select **Portable** in the Sketcher or Viewer. CP2K produces its usual
 `MO_MOLDEN` or `MO_KP` files. After a successful job the CLI and the queue use the same
 conversion code. The optional QVF conversion requires a compatible Viewer and qvf-writer
 in the environment that runs the job. CP2K itself has no QVF dependency.
+For CP2K 2026.1 the generator uses the older molecular Molden syntax and requests
+virtual orbitals through SCF diagonalization. K-point export needs a CP2K build with
+`MO_KP`. Check `mo_kp_export` and `mo_molden_nlumo` with `--doctor`.
 Use `--no-qvf` to skip automatic post-processing on a direct CLI run. Use a fresh job
 directory for each calculation. Existing archives and CP2K raw files are preserved.
 
