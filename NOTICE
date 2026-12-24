@@ -1,0 +1,10 @@
+vibe-cp2k
+
+The original Python package, tests and documentation are licensed under
+Apache-2.0. See LICENSE.
+
+vibe_cp2k/sketch_panel.js is adapted from web/src/inputs.ts in
+vibesketcher 0.8.14. The modified file remains under MPL-2.0.
+See LICENSE-MPL-2.0 for the original copyright and license.
+The corresponding source is distributed in the wheel and is also at
+https://github.com/DCM-Uni-Paderborn/vibe-cp2k/tree/main/vibe_cp2k

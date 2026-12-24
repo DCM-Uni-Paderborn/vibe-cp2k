@@ -1,0 +1,170 @@
+"""Register as a Sketcher writer. Preserve the native species, job and run model."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from .core import Atom, Structure
+from .generator import build, integer
+from .inputs import prepare
+from .runtime import Plan
+
+TASKS = {"sp": "single_point", "opt": "optimization", "freq": "frequencies"}
+
+
+def parameters(spec):
+    data = getattr(spec, "engine_settings", None)
+    if data is not None:
+        if set(data) != {"cp2k"}:
+            raise ValueError("Select CP2K settings for this calculation")
+        return data["cp2k"]
+    return getattr(spec, "cp2k", None)
+
+
+def writer():
+    """Load the writer only once Sketcher has initialized its registry."""
+    from vibesketcher.document import JobSpec
+    from vibesketcher.inputs.base import InputFile, InputWriter, first_conformer, needs_conformer
+
+    extended = "engine_settings" in JobSpec.model_fields
+
+    class CP2KWriter(InputWriter):
+        name = "cp2k"
+        title = "CP2K"
+        periodic = True
+        panel_api = launch_api = 1
+        legacy_settings = True
+
+        @staticmethod
+        def routes(router, entry):
+            from .sketch_routes import routes
+
+            routes(router, entry)
+
+        @staticmethod
+        def module():
+            return Path(__file__).with_name("sketch_panel.js").read_text()
+
+        @staticmethod
+        def staged_name(filename):
+            return "calculation.inp"
+
+        @staticmethod
+        def launch(folder, runner, name, spec, ranks, minutes):
+            return submit_job(folder, runner, name, spec, ranks, minutes)
+
+        description = (
+            "CP2K (Quickstep, FIST, QM/MM, EIP, NNP and native templates)"
+            if extended
+            else "CP2K Quickstep (GPW)"
+        )
+        tasks = frozenset(TASKS)
+        if extended:
+            tasks |= {"energy_force", "md", "pint", "cell_opt", "external"}
+        fields = frozenset({"method", "basis", "resources"} if extended else {"method", "basis"})
+
+        def _refusals(self, species, spec):
+            reasons = needs_conformer(self.name, species)
+            if not reasons and spec.task in self.tasks:
+                try:
+                    self._render(species, spec)
+                except (ValueError, KeyError) as exc:
+                    reasons.append(str(exc))
+            return reasons
+
+        def _render(self, species, spec):
+            conf = first_conformer(species)
+            if not extended:
+                from .extensions import quickstep
+
+                structure = Structure(
+                    [
+                        Atom(symbol, np.array(pos))
+                        for symbol, pos in zip(conf.symbols, conf.xyz_angstrom, strict=True)
+                    ]
+                )
+                text = quickstep(
+                    structure,
+                    TASKS[spec.task],
+                    spec.method,
+                    spec.basis,
+                    species.charge,
+                    species.multiplicity,
+                )
+                return [InputFile(f"{species.id}.inp", text, "text/plain")]
+
+            from vibeviewer.elements import SYMBOL_TO_Z
+            from vibeviewer.input_writers import InputSettings
+            from vibeviewer.qvf import Atom as ViewerAtom
+            from vibeviewer.qvf import StructureData
+
+            atoms = [
+                ViewerAtom(symbol, np.array(pos), SYMBOL_TO_Z[symbol])
+                for symbol, pos in zip(conf.symbols, conf.xyz_angstrom, strict=True)
+            ]
+            structure = StructureData(atoms, (False, False, False), None, None)
+            if parameters(spec) is not None:
+                text = render(structure, spec, species.charge, species.multiplicity)
+                return [InputFile(f"{species.id}.inp", text, "text/plain")]
+            if spec.task not in TASKS:
+                raise ValueError("This task requires a CP2K specification")
+            settings = InputSettings(
+                program="CP2K",
+                method=spec.method or "",
+                basis=spec.basis or "",
+                task=TASKS[spec.task],
+                charge=species.charge,
+                multiplicity=species.multiplicity,
+            )
+            bundle = prepare(structure, settings)
+            return [InputFile(f"{species.id}.inp", bundle.files[bundle.primary], "text/plain")]
+
+    return CP2KWriter()
+
+
+def submit_job(folder, runner, name, spec, ranks, minutes):
+    from vibeviewer import vq_client
+
+    cpus = spec.resources.nprocs if spec.resources else 1
+    per_core = spec.resources.maxcore_mb if spec.resources else None
+    if parameters(spec) is not None and ranks != integer(parameters(spec).get("mpi", 1)):
+        raise ValueError("MPI rank count differs from the generated CP2K input")
+    if ranks < 1 or cpus % ranks:
+        raise ValueError("Requested CPUs must be divisible by the number of MPI ranks")
+    plan = Plan(ranks, cpus // ranks, per_core * cpus if per_core else 4000, minutes)
+    return plan.submit(vq_client.backend(), runner, folder, "vibe-sketcher", name)
+
+
+def render(structure, spec, charge, mult):
+    values = dict(parameters(spec) or {})
+    ranks = values.pop("mpi", 1)
+    return build(structure, values, charge=charge, mult=mult, ranks=ranks)
+
+
+def periodic(solid, spec, minutes, submit):
+    if any(s.occupancy != 1 or s.disorder_group for s in solid.sites):
+        raise ValueError("Resolve disorder and partial site occupancies before a CP2K calculation")
+    cell = np.asarray(solid.lattice_angstrom, dtype=float)
+    atoms = [Atom(s.symbol, np.asarray(s.fractional) @ cell) for s in solid.sites]
+    structure = Structure(atoms, solid.pbc, cell)
+    text = render(structure, spec, solid.charge or 0, solid.multiplicity or 1)
+    if not submit:
+        return {"text": text}
+    from vibeviewer import vq_client
+
+    runner = (vq_client.backend().programs().get("cp2k") or {}).get("binary")
+    if not runner:
+        raise ValueError("Register the local CP2K launcher in vq")
+    with TemporaryDirectory(prefix="vibe-cp2k-") as directory:
+        folder = Path(directory)
+        (folder / "calculation.inp").write_text(text)
+        job = submit_job(
+            folder,
+            runner,
+            "cp2k-" + solid.id,
+            spec,
+            integer((parameters(spec) or {}).get("mpi", 1)),
+            minutes,
+        )
+    return {"job": job}

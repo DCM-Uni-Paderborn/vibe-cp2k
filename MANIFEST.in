@@ -1,0 +1,3 @@
+include README.md PLUGIN.md
+recursive-include examples *.xyz *.json *.inp
+recursive-include tests *.py

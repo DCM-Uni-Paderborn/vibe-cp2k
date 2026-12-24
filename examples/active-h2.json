@@ -1,0 +1,11 @@
+{
+  "electronic": "GAPW",
+  "ae_basis": "6-31G*",
+  "run": "ENERGY",
+  "active": "vibe-qc FCI",
+  "as_selection": "Manual",
+  "as_electrons": 2,
+  "as_indices": "1 2",
+  "box": "8 8 8",
+  "cutoff": 300
+}

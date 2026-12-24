@@ -1,0 +1,455 @@
+"""One local allocation for MPI ranks and their OpenMP teams."""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from .discovery import commands, data_dir, mpi_command
+
+SUITE = Path(os.environ.get("VIBYVERSE_HOME", Path(sys.prefix).parent))
+LOCAL = (SUITE / "vibyverse-suite.json").exists()
+
+
+def tool(key, name, installed):
+    value = os.environ.get(key)
+    if value:
+        return Path(shutil.which(value) or value).expanduser().absolute()
+    if LOCAL and installed.is_file():
+        return installed
+    return Path(shutil.which(name) or name).absolute()
+
+
+AVAILABLE = commands(SUITE, LOCAL)
+ENGINE = AVAILABLE[0] if AVAILABLE else Path(sys.prefix) / "bin/cp2k"
+MPI = tool(
+    "CP2K_MPIEXEC",
+    "mpirun" if shutil.which("mpirun") else "mpiexec",
+    Path("/opt/homebrew/bin/mpirun"),
+)
+PROJECT = SUITE.parent.parent
+SOURCE = Path(
+    os.environ.get(
+        "CP2K_SOURCE_DIR",
+        PROJECT
+        / ("src/cp2k-qvf" if LOCAL and (PROJECT / "src/cp2k-qvf").is_dir() else "src/cp2k-master"),
+    )
+)
+
+
+def limits():
+    path = Path.home() / ".config/vq/config.toml"
+    if not LOCAL or not path.is_file():
+        return (os.cpu_count() or 1), 2**31 - 1
+    with path.open("rb") as f:
+        daemon = tomllib.load(f)["daemon"]
+    return daemon["max_cpus"], daemon["max_mem_mb"]
+
+
+DATA = data_dir(ENGINE, SUITE, LOCAL)
+SIRIUS = Path(
+    os.environ.get(
+        "CP2K_SIRIUS_EXECUTABLE",
+        (SUITE / "libexec/cp2k-magnetic/cp2k.psmp" if ENGINE == SUITE / "bin/cp2k" else ENGINE)
+        if (SUITE / "libexec/cp2k-magnetic").is_dir() or os.environ.get("CP2K_EXECUTABLE")
+        else SUITE / "libexec/cp2k-sirius/bin/cp2k.psmp",
+    )
+)
+TORCH = Path(
+    os.environ.get(
+        "CP2K_TORCH_EXECUTABLE", SUITE / "libexec/cp2k-torch/cp2k.psmp" if LOCAL else ENGINE
+    )
+)
+
+
+def engine(inp):
+    text = Path(inp).read_text()
+    if re.search(r"(?im)^\s*METHOD\s+SIRIUS\b", text):
+        candidate = SIRIUS if os.access(SIRIUS, os.X_OK) else ENGINE
+        flags = subprocess.check_output([str(candidate), "--version"], text=True)
+        if not re.search(r"(?im)^\s*cp2kflags:.*\bsirius\b", flags):
+            raise ValueError("This CP2K build has no SIRIUS. Select CP2K_SIRIUS_EXECUTABLE.")
+        return candidate
+    if re.search(r"(?im)^\s*&(DEEPMD|MACE|NEQUIP|ALLEGRO|SKALA)\b", text):
+        if not os.access(TORCH, os.X_OK):
+            raise ValueError("The CP2K build with LibTorch is missing")
+        for model in re.findall(r"(?im)^\s*POT_FILE_NAME[ \t]+([^\s#!]+)", text):
+            if "$" not in model and not any(
+                (d / model).is_file() for d in (Path(inp).parent, DATA)
+            ):
+                raise ValueError(f"Model file not found: {model}")
+        return TORCH
+    return ENGINE
+
+
+def preflight(directory, filename="calculation.inp"):
+    from .active import selected
+    from .editor import compatibility
+
+    text = (Path(directory) / filename).read_text()
+    compatibility(text)
+    selected(text)
+    exe = engine(Path(directory) / filename)
+    try:
+        run = subprocess.run(
+            [str(exe), "-c", "-i", str(filename)],
+            check=False,
+            cwd=directory,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            timeout=45,
+            env=dict(
+                os.environ, CP2K_DATA_DIR=str(DATA), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1"
+            ),
+        )
+    except subprocess.TimeoutExpired as e:
+        raise ValueError("CP2K input check timed out") from e
+    if run.returncode:
+        lines = run.stdout.splitlines()
+        abort = next((i for i, v in enumerate(lines) if "[ABORT]" in v), 0)
+        detail = " ".join(v.strip(" *") for v in lines[abort : abort + 10])
+        raise ValueError("CP2K input check failed: " + detail[:600])
+
+
+@dataclass(frozen=True)
+class Plan:
+    ranks: int = 1
+    threads: int = 4
+    mem_mb: int = 4000
+    minutes: int = 60
+
+    @property
+    def cpus(self):
+        return self.ranks * self.threads
+
+    def validate(self):
+        for label, n in (
+            ("MPI ranks", self.ranks),
+            ("OpenMP threads", self.threads),
+            ("Memory", self.mem_mb),
+            ("Wall time", self.minutes),
+        ):
+            if type(n) is not int or n < 1:
+                raise ValueError(f"{label} must be a positive integer")
+        cores, memory = limits()
+        if self.cpus > cores or self.mem_mb > memory:
+            raise ValueError(
+                f"Requested {self.cpus} CPUs and {self.mem_mb} MB. "
+                f"Local vq allows {cores} CPUs and {memory} MB in total."
+            )
+        if self.ranks > 1 and not os.access(MPI, os.X_OK):
+            raise ValueError(f"MPI launcher unavailable at {MPI}")
+        if not os.access(ENGINE, os.X_OK):
+            raise ValueError(f"CP2K unavailable at {ENGINE}")
+
+    def submit(self, queue, binary, directory, source, name):
+        from vibeviewer.vq_client import Submission
+
+        self.validate()
+        registered = Path(binary)
+        if registered not in (
+            SUITE / "libexec/cp2k",
+            Path(sys.executable).with_name("vibe-cp2k-runner"),
+        ):
+            raise ValueError("Register vibe-cp2k-runner or the suite's local CP2K launcher in vq")
+        preflight(directory)
+        return queue.submit(
+            Submission(
+                job_name=name,
+                tags=(source, "cp2k"),
+                directory=str(directory),
+                command=(
+                    str(binary),
+                    "--vibe-parallel",
+                    str(self.ranks),
+                    str(self.threads),
+                    "-i",
+                    "calculation.inp",
+                    "-o",
+                    "calculation.out",
+                ),
+                program="cp2k",
+                cpus=self.cpus,
+                mem_mb=self.mem_mb,
+                wall_time_seconds=60 * self.minutes,
+            )
+        )
+
+    def launch(self, inp, out):
+        self.validate()
+        env = dict(os.environ)
+        if "VQ_CPUS" in env and int(env["VQ_CPUS"]) < self.cpus:
+            raise ValueError("Requested threads exceed the assigned vq allocation")
+        env.update(
+            CP2K_DATA_DIR=str(DATA),
+            DP_INTRA_OP_PARALLELISM_THREADS=str(self.threads),
+            DP_INTER_OP_PARALLELISM_THREADS="1",
+            CP2K_TORCH_NUM_THREADS=str(self.threads),
+            OMP_NUM_THREADS=str(self.threads),
+            OMP_DYNAMIC="FALSE",
+            OPENBLAS_NUM_THREADS="1",
+            VECLIB_MAXIMUM_THREADS="1",
+            MKL_NUM_THREADS="1",
+            OMP_MAX_ACTIVE_LEVELS="1",
+        )
+        cmd = [str(engine(inp)), "-i", inp, "-o", out]
+        if self.ranks > 1:
+            if ENGINE.suffix in (".sopt", ".ssmp"):
+                raise ValueError("A serial CP2K executable cannot use multiple MPI ranks")
+            cmd = [*mpi_command(MPI, self.ranks), *cmd]
+        from . import active
+
+        if active.selected(Path(inp).read_text()):
+            active.launch(cmd, env, out, Path(inp).read_text())
+            return
+        os.execve(cmd[0], cmd, env)
+
+
+def capabilities():
+    """Probe the selected engine and its actual XML schema, including local extensions."""
+    import shutil
+
+    from .schema import catalog
+
+    version = subprocess.check_output(
+        [str(ENGINE), "--version"], text=True, env={**os.environ, "OMP_NUM_THREADS": "1"}
+    )
+    paths = catalog()["paths"]
+    flags = next(
+        line.split(":", 1)[1].split() for line in version.splitlines() if "cp2kflags:" in line
+    )
+    magnetic = (
+        LOCAL
+        and ENGINE == SUITE / "bin/cp2k"
+        and (SUITE / "libexec/cp2k-magnetic/cp2k.psmp").is_file()
+    )
+    native = "qvf" in flags and "FORCE_EVAL/DFT/PRINT/&QVF" in paths
+    return {
+        "executable": str(ENGINE),
+        "detected": [str(path) for path in AVAILABLE],
+        "native_qvf": native,
+        "version": version.splitlines()[0].strip(),
+        "revision": next(
+            (l.split()[-1] for l in version.splitlines() if "Source code revision" in l), None
+        ),
+        "mpi": "parallel" in flags and bool(shutil.which(MPI)),
+        "openmp": "omp" in flags,
+        "data": str(DATA),
+        "data_available": (DATA / "BASIS_MOLOPT").is_file(),
+        "quickstep_soc": "FORCE_EVAL/DFT/&SOC" in paths,
+        "spinor_export": magnetic or native or "FORCE_EVAL/DFT/PRINT/&SOC_SPINORS" in paths,
+        "sirius": magnetic or "sirius" in flags,
+        "site_moments": magnetic or "FORCE_EVAL/PW_DFT/SITE_MOMENT" in paths,
+        "soc_data": (DATA / "GTH_SOC_POTENTIALS").is_file(),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run local CP2K with MPI × OpenMP")
+    parser.add_argument("--version", action="version", version="vibe-cp2k 0.11.0")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate the input in its directory without running it",
+    )
+    action.add_argument(
+        "--generate", metavar="XYZ", help="Write CP2K input for a plain XYZ structure to stdout"
+    )
+    parser.add_argument(
+        "--settings", metavar="JSON", help="JSON file of generator options for --generate"
+    )
+    action.add_argument(
+        "--wavefunction",
+        metavar="FILE",
+        help="Pair .wfn, .molden, .mokp or MD -pos-N.xyz with -i run.out and write -o result.qvf",
+    )
+    parser.add_argument(
+        "--basis-file", metavar="FILE", help="Original CP2K basis library for a binary restart"
+    )
+    action.add_argument(
+        "--evaluate-frames",
+        metavar="QVF",
+        help="Evaluate each frame into a new Cube directory (-o)",
+    )
+    parser.add_argument(
+        "--field",
+        default="density",
+        choices=["density", "spin", "elf", "laplacian", "nci", "mo", "spinor", "mx", "my", "mz"],
+    )
+    parser.add_argument("--grid-size", type=int, default=32)
+    parser.add_argument("--elf-convention", choices=["cp2k", "becke"], default="becke")
+    parser.add_argument("--spin", choices=["alpha", "beta"], default="alpha")
+    parser.add_argument("--orbital", type=int, default=1)
+    parser.add_argument("--kpoint", type=int, default=1)
+    parser.add_argument(
+        "--track-orbitals",
+        action="store_true",
+        help="Follow orbitals from step zero by AO overlaps and save tracking.csv",
+    )
+    parser.add_argument(
+        "--k-path",
+        type=int,
+        nargs="+",
+        help="Track periodic factors along these Bloch indices (1-based, in order)",
+    )
+    parser.add_argument(
+        "--degeneracy", type=float, default=1e-6, help="Degenerate block tolerance in hartree"
+    )
+    parser.add_argument(
+        "--component",
+        help="MO magnitude/real/imag or spinor density/mx/my/mz/up-real/up-imag/down-real/down-imag",
+    )
+    parser.add_argument("--spin-axis", type=float, nargs=3, default=[0.0, 0.0, 1.0])
+    parser.add_argument("--spin-angle", type=float, default=0.0, help="Active rotation in degrees")
+    parser.add_argument(
+        "--moments", type=Path, help="Text file with one Cartesian magnetic moment per site"
+    )
+    parser.add_argument(
+        "--operation", type=int, default=0, help="Apply a listed magnetic operation to a spinor"
+    )
+    action.add_argument(
+        "--magnetic-group", metavar="QVF", help="List magnetic operations and their k images"
+    )
+    parser.add_argument("--charge", type=int, default=0)
+    parser.add_argument("--multiplicity", type=int, default=1)
+    action.add_argument(
+        "--capabilities",
+        action="store_true",
+        help="Report the selected build and supported features as JSON",
+    )
+    action.add_argument("--find", metavar="PATH", help="Find local CP2K keywords and sections")
+    action.add_argument("--describe", metavar="PATH", help="Show defaults, units and choices")
+    parser.add_argument("--mpi", type=int, default=1)
+    parser.add_argument("--omp", type=int, default=4)
+    parser.add_argument("-i", default="calculation.inp")
+    parser.add_argument("-o", default="calculation.out")
+    args = parser.parse_args()
+    try:
+        if args.capabilities:
+            import json
+
+            print(json.dumps(capabilities(), indent=2))
+            return
+        if args.basis_file and not args.wavefunction:
+            raise ValueError("--basis-file requires --wavefunction")
+        if args.evaluate_frames or args.magnetic_group:
+            from .magnetism import parse_moments, report
+
+            moments = parse_moments(args.moments.read_text()) if args.moments else ()
+            if args.magnetic_group:
+                report(Path(args.magnetic_group), moments, args.kpoint)
+                return
+        if args.evaluate_frames:
+            from .evaluate import Request, export
+
+            if args.o == "calculation.out":
+                raise ValueError("Specify a new output directory with -o")
+            export(
+                args.evaluate_frames,
+                args.o,
+                Request(
+                    args.field,
+                    args.grid_size,
+                    args.spin,
+                    args.elf_convention,
+                    args.kpoint,
+                    args.orbital,
+                    args.component or ("density" if args.field == "spinor" else "magnitude"),
+                    bool(args.track_orbitals or args.k_path),
+                    args.degeneracy,
+                    tuple(args.k_path or ()),
+                    axis=tuple(args.spin_axis),
+                    angle=args.spin_angle,
+                    moments=moments,
+                    operation=args.operation,
+                ),
+            )
+            return
+        if args.wavefunction:
+            if not args.o.lower().endswith(".qvf") or args.i == "calculation.inp":
+                raise ValueError(
+                    "Supply the companion CP2K log with -i and a new .qvf file with -o"
+                )
+            try:
+                from .wavefunction import convert
+            except ImportError as exc:
+                raise ValueError("QVF export requires the viewer and qvf-writer packages") from exc
+            if args.wavefunction.lower().endswith(".xyz"):
+                from .trajectory import pack
+
+                count = pack(Path(args.i), Path(args.wavefunction), Path(args.o))
+                print(f"Wrote {count} MD wavefunctions to {args.o}")
+                return
+            data = convert(
+                Path(args.i),
+                Path(args.wavefunction),
+                Path(args.basis_file) if args.basis_file else None,
+            )
+            with Path(args.o).open("xb") as target:
+                target.write(data)
+            print(f"Wrote {args.o}")
+        elif args.generate:
+            import json
+
+            from .core import Structure
+            from .generator import build
+
+            settings = json.loads(Path(args.settings).read_text()) if args.settings else {}
+            if not isinstance(settings, dict):
+                raise ValueError("Expected a JSON object")
+            print(
+                build(
+                    Structure.from_xyz(args.generate),
+                    settings,
+                    args.charge,
+                    args.multiplicity,
+                    ranks=args.mpi,
+                ),
+                end="",
+            )
+        elif args.settings:
+            raise ValueError("--settings requires --generate")
+        elif args.check:
+            path = Path(args.i).absolute()
+            preflight(path.parent, path.name)
+            print("CP2K syntax check passed")
+        elif args.find is not None or args.describe:
+            from .schema import details, search, summary
+
+            if args.describe:
+                print(
+                    summary(
+                        details(args.describe.upper().replace("%", "/").removeprefix("CP2K_INPUT/"))
+                    )
+                )
+            else:
+                hits = search(args.find, limit=None)
+                print(f"CP2K {hits['revision']} · {hits['total']} matches")
+                for item in hits["items"]:
+                    print(item["path"])
+        else:
+            Plan(args.mpi, args.omp).launch(args.i, args.o)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        parser.error(str(exc))
+
+
+def check_text(text):
+    from tempfile import TemporaryDirectory
+
+    if not text.strip():
+        raise ValueError("CP2K input is empty")
+    if re.search(r"(?im)^\s*@INCLUDE", text):
+        raise ValueError("Check includes in the native input directory with vibe-cp2k --check")
+    with TemporaryDirectory(prefix="vibe-check-") as work:
+        path = Path(work) / "calculation.inp"
+        path.write_text(text)
+        preflight(work)
+    return "CP2K syntax check passed. Verify the physics and numerical convergence separately."

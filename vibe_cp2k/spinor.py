@@ -1,0 +1,207 @@
+"""CP2K second-variational spinors in the Gaussian Bloch basis of a QVF."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+
+from .magnetism import action, analyse, components, lift, rotation
+from .wavefunction import _numbers
+
+KEY = "x_spinor_coefficients"
+COMPONENTS = (
+    "density",
+    "mx",
+    "my",
+    "mz",
+    "up-real",
+    "up-imag",
+    "down-real",
+    "down-imag",
+    "magnitude",
+)
+
+
+def expansion(path, points, energies, ne):
+    """Read Cartesian up/down rows, indexed by k point, spinor, spin and scalar MO."""
+    nk, ns, n = energies.shape
+    if not path.is_file() or path.is_symlink() or ns != 1:
+        raise ValueError(
+            f"SOC requires the matching SOC_SPINORS file {path.name} and restricted MO_KP"
+        )
+    with path.open() as stream:
+        if stream.readline().split() != ["#", "CP2K_SOC_MO", "1", str(n), str(nk)]:
+            raise ValueError("Incompatible SOC_SPINORS dimensions")
+        mix = np.empty((nk, 2 * n, 2, n), complex)
+        eps = np.empty((nk, 2 * n))
+        occ = np.empty_like(eps)
+        for k in range(nk):
+            row = stream.readline().split()
+            if row[:2] != ["K", str(k + 1)] or not np.allclose(
+                _numbers(" ".join(row[2:]), 4), points[k], atol=6e-7, rtol=0
+            ):
+                raise ValueError("SOC and scalar k points disagree")
+            if not np.allclose(_numbers(stream.readline(), n), energies[k, 0], atol=2e-12, rtol=0):
+                raise ValueError("SOC scalar eigenvalues differ from MO_KP")
+            for j in range(2 * n):
+                row = stream.readline().split()
+                if row[:2] != ["B", str(j + 1)]:
+                    raise ValueError("Missing or repeated SOC band")
+                eps[k, j], occ[k, j] = _numbers(" ".join(row[2:]), 2)
+                block = np.array([_numbers(stream.readline(), 4) for _ in range(n)])
+                mix[k, j] = block.view(complex).T
+            u = mix[k].reshape(2 * n, 2 * n)
+            if not np.allclose(u @ u.conj().T, np.eye(2 * n), atol=1e-7, rtol=0):
+                raise ValueError("Non-unitary spinor expansion")
+        if stream.readline().strip() != "# END" or stream.read().strip():
+            raise ValueError("Incomplete or repeated SOC_SPINORS data")
+    if np.min(occ) < 0 or np.max(occ) > 1 + 1e-8 or abs(points[:, 3] @ occ.sum(axis=1) - ne) > 1e-6:
+        raise ValueError("Wrong SOC occupations")
+    return mix, eps, occ
+
+
+def attach(
+    builder,
+    sid,
+    meta,
+    source,
+    points,
+    scalar_energies,
+    ne,
+    amplitudes,
+    cell,
+    provenance,
+    kp,
+    structure_ref,
+):
+    mix, eps, occ = expansion(Path(source).with_suffix(".sokp"), points, scalar_energies, ne)
+    n = mix.shape[1]
+    c = np.empty((len(amplitudes), n, 2, amplitudes.shape[-1]), complex)
+    owners = []
+    for j in range(len(c)):
+        if provenance:
+            i, idx, rev = provenance["mapping"][j]
+            r = (
+                cell.T
+                @ np.asarray(provenance["operations"][idx]["rotation"])
+                @ np.linalg.inv(cell.T)
+            )
+            # Scalar Bloch functions already carry the spatial action and K.
+            u = lift(r, rev) @ (mix[i].conj() if rev else mix[i])
+        else:
+            i, u = j, mix[j]
+        owners.append(i)
+        c[j] = u @ amplitudes[j, 0]
+    builder.set_root(
+        "extensions",
+        {
+            **builder.manifest.get("extensions", {}),
+            "x_vibyverse": {"version": "1.0", "critical": False},
+        },
+    )
+    from qvf.spinors import KIND, Spinors, encode
+
+    meta["x_spinor"], members = encode(
+        sid, Spinors(c, eps[owners], occ[owners]), source="CP2K SOC_SPINORS"
+    )
+    if sid == "wf":
+        from vibeviewer.units import HARTREE_TO_EV
+
+        bands = {"spinor": True, "n_spin": 1, "n_kpoints": len(kp), "n_bands": n, "kpoints": kp}
+        builder.add_json(
+            "spinor_bands",
+            "bands",
+            "kpath",
+            bands,
+            section_extra={
+                "structure_ref": structure_ref,
+                "label": "SOC energies · integration points in file order",
+            },
+        )
+        builder.add_binary(
+            "spinor_bands", "bands", "eigenvalues", eps[owners][None] * HARTREE_TO_EV
+        )
+        builder.add_binary("spinor_bands", "bands", "occupations", occ[owners][None])
+    for name, array in members.items():
+        builder.add_binary(
+            sid + "_spinors",
+            KIND,
+            name,
+            array,
+            "float64",
+            section_extra={"x_parent": sid},
+        )
+
+
+def states(reader, section, data):
+    if data.spinors is not None:
+        return data.spinors.coefficients, data.spinors.energies, data.spinors.occupations
+    # Embed collinear Bloch states in a fixed z basis. Alpha first, then beta.
+    if len(set(data.n_mo_per_k)) != 1:
+        raise ValueError("Collinear spinors require the same band count at all k points")
+    n = data.n_mo_per_k[0]
+    c = np.zeros((len(data.kpoints), 2 * n, 2, data.n_ao), complex)
+    c[:, :n, 0] = data.coefficients[:, 0, :n]
+    c[:, n:, 1] = data.coefficients[:, -1, :n]
+
+    def pair(values):
+        return np.concatenate([values[:, s, :n] for s in (0, -1)], axis=1)
+
+    return c, pair(data.energies), pair(data.occupations) * (0.5 if data.n_spin == 1 else 1)
+
+
+def projected(renderer, req):
+    """Use the scalar field engine on the two projections of every occupied spinor."""
+    data = renderer.load()
+    c, e, f = states(renderer.reader, renderer.section, data)
+    project = {
+        "mx": np.array([[1, 1], [1, -1]]) / np.sqrt(2),
+        "my": np.array([[1, -1j], [1, 1j]]) / np.sqrt(2),
+    }.get(req.field, np.eye(2))
+    basis = project @ rotation(req.axis, req.angle)
+
+    def repeat(a):
+        return np.repeat(a[:, None, :], 2, axis=1)
+
+    renderer._data = replace(
+        data,
+        spin="unrestricted",
+        coefficients=np.swapaxes(basis @ c, 1, 2),
+        energies=repeat(e),
+        occupations=repeat(f),
+        n_mo_per_k=[e.shape[1]] * len(e),
+    )
+
+
+def orbital(renderer, req, tracked):
+    from vibeviewer.renderers.bloch import bvk_cells
+
+    data = renderer.load()
+    reader, section = renderer.reader, renderer.section
+    k = (tracked.kpoint if tracked else req.kpoint) - 1
+    j = req.orbital - 1
+    if k >= len(data.kpoints):
+        raise ValueError("Unavailable k point")
+    if tracked:
+        row = tracked.coefficients
+    else:
+        c, _, _ = states(reader, section, data)
+        if j >= c.shape[1]:
+            raise ValueError(f"Only {c.shape[1]} spinors available")
+        row = c[k, j]
+    if req.operation:
+        group = analyse(reader, section, req.moments)
+        if req.operation > len(group.operations):
+            raise ValueError("Unknown magnetic operation")
+        op, rev = group.operations[req.operation - 1]
+        shells = reader._read_json_member(section.id, "basis")["shells"]
+        points = data.kpoints.copy()
+        points[k], row = action(row, op, rev, points[k], shells)
+        renderer._data = replace(data, kpoints=points)
+    amplitudes = []
+    for part in rotation(req.axis, req.angle) @ row:
+        grid, psi, missing = renderer.evaluate(k, 0, 0, n_per_dim=req.grid, coefficients=part)
+        if missing:
+            raise ValueError("Unsupported shell in spinor")
+        amplitudes.append(psi * np.sqrt(bvk_cells(data, [True] * 3)))
+    return grid, components(*amplitudes)[req.component], None

@@ -1,0 +1,189 @@
+"""Optional desktop integrations. Factories are called by the respective host."""
+
+from typing import Any
+
+from . import native
+from .runtime import Plan, limits
+
+
+def cp2k_source(v: Any, html: Any, ctrl: Any) -> None:
+    v.VSelect(
+        v_model=("cp2k_source", native.GENERATE),
+        items=("cp2k_choices", [native.GENERATE, *native.catalog()["names"]]),
+        v_if=("cp2k_choices.length > 1",),
+        label="CP2K input",
+        density="compact",
+    )
+    html.Div(
+        "Run calculation.inp and its files from examples/vibyverse/cp2k-inputs/{{ cp2k_source }}. "
+        "This uses the input folder's own geometry.",
+        v_if=("cp2k_source !== 'Current structure'",),
+        classes="text-caption",
+    )
+
+    from vibe_cp2k.viewer import controls
+
+    controls(v, html, ctrl)
+
+
+def cp2k_resources(v: Any, html: Any) -> None:
+    cores, memory = limits()
+    html.Div(
+        "Review the preview before submitting. "
+        "Molecules without a cell are centered in an isolated box.",
+        v_if=("cp2k_source === 'Current structure'",),
+        classes="text-caption",
+    )
+    for field, initial, label in (
+        ("cp2k_mpi", 1, "MPI ranks"),
+        ("cp2k_omp", 4, "OpenMP threads per rank"),
+        ("cp2k_mem", 4000, "Total memory (MB)"),
+    ):
+        v.VTextField(
+            v_model=(field, initial), label=label, type="number", min=1, step=1, density="compact"
+        )
+    html.Div(
+        "{{ cp2k_mpi * cp2k_omp }} CPUs requested. "
+        f"Local vq limit {cores} CPUs and {memory} MB.",
+        classes="text-caption",
+    )
+
+
+def _prepare(viewer):
+    from vibeviewer.input_writers import InputBundle
+
+    from .viewer import prepare_current
+
+    name = getattr(viewer.server.state, "cp2k_source", None)
+    if name and name != native.GENERATE:
+        text = (native.folder(name) / "calculation.inp").read_text()
+        return InputBundle("CP2K", "calculation.inp", {"calculation.inp": text})
+    return prepare_current(viewer)
+
+
+def _available():
+    from . import schema
+    from .runtime import ENGINE
+
+    if not ENGINE.is_file():
+        return False
+    schema.catalog()
+    return True
+
+
+def engine():
+    if not _available():
+        return None
+
+    from vibeviewer.engine_plugins import EnginePanel
+
+    from .editor import script
+    from .viewer import bind
+
+    return EnginePanel(
+        "CP2K",
+        bind,
+        _prepare,
+        cp2k_source,
+        script,
+        lambda state: getattr(state, "cp2k_source", None) in (None, "", native.GENERATE),
+        "cp2k_source === 'Current structure'",
+        "vibe-cp2k",
+    )
+
+
+def _resources(state, minutes):
+    from vibeviewer.engine_plugins import Resources
+
+    from .generator import integer
+
+    return Resources(
+        integer(state.cp2k_mpi), integer(state.cp2k_omp), integer(state.cp2k_mem), minutes
+    )
+
+
+def _submit(viewer, queue, binary, folder, resources):
+    plan = Plan(resources.ranks, resources.threads, resources.memory_mb, resources.minutes)
+    source = getattr(viewer.server.state, "cp2k_source", None)
+    if source and source != native.GENERATE:
+        job = native.submit(source, plan, "vibe-viewer")
+    else:
+        job = plan.submit(queue, binary, folder, "vibe-viewer", "cp2k-calculation")
+    viewer.server.state.cp_job = job
+    return job
+
+
+def launcher():
+    if not _available():
+        return None
+
+    from vibeviewer.engine_plugins import LocalLauncher
+
+    return LocalLauncher("CP2K", "cp2k", _resources, cp2k_resources, _submit)
+
+
+def _supports(reader, section):
+    if section.kind == "trajectory":
+        from .evaluate import frames, resolve
+
+        if not frames(section):
+            return ()
+        return _supports(reader, resolve(reader, section, 0))
+    if section.kind not in ("wavefunction.gto", "wavefunction.bloch"):
+        return ()
+    base = ("density", "mo", "laplacian", "nci")
+    if section.kind == "wavefunction.bloch" and "x_spinor" in reader.read_json_member(
+        section.id, "mo_metadata"
+    ):
+        return (*base, "spinor", "mx", "my", "mz", "spin")
+    return (*base, "spin", "elf")
+
+
+def _sample(reader, section, request, tracked):
+    from dataclasses import asdict
+
+    from vibeviewer.engine_plugins import FieldGrid, FieldRequest
+
+    from .evaluate import Request, evaluate, resolve
+
+    if isinstance(request, FieldRequest):
+        values = asdict(request)
+        frame = values.pop("frame")
+        if frame and section.kind != "trajectory":
+            raise ValueError("A frame index requires a trajectory")
+        section = resolve(reader, section, frame)
+        request = Request(**values)
+
+    grid, values, aux = evaluate(reader, section, request, tracked)
+    unit = {
+        "mo": "bohr^(-3/2)",
+        "elf": "1",
+        "laplacian": "bohr^-5",
+        "nci": "1",
+        "spinor": "bohr^-3"
+        if request.component in {"density", "mx", "my", "mz"}
+        else "bohr^(-3/2)",
+    }.get(request.field, "bohr^-3")
+    return FieldGrid(grid, values, unit, section.id, aux)
+
+
+def fields():
+    from vibeviewer.engine_plugins import FieldProvider
+
+    from . import field_panel, series_panel, volumes
+
+    def bind(viewer):
+        field_panel.bind(viewer)
+        viewer.ctrl.set("scalar_open")(lambda: volumes.open_cube(viewer))
+
+    return FieldProvider(
+        "CP2K",
+        _supports,
+        _sample,
+        bind,
+        volumes.controls,
+        series_panel.activate,
+        series_panel.clear,
+        series_panel.draw_frame,
+        field_panel.reset_document,
+    )

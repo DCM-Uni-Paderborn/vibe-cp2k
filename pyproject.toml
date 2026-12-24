@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vibe-cp2k"
+version = "0.11.0"
+description = "Optional CP2K editor, parallel launches and electronic fields for Vibyverse"
+requires-python = ">=3.12"
+readme = "README.md"
+license = "Apache-2.0 AND MPL-2.0"
+license-files = ["LICENSE","LICENSE-MPL-2.0","NOTICE"]
+dependencies = ["numpy>=1.26", "scipy>=1.10", "spglib>=2.0"]
+
+[project.urls]
+Repository = "https://github.com/DCM-Uni-Paderborn/vibe-cp2k"
+Issues = "https://github.com/DCM-Uni-Paderborn/vibe-cp2k/issues"
+[project.optional-dependencies]
+apps = ["vibeviewer>=4.1.8", "vibesketcher>=0.8.14", "qvf-writer>=0.12.2"]
+test = ["pytest>=8", "ruff>=0.16"]
+
+[project.scripts]
+vibe-cp2k = "vibe_cp2k.runtime:main"
+vibe-cp2k-runner = "vibe_cp2k.queue_adapter:runner"
+vibe-cp2k-results = "vibe_cp2k.queue_adapter:results"
+vibe-cp2k-sketcher = "vibe_cp2k.extensions:sketcher_main"
+
+[project.entry-points."vibeview.input_generators"]
+vibe-cp2k = "vibe_cp2k.extensions:viewer_generator"
+
+[project.entry-points."vibeview.importers"]
+cp2k-molden = "vibe_cp2k.extensions:cp2k_importer"
+
+[project.entry-points."vibeview.renderers"]
+"x_vibyverse.spinors" = "vibe_cp2k.extensions:spinor_renderer"
+
+[project.entry-points."vibesketcher.input_writers"]
+cp2k = "vibe_cp2k.sketch:writer"
+
+[project.entry-points."vibeview.engines"]
+CP2K = "vibe_cp2k.desktop:engine"
+
+[project.entry-points."vibeview.launchers"]
+CP2K = "vibe_cp2k.desktop:launcher"
+
+[project.entry-points."vibeview.fields"]
+CP2K = "vibe_cp2k.desktop:fields"
+
+[tool.setuptools]
+packages = ["vibe_cp2k"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.setuptools.package-data]
+vibe_cp2k = ["editor.js", "sketch_panel.js"]

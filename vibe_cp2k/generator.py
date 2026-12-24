@@ -1,0 +1,871 @@
+"""Generate native CP2K sections from one explicit, current structure."""
+
+import math
+import re
+from itertools import combinations_with_replacement
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from . import methods
+from .core import SYMBOL_TO_Z
+from .edit import apply
+from .fields import DEFAULTS, FIELDS, GRID, RUN_ALIASES, RUNS, installed_fields
+from .quickstep import (
+    basis_sections,
+    library,
+    quoted,
+    scf_section,
+    section,
+    solver,
+    tight_binding,
+    token,
+)
+
+
+def numbers(text):
+    vals = [float(v) for v in re.split(r"[,\s]+", text.strip()) if v]
+    if not all(map(math.isfinite, vals)):
+        raise ValueError("Only finite numerical values are supported")
+    return vals
+
+
+def integer(v):
+    if not re.fullmatch(r"[+-]?[0-9]+", str(v).strip()):
+        raise ValueError(f"Expected an integer, got {v!r}")
+    return int(v)
+
+
+def options(values):
+    if unknown := set(values) - DEFAULTS.keys():
+        raise ValueError("Unknown CP2K settings: " + ", ".join(sorted(unknown)))
+    raw = DEFAULTS | values
+    raw["run"] = RUN_ALIASES.get(raw["run"], raw["run"])
+    result = dict(DEFAULTS)
+    extended = raw["method"] not in FIELDS[0]["options"] or raw["run"] not in RUNS
+    for f in installed_fields() if extended else FIELDS:
+        if not all(raw[k] in vs for k, vs in f["when"].items()):
+            continue
+        key = f["key"]
+        v = raw[key]
+        try:
+            if f["options"] and v not in f["options"]:
+                raise ValueError("unsupported choice")
+            if f["kind"] == "number":
+                v = (
+                    integer(v)
+                    if type(f["default"]) is int
+                    and key not in {"cutoff", "temp", "pressure", "tau", "rcut"}
+                    else float(v)
+                )
+                if (
+                    not math.isfinite(v)
+                    or (key == "replica" and v < 0)
+                    or (key not in {"replica", "qm_charge", "pressure"} and v <= 0)
+                ):
+                    raise ValueError("check numerical range")
+            else:
+                if not isinstance(v, str):
+                    raise ValueError("expected text")
+                v = v.strip()
+            result[key] = v
+        except (ValueError, TypeError, OverflowError) as error:
+            raise ValueError(f"{f['label']}: {error}") from None
+    return SimpleNamespace(**result)
+
+
+def indices(text, count):
+    selected = set()
+    for part in re.split(r"[,\s]+", text.strip()):
+        if not part:
+            continue
+        if not re.fullmatch(r"\d+(?:-\d+)?", part):
+            raise ValueError("Use 1-based indices like 1-3, 5")
+        a, *b = map(int, part.split("-"))
+        last = b[0] if b else a
+        if not 1 <= a <= last <= count:
+            raise ValueError(f"Index outside 1–{count}: {part}")
+        selected.update(range(a, last + 1))
+    return sorted(selected)
+
+
+def line(vals):
+    return " ".join(f"{v:.12f}" for v in vals)
+
+
+def cell_section(cell, axes):
+    return section(
+        "CELL", *(a + " " + line(v) for a, v in zip("ABC", cell, strict=True)), f"PERIODIC {axes}"
+    )
+
+
+def geometry(structure, o):
+    signs = [a.symbol for a in structure.atoms]
+    if not signs or any(s not in SYMBOL_TO_Z for s in signs):
+        raise ValueError("Choose a structure with known elements")
+    xyz = np.array([a.position for a in structure.atoms], float)
+    if xyz.shape != (len(signs), 3) or not np.isfinite(xyz).all():
+        raise ValueError("Invalid Cartesian coordinates")
+    pbc = "".join(axis for axis, yes in zip("XYZ", structure.pbc, strict=True) if yes) or "NONE"
+    axes = pbc if o.boundary == "Structure" else o.boundary
+    box = numbers(o.box)
+    if box:
+        if len(box) not in (3, 9) or (len(box) == 3 and min(box) <= 0):
+            raise ValueError("Give 3 positive lengths or 9 lattice entries in Å")
+        cell = np.diag(box) if len(box) == 3 else np.array(box).reshape(3, 3)
+    else:
+        cell = structure.lattice_vectors
+    note = ""
+    if cell is None:
+        if axes != "NONE":
+            raise ValueError("Periodic coordinates require explicit cell vectors or lengths (Å)")
+        size = np.ptp(xyz, axis=0)
+        side = math.ceil(size.max() + 10)
+        cell = np.eye(3) * side
+        xyz += (side - size) / 2 - xyz.min(axis=0)
+        note = f"# Isolated molecule centered in an automatic {side} angstrom box. Check convergence.\n"
+    cell = np.asarray(cell, float)
+    if cell.shape != (3, 3) or not np.isfinite(cell).all() or np.linalg.det(cell) <= 1.0e-10:
+        raise ValueError("The simulation cell must be finite, nonsingular and right-handed")
+    if o.k_reduction.startswith("Crystal symmetry") and np.max(np.abs(np.triu(cell, 1))) > 1e-12:
+        if o.k_reduction.endswith("rotate cell"):
+            if o.run not in ("ENERGY", "ENERGY_FORCE", "MD"):
+                raise ValueError("Rotating the crystal requires ENERGY, ENERGY_FORCE or MD")
+            canonical = np.linalg.cholesky(cell @ cell.T)
+            xyz = xyz @ np.linalg.solve(cell, canonical)
+            cell = canonical
+            note += "# Rotated cell and positions to CP2K axes. Use these axes for additional vector inputs.\n"
+        else:
+            note += "# CP2K may restrict this orientation to time reversal. Select Crystal symmetry with cell rotation for canonical axes.\n"
+    return signs, xyz, cell, axes, note
+
+
+def electronic(o, symbols, axes, charge, mult):
+    soc = o.soc != "Off"
+    if soc:
+        if (
+            o.method != "Quickstep"
+            or axes != "XYZ"
+            or mult != 1
+            or o.spin == "UKS"
+            or o.electronic not in ("GPW", "GAPW · GTH", "GAPW_XC")
+            or o.run not in ("ENERGY", "ENERGY_FORCE", "MD")
+            or o.scf not in ("Auto", "Diagonalization", "Smearing")
+            or o.active != "Off"
+            or o.correlation != "None"
+            or o.band_path
+        ):
+            raise ValueError(
+                "SOC export needs periodic XYZ, restricted GTH DFT, diagonalization and a single integration set"
+            )
+        if o.k_reduction.startswith("Crystal"):
+            raise ValueError(
+                "CP2K SOC accepts Full grid or Time reversal. Apply magnetic operations in the viewer."
+            )
+        o.kmesh = o.kmesh or "1 1 1"
+        if o.pseudo_file == "GTH_POTENTIALS":
+            o.pseudo_file = "GTH_SOC_POTENTIALS"
+        common_soc = section(
+            "SOC", "SELF_CONSISTENT " + ("T" if o.soc == "Self-consistent" else "F")
+        )
+    if o.electronic == "Custom DFT":
+        if not o.dft:
+            raise ValueError("Supply the contents of the DFT section")
+        return section("DFT", o.dft), o.kinds
+    electrons = sum(SYMBOL_TO_Z[x] for x in symbols) - charge
+    if mult < 1 or electrons < 1 or mult - 1 > electrons or (electrons - mult + 1) % 2:
+        raise ValueError("Check charge and multiplicity for the quantum region")
+    if mult > 1 and o.spin == "RKS":
+        raise ValueError("RKS requires multiplicity 1")
+    common = [
+        f"CHARGE {charge}",
+        f"MULTIPLICITY {mult}",
+        "UKS T" if mult > 1 or o.spin == "UKS" else "UKS F",
+    ]
+    if o.guess in ("RESTART", "HISTORY_RESTART"):
+        if not Path(o.wfn).expanduser().is_absolute():
+            raise ValueError("Select an absolute WFN restart path for the new job directory")
+        common.append("WFN_RESTART_FILE_NAME " + quoted(library(o.wfn)))
+    if o.infrared == "On":
+        if axes != "NONE":
+            raise ValueError("The molecular IR preset needs nonperiodic boundaries")
+        common.append(section("PRINT", section("MOMENTS", "PERIODIC F")))
+    if o.electronic not in GRID:
+        return tight_binding(o, symbols, axes, common)
+    additions, extras = methods.additions(o, symbols, axes)
+    files, kinds = basis_sections(o, symbols, extras)
+    for extra in additions:
+        if extra not in files:
+            files.append(extra)
+    if o.active != "Off":
+        from .active import block
+
+        total = electrons
+        if o.electronic == "GPW":
+            charges = dict(re.findall(r"(?s)&KIND (\w+)\s+.*?POTENTIAL\s+\S+-q(\d+)", kinds))
+            if set(charges) != set(symbols):
+                raise ValueError("Use explicit -q valences for GPW CASCI")
+            total = sum(int(charges[s]) for s in symbols) - charge
+        common.append(block(o, total, axes, mult, len(symbols)))
+    wf = methods.correlation(o, axes)
+    functional = o.xc_block or section("XC_FUNCTIONAL " + o.xc)
+    if o.correlation == "RI-MP2" or o.active != "Off":
+        functional = section("XC_FUNCTIONAL NONE") + "\n" + section("HF", "FRACTION 1.0")
+
+    method = o.electronic.split(" · ")[0]
+    qs = section(
+        "QS",
+        "METHOD " + method,
+        o.gapw_options,
+        "LS_SCF T" if o.scf == "LS_SCF" else "",
+        section("LRIGPW", "SHG_LRI_INTEGRALS T") if method == "LRIGPW" else "",
+    )
+    if method == "OFGPW" and o.xc != "Custom XC":
+        raise ValueError(
+            "OFGPW is experimental. Supply an explicit Custom XC block including the kinetic functional, and appropriate local potentials."
+        )
+    if o.xc in ("PBE0", "B3LYP") and axes != "NONE":
+        raise ValueError(
+            "For periodic hybrids specify an explicit exchange interaction in Custom XC"
+        )
+    if o.xc == "Custom XC" and not o.xc_block:
+        raise ValueError("Supply the contents of &XC")
+    export = o.md_wavefunction if o.run == "MD" else o.wavefunction
+    if not (
+        o.run in ("ENERGY", "ENERGY_FORCE", "MD")
+        and o.method == "Quickstep"
+        and o.electronic in ("GPW", "GAPW", "GAPW · GTH", "GAPW_XC")
+        and o.printing in ("MEDIUM", "HIGH", "DEBUG")
+        and axes in ("NONE", "XYZ")
+        and not o.band_path
+        and o.scf != "LS_SCF"
+    ):
+        if o.run == "MD" and export != "Off":
+            raise ValueError("MD orbital output needs a molecule or a periodic XYZ cell")
+        export = "Off"
+    virtual = {"Off": 0, "Occupied": 0, "Occupied + 3 virtual": 3, "All available": -1}[export]
+    kpoints = ""
+    if o.kmesh:
+        if axes != "XYZ":
+            raise ValueError("k points require XYZ periodicity")
+        rows = [row.split() for row in o.kmesh.splitlines() if row.strip()]
+        if len(rows) == 1 and len(rows[0]) == 3:
+            grid = [integer(v) for v in rows[0]]
+            if min(grid) < 1:
+                raise ValueError("Use three positive k-point grid sizes")
+            scheme = "SCHEME MONKHORST-PACK " + " ".join(map(str, grid))
+        else:
+            points = []
+            for row in rows:
+                values = list(map(float, row))
+                if len(values) != 4 or not all(map(math.isfinite, values)) or values[3] <= 0:
+                    raise ValueError("Enter kx ky kz and a positive weight per k point")
+                points.append("KPOINT " + " ".join(map(str, values)))
+            scheme = "SCHEME GENERAL\n" + "\n".join(points)
+        reduction = "SYMMETRY F\nFULL_GRID T\nWAVEFUNCTIONS COMPLEX"
+        if o.k_reduction != "Full grid":
+            if o.band_path:
+                raise ValueError("Use the full grid for a band path")
+            if (
+                scheme.startswith("SCHEME GENERAL")
+                and o.k_reduction.startswith("Crystal symmetry")
+                and len({float(row[3]) for row in rows}) > 1
+            ):
+                raise ValueError(
+                    "CP2K crystal reduction of GENERAL needs a closed set with equal weights"
+                )
+            reduction = "SYMMETRY T\nFULL_GRID F\nVERBOSE T\nWAVEFUNCTIONS COMPLEX"
+            if o.k_reduction == "Time reversal":
+                reduction += "\nINVERSION_SYMMETRY_ONLY T"
+        if soc and o.k_reduction == "Time reversal":
+            reduction = "SYMMETRY F\nFULL_GRID F\nWAVEFUNCTIONS COMPLEX"
+        kpoints = section("KPOINTS", scheme, reduction)
+    elif o.k_reduction != "Full grid":
+        raise ValueError("Enter k points or choose Full grid")
+    direct = o.wf_writer.startswith("Native") and export != "Off"
+    if direct and o.k_reduction != "Full grid":
+        raise ValueError("Choose Full grid for native QVF or Portable for symmetry reconstruction")
+    if direct and virtual and o.scf == "OT":
+        raise ValueError("Use diagonalization for virtual orbitals in native QVF")
+    scf = scf_section(o, bloch_virtual=-1 if soc else virtual if o.kmesh or direct else 0)
+    vdw = ""
+    if o.dispersion != "None":
+        pair = section(
+            "PAIR_POTENTIAL",
+            "TYPE " + o.dispersion,
+            "PARAMETER_FILE_NAME dftd3.dat",
+            "REFERENCE_FUNCTIONAL " + o.xc,
+        )
+        vdw = section("VDW_POTENTIAL", "POTENTIAL_TYPE PAIR_POTENTIAL", pair)
+    results = []
+    if direct:
+        md = o.run == "MD"
+        results.append(
+            section(
+                "QVF ON",
+                "FILENAME " + ("orbitals" if md else "=calculation.qvf"),
+                "ORBITALS " + ("ALL" if soc or virtual or o.active != "Off" else "OCCUPIED"),
+                "DENSITY_MATRIX " + ("T" if o.wf_writer.endswith("matrix") else "F"),
+                "SPINORS " + ("T" if soc else "F"),
+                section("EACH", "MD 1") if md else "",
+            )
+        )
+    elif export != "Off":
+        md = o.run == "MD"
+        file = "orbitals" if md else ("=calculation.mokp" if o.kmesh else "=calculation.molden")
+        results.append(
+            section(
+                "MO_KP ON" if o.kmesh else "MO_MOLDEN ON",
+                "FILENAME " + file,
+                "UNIT BOHR",
+                "NDIGITS 16",
+                "AO_EXPORT_TYPE GTO_BASIS"
+                if o.kmesh
+                else f"GTO_KIND SPHERICAL\nMARK_GHOST T\nWRITE_CELL T\nWRITE_PSEUDO T\nNLUMO {virtual}",
+                section("EACH", "MD 1") if md else "",
+            )
+        )
+        if soc:
+            results.append(
+                section(
+                    "SOC_SPINORS ON",
+                    "FILENAME " + ("orbitals" if md else "=calculation.sokp"),
+                    section("EACH", "MD 1") if md else "",
+                )
+            )
+    cubes = o.spinor_cubes if soc else o.orbital_cubes
+    if cubes != "None":
+        count = 1 if cubes == "HOMO + LUMO" else 3
+        results.append(
+            section(
+                "MO_CUBES",
+                f"NHOMO {count}",
+                f"NLUMO {count}",
+                "STRIDE 1 1 1" if soc else "STRIDE 2 2 2",
+                "WRITE_CUBE T",
+            )
+        )
+    if o.band_path:
+        if o.orbital_cubes != "None":
+            raise ValueError("Choose either a band path or Γ-point orbital grids")
+        if axes != "XYZ":
+            raise ValueError("Band paths require a periodic cell")
+        if not kpoints:
+            kpoints = section("KPOINTS", "SCHEME MONKHORST-PACK 1 1 1")
+        points = []
+        for row in o.band_path.splitlines():
+            if not row.strip():
+                continue
+            label, *coord = row.split()
+            if (
+                not re.fullmatch(r"[a-zA-Z0-9_Γ-]+", label)
+                or len(coord) != 3
+                or not all(math.isfinite(float(x)) for x in coord)
+            ):
+                raise ValueError("Enter each point as label kx ky kz, e.g. Gamma 0 0 0")
+            points.append("SPECIAL_POINT " + " ".join([label.replace("Γ", "Gamma"), *coord]))
+        if len(points) < 2:
+            raise ValueError("Enter at least two special points")
+        results.append(
+            section(
+                "BAND_STRUCTURE",
+                "FILE_NAME bands.bs",
+                f"ADDED_MOS {o.band_virtual}",
+                section("KPOINT_SET", "UNITS B_VECTOR", f"NPOINTS {o.band_steps}", *points),
+            )
+        )
+    if "PDOS" in o.properties:
+        results.append(section("DOS", "NLUMO 3", section("PDOS", "COMPONENTS T")))
+    if "density" in o.properties.lower():
+        if axes not in {"NONE", "XYZ"}:
+            raise ValueError("Density export needs XYZ or NONE periodicity")
+        results.append(section("E_DENSITY_CUBE", "STRIDE 2 2 2"))
+    for name in ("ELF", "Hartree"):
+        if name in o.properties:
+            key = "ELF_CUBE" if name == "ELF" else "V_HARTREE_CUBE"
+            results.append(section(key, "STRIDE 2 2 2"))
+    poisson = solver(o, axes)
+    return section(
+        "DFT",
+        *files,
+        qs,
+        *common,
+        section(
+            "MGRID",
+            f"CUTOFF {o.cutoff:g}",
+            f"REL_CUTOFF {o.rel_cutoff:g}",
+            "COMMENSURATE" if o.method == "QMMM" and o.coupling == "GAUSS" else "",
+        ),
+        poisson,
+        scf,
+        kpoints,
+        common_soc if soc else "",
+        section("PRINT", *results) if results else "",
+        section("XC", functional, vdw, wf),
+        o.extra_dft,
+    ), kinds
+
+
+def water_checks(signs, xyz, cell, axes, qm):
+    oxy = [i for i, s in enumerate(signs) if s == "O"]
+    hyd = [i for i, s in enumerate(signs) if s == "H"]
+    if not oxy or len(hyd) != 2 * len(oxy) or len(signs) != 3 * len(oxy):
+        raise ValueError("The flexible H₂O force field only applies to neutral water molecules")
+    inv = np.linalg.inv(cell)
+    bonds = []
+    counts = dict.fromkeys(oxy, 0)
+    mask = [a in axes for a in "XYZ"]
+    for i in hyd:
+        d = xyz[oxy] - xyz[i]
+        if axes != "NONE":
+            scaled = d @ inv
+            scaled[:, mask] -= np.rint(scaled[:, mask])
+            d = scaled @ cell
+        distances = np.linalg.norm(d, axis=1)
+        k = int(np.argmin(distances))
+        if not 0.55 < distances[k] < 1.32 or sum(distances < 1.32) != 1:
+            raise ValueError(f"Ambiguous water connectivity at H atom {i + 1}")
+        counts[oxy[k]] += 1
+        bonds.append(f"ATOMS {oxy[k] + 1} {i + 1}")
+        if (i + 1 in qm) != (oxy[k] + 1 in qm):
+            raise ValueError("Select complete H₂O molecules for the QM region")
+    if set(counts.values()) != {2}:
+        raise ValueError("Each water oxygen needs two hydrogens")
+    return section("GENERATE", "BONDPARM_FACTOR 0.01", section("BOND ADD", *bonds))
+
+
+def classical(o, signs, xyz, cell, axes, qm, charge):
+    elements = list(dict.fromkeys(signs))
+    types = signs
+    if o.potential == "Custom MM":
+        if not o.mm:
+            raise ValueError("Supply the contents of &MM")
+        if o.types:
+            types = [token(t) for t in o.types.split()]
+            if len(types) != len(signs):
+                raise ValueError("Supply one MM type per atom, in coordinate order")
+            if o.method == "QMMM" and any(types[i - 1] != signs[i - 1] for i in qm):
+                raise ValueError("Use elemental labels on QM atoms or provide a full template")
+        return section("MM", o.mm), o.topology, types
+    if axes not in {"XYZ", "NONE"}:
+        raise ValueError("Use custom MM electrostatics for partial periodicity")
+    water = o.potential == "Water · flexible"
+    clauses = []
+    pairs = []
+    use_ewald = False
+    if o.potential == "MACE · Cu test":
+        if set(elements) != {"Cu"}:
+            raise ValueError("The included MACE test model is for copper only")
+        o.potential, o.model, o.order = "MACE", "MACE/MACE_scratch_run-3.model-cp2k.pth", "Cu"
+    if o.potential == "DeepMD · H₂O test":
+        water_checks(signs, xyz, cell, axes, set(qm))
+        o.potential, o.model, o.order = "DeepMD", "DeePMD/water_dpa2.pth", "O H"
+    if o.potential in ("MACE", "DeepMD"):
+        if charge:
+            raise ValueError(
+                "The model input has no charge setting. Use a matching neutral system."
+            )
+        if qm:
+            raise ValueError("Provide an explicit QM/MM template for machine-learned potentials")
+        if not o.model or any(c.isspace() for c in o.model) or any(c in o.model for c in '\n\r"#!'):
+            raise ValueError("Provide a model file without spaces accessible on this Mac")
+        order = o.order.split()
+        if (
+            len(order) != len(set(order))
+            or not set(elements) <= set(order)
+            or any(t not in SYMBOL_TO_Z for t in order)
+        ):
+            raise ValueError(
+                "Specify the model's ordered element list including every structure element"
+            )
+        mapping = (
+            "ATOMS_DEEPMD_TYPE " + " ".join(str(i) for i in range(len(order)))
+            if o.potential == "DeepMD"
+            else ""
+        )
+        pairs.append(
+            section(
+                o.potential.upper(), "ATOMS " + " ".join(order), mapping, f"POT_FILE_NAME {o.model}"
+            )
+        )
+    else:
+        if water:
+            if charge:
+                raise ValueError("Flexible water requires total charge zero")
+            connectivity = water_checks(signs, xyz, cell, axes, set(qm))
+            params = {"O": (78.198, 3.166, -0.8476), "H": (0, 0, 0.4238)}
+            clauses.extend(
+                [
+                    section(
+                        "BOND",
+                        "KIND CHARMM",
+                        "ATOMS O H",
+                        "K [kcalmol*angstrom^-2] 450",
+                        "R0 [angstrom] 0.9572",
+                    ),
+                    section(
+                        "BEND",
+                        "KIND CHARMM",
+                        "ATOMS H O H",
+                        "K [kcalmol*rad^-2] 55",
+                        "THETA0 [deg] 104.52",
+                    ),
+                ]
+            )
+        else:
+            params = {}
+            for row in o.lj.splitlines():
+                if not row.strip():
+                    continue
+                el, *rest = row.split()
+                vals = numbers(" ".join(rest))
+                if len(vals) != 3 or vals[0] < 0 or vals[1] <= 0 or el in params:
+                    raise ValueError("Use a row per element, e.g. Ar 119.8 3.405 0")
+                params[el] = vals
+            if set(params) != set(elements):
+                raise ValueError("Missing or extra LJ parameters. Required: " + ", ".join(elements))
+            if abs(sum(params[s][2] for s in signs) - charge) > 1e-5:
+                raise ValueError("The partial charges do not match the total charge")
+        for el in elements:
+            clauses.append(section("CHARGE", "ATOM " + el, f"CHARGE {params[el][2]:g}"))
+        use_ewald = axes == "XYZ" and any(v[2] for v in params.values())
+        for a, b in combinations_with_replacement(elements, 2):
+            eps = math.sqrt(params[a][0] * params[b][0])
+            sigma = (params[a][1] + params[b][1]) / 2
+            pairs.append(
+                section(
+                    "LENNARD-JONES",
+                    f"ATOMS {a} {b}",
+                    f"EPSILON [K_e] {eps:.12g}",
+                    f"SIGMA [angstrom] {sigma or 1:.12g}",
+                    f"RCUT [angstrom] {o.rcut:g}",
+                )
+            )
+    ewald = (
+        section("EWALD", "EWALD_TYPE SPME", "ALPHA 0.44", "GMAX 32", "O_SPLINE 6")
+        if use_ewald
+        else section("EWALD", "EWALD_TYPE NONE")
+    )
+    mm = section(
+        "MM",
+        section("FORCEFIELD", *clauses, section("NONBONDED", *pairs)),
+        section("POISSON", ewald),
+    )
+    return (
+        mm,
+        ("CONN_FILE_FORMAT GENERATE\n" + connectivity if water else "CONN_FILE_FORMAT OFF"),
+        types,
+    )
+
+
+def force_model(o, signs, axes):
+    if o.method == "EIP":
+        if o.run in ("ENERGY", "ENERGY_FORCE"):
+            raise ValueError("This CP2K build cannot run EIP single points. Select MD for silicon.")
+        if set(signs) != {"Si"}:
+            raise ValueError("The CP2K EIP presets describe silicon")
+        return section("EIP", "EIP_MODEL " + o.eip)
+    if o.method in ("MIXED", "EMBED"):
+        if not o.multi or "&FORCE_EVAL" not in o.extra.upper():
+            raise ValueError(
+                f"{o.method} needs a coupling block and component FORCE_EVAL sections. Use the template for independent geometries."
+            )
+        return section(o.method, o.multi)
+    if o.method != "NNP":
+        return ""
+    if o.nnp == "Custom NNP":
+        if not o.nnp_block:
+            raise ValueError("Supply the contents of &NNP")
+        return section("NNP", o.nnp_block)
+    bulk = "NNP/bulkH2O-jcp2020-cnnp/nnp-"
+    h, o_count = signs.count("H"), signs.count("O")
+    if o.nnp.startswith("Bulk"):
+        valid = set(signs) == {"H", "O"} and h == 2 * o_count and axes == "XYZ"
+        paths = [bulk + str(i) for i in range(1, 9)]
+    elif o.nnp == "Aqueous NaCl":
+        valid = (
+            set(signs) == {"H", "O", "Na", "Cl"}
+            and h == 2 * o_count
+            and signs.count("Na") == signs.count("Cl")
+            and axes == "XYZ"
+        )
+        paths = ["NNP/NaClaq-cnnp/train_001"]
+    else:
+        helium = o.nnp == "H₃O⁺–He interaction"
+        valid = (
+            axes == "NONE"
+            and set(signs) == ({"O", "H", "He"} if helium else {"O", "H"})
+            and (
+                h == 3 and o_count == 1
+                if helium
+                else (o_count == 1 and h == 2) or (1 <= o_count <= 4 and h == 2 * o_count + 1)
+            )
+        )
+        paths = [
+            "NNP/protH2OHelium-interaction-nnp" if helium else "NNP/protH2Ocluster-jctc2020-nnp"
+        ]
+    if not valid:
+        raise ValueError("Check stoichiometry and periodicity for " + o.nnp)
+    return section(
+        "NNP",
+        "NNP_INPUT_FILE_NAME " + paths[0] + "/input.nn",
+        "SCALE_FILE_NAME " + paths[0] + "/scaling.data",
+        *(section("MODEL", "WEIGHTS " + path + "/weights") for path in paths),
+    )
+
+
+def motion(o, ranks, locked, axes, blocks):
+    parts = list(blocks)
+    if o.run in ("GEO_OPT", "CELL_OPT"):
+        parts.append(section(o.run, "OPTIMIZER " + o.optimizer, "MAX_ITER " + str(o.iterations)))
+    if o.run == "MD":
+        thermo = ""
+        pressure = ""
+        if o.ensemble != "NVE":
+            thermo = section(
+                "THERMOSTAT",
+                "TYPE " + o.thermostat,
+                section(o.thermostat, f"TIMECON [fs] {o.tau:g}"),
+            )
+        if o.ensemble.startswith("NPT"):
+            pressure = section("BAROSTAT", f"PRESSURE [bar] {o.pressure:g}")
+        parts.append(
+            section(
+                "MD",
+                "ENSEMBLE " + o.ensemble,
+                f"STEPS {o.steps}",
+                f"TIMESTEP [fs] {o.dt:g}",
+                f"TEMPERATURE [K] {o.temp:g}",
+                thermo,
+                pressure,
+            )
+        )
+    if o.run == "PINT":
+        prep = o.replica or ranks // math.gcd(ranks, o.beads)
+        if ranks % prep or (o.beads * prep) % ranks:
+            raise ValueError(
+                f"{ranks} MPI ranks cannot split {o.beads} beads into groups of {prep}. Set ranks per replica to 0 for automatic allocation."
+            )
+        thermo = {
+            "NOSE": section("NOSE", "NNOS 3"),
+            "NVE": "",
+            "PILE": section("PILE", "LAMBDA 0.5", "TAU 1000"),
+        }[o.pint_thermostat]
+        if o.pint_thermostat == "PILE" and o.transform != "NORMAL":
+            raise ValueError("PILE requires NORMAL transformation")
+        parts.append(
+            section(
+                "PINT",
+                f"P {o.beads}",
+                f"PROC_PER_REPLICA {prep}",
+                f"NUM_STEPS {o.steps}",
+                f"DT {o.dt:g}",
+                f"TEMP {o.temp:g}",
+                f"NRESPA {o.respa}",
+                "TRANSFORMATION " + o.transform,
+                thermo,
+            )
+        )
+    if o.run in ("GEO_OPT", "CELL_OPT", "MD"):
+        parts.append(
+            section(
+                "PRINT",
+                section("TRAJECTORY", "FORMAT XYZ", section("EACH", o.run + " 1")),
+                section("CELL ON", section("EACH", o.run + " 1")) if axes != "NONE" else "",
+            )
+        )
+    if locked:
+        if o.run not in ("GEO_OPT", "CELL_OPT", "MD"):
+            raise ValueError("Frozen atoms need MD or an optimization")
+        parts.append(
+            section(
+                "CONSTRAINT",
+                section(
+                    "FIXED_ATOMS", "LIST " + " ".join(map(str, locked)), "COMPONENTS_TO_FIX XYZ"
+                ),
+            )
+        )
+    if o.method == "IPI":
+        if not o.driver:
+            raise ValueError("Specify the i-PI peer in MOTION / DRIVER")
+        parts.append(section("DRIVER", o.driver))
+    if o.extra_motion:
+        parts.append(o.extra_motion)
+    return section("MOTION", *parts) if parts else ""
+
+
+def build(structure, values, charge=0, mult=1, frozen=(), ranks=1):
+    o = options(values)
+    ranks = integer(ranks)
+    if ranks < 1:
+        raise ValueError("At least one MPI rank is required")
+    signs, xyz, cell, axes, note = geometry(structure, o)
+    offset = xyz[0] - structure.atoms[0].position
+    if o.solvent == "Water":
+        if o.run == "BAND":
+            raise ValueError("For NEB pack and equilibrate the complete endpoints separately")
+        signs, xyz = methods.solvate(o, signs, xyz, cell, axes)
+        note += f"# Initial packing with {o.nwater} additional waters. Relax and equilibrate before sampling.\n"
+    n = len(signs)
+    locked = sorted(set(indices(o.frozen, n)) | {i + 1 for i in frozen})
+    if any(i < 1 or i > n for i in locked):
+        raise ValueError("Frozen atom outside current structure")
+
+    def coord(labels):
+        return section(
+            "COORD", *(el + "  " + line(pos) for el, pos in zip(labels, xyz, strict=True))
+        )
+
+    cellblock = cell_section(cell, axes)
+    if o.method == "Template":
+        if locked:
+            raise ValueError(
+                "Use the template to specify constraints. Unfreeze the selection first."
+            )
+        text = o.template
+        linked = signs
+        if o.atom_types:
+            pairs = [pair.partition("=") for pair in o.atom_types.split()]
+            if [name for name, _, _ in pairs] != list(signs):
+                raise ValueError("Linked atom labels require the original atom order and elements")
+            linked = [token(value) for _, _, value in pairs]
+        for key, replacement in (("{{COORD}}", coord(linked)), ("{{CELL}}", cellblock)):
+            if key not in text:
+                raise ValueError(f"Template must contain {key} inside SUBSYS")
+            text = text.replace(key, replacement)
+        return apply(note + text + "\n", o.xml_settings)
+    if axes not in {"XYZ", "NONE"} and o.method == "QMMM":
+        raise ValueError("Partial periodicity in QMMM requires a custom template")
+    stress = o.run == "CELL_OPT" or (o.run == "MD" and o.ensemble.startswith("NPT"))
+    if stress and axes != "XYZ":
+        raise ValueError("Cell optimization or NPT requires three periodic axes")
+    if (
+        axes != "XYZ"
+        and o.method in ("Quickstep", "QMMM")
+        and o.electronic in GRID
+        and o.poisson in ("Auto", "ANALYTIC")
+        and not np.allclose(cell, np.diag(np.diag(cell)))
+    ):
+        raise ValueError("ANALYTIC electrostatics requires an axis-aligned orthorhombic cell")
+    qm = indices(o.qm_atoms, n) if o.method == "QMMM" else []
+    if o.method == "QMMM" and not 0 < len(qm) < n:
+        raise ValueError("Choose a nonempty QM region and leave atoms in the MM region")
+    kinds = electrons = mm = top = qmmm = ""
+    types = signs
+    if o.method in ("Quickstep", "QMMM"):
+        electrons, kinds = electronic(
+            o,
+            [signs[i - 1] for i in qm] if qm else signs,
+            "NONE" if qm else axes,
+            o.qm_charge if qm else integer(charge),
+            o.qm_mult if qm else integer(mult),
+        )
+    if o.method in ("FIST", "QMMM"):
+        mm, top, types = classical(o, signs, xyz, cell, axes, qm, integer(charge))
+        assigned = {}
+        for label, el in zip(types, signs, strict=True):
+            if assigned.setdefault(label, el) != el:
+                raise ValueError("An MM atom type cannot mean two elements")
+        kinds += "".join(
+            "\n" + section("KIND " + label, "ELEMENT " + el)
+            for label, el in assigned.items()
+            if label != el
+        )
+    if qm:
+        lengths = numbers(o.qm_box)
+        if lengths and (len(lengths) != 3 or min(lengths) <= 0):
+            raise ValueError("QM box needs three positive lengths")
+        qcell = np.diag(lengths) if lengths else cell
+        if not np.allclose(qcell, np.diag(np.diag(qcell))):
+            raise ValueError("Specify orthorhombic QM cell lengths")
+        groups = {}
+        for i in qm:
+            groups.setdefault(signs[i - 1], []).append(str(i))
+        if o.coupling == "COULOMB" and o.electronic in GRID:
+            raise ValueError("Grid methods need GAUSS or NONE coupling")
+        coupling = "ECOUPL " + o.coupling
+        if o.coupling == "GAUSS":
+            coupling += "\nUSE_GEEP_LIB 9"
+        qmmm = section(
+            "QMMM",
+            coupling,
+            cell_section(qcell, "NONE"),
+            *(section("QM_KIND " + k, "MM_INDEX " + " ".join(ids)) for k, ids in groups.items()),
+            o.qm_extra,
+        )
+    if o.method == "SIRIUS":
+        if charge or mult != 1:
+            raise ValueError(
+                "Use neutral cells and multiplicity 1 for SIRIUS. Specify spin orientation with site moments."
+            )
+        electrons, kinds = methods.sirius(o, signs, axes)
+    colvar, blocks = methods.motion_blocks(o, signs, xyz, offset, ranks)
+    subsys = section(
+        "SUBSYS", cellblock, coord(types), section("TOPOLOGY", top) if top else "", kinds, colvar
+    )
+    tensor = o.stress
+    if stress and tensor in ("NONE", "DIAGONAL_ANALYTICAL", "DIAGONAL_NUMERICAL"):
+        raise ValueError("Select a full stress tensor for variable-cell calculations")
+    if stress and tensor == "Auto":
+        tensor = "ANALYTICAL"
+    outputs = []
+    if o.run == "ENERGY_FORCE":
+        outputs.append(section("FORCES ON"))
+    if tensor not in ("Auto", "NONE"):
+        outputs.append(section("STRESS_TENSOR ON"))
+    model = force_model(o, signs, axes)
+    force = section(
+        "FORCE_EVAL",
+        "METHOD " + o.method,
+        "STRESS_TENSOR " + tensor if tensor != "Auto" else "",
+        model,
+        electrons,
+        mm,
+        qmmm,
+        subsys,
+        section("PRINT", *outputs) if outputs else "",
+        section(
+            "PROPERTIES",
+            section("TDDFPT", f"NSTATES {o.nstates}", "MAX_ITER 60", "CONVERGENCE [eV] 0.001"),
+        )
+        if o.tddft == "On"
+        else "",
+        o.extra_force,
+    )
+    if o.walltime and not re.fullmatch(r"\d+(?::[0-5]\d:[0-5]\d)?", o.walltime):
+        raise ValueError("Use seconds or HH:MM:SS for WALLTIME")
+    if o.seed and not re.fullmatch(r"[+-]?\d+", o.seed):
+        raise ValueError("SEED needs an integer")
+    global_section = section(
+        "GLOBAL",
+        "PROJECT calculation",
+        "PRINT_LEVEL " + o.printing,
+        "RUN_TYPE " + o.run,
+        "WALLTIME " + o.walltime if o.walltime else "",
+        "SEED " + o.seed if o.seed else "",
+        "ECHO_INPUT T" if o.echo == "On" else "",
+        o.extra_global,
+    )
+    body = [
+        global_section,
+        force,
+        motion(o, ranks, locked, axes, blocks),
+        section("VIBRATIONAL_ANALYSIS", "DX 0.01", "INTENSITIES T" if o.infrared == "On" else "")
+        if o.run == "VIBRATIONAL_ANALYSIS"
+        else "",
+        o.extra,
+    ]
+    return apply(note + "\n\n".join(v for v in body if v) + "\n", o.xml_settings)
+
+
+def generate(structure, values, **kwargs):
+    from vibeviewer.input_writers import InputBundle
+
+    text = build(structure, values, **kwargs)
+    return InputBundle(
+        "CP2K",
+        "calculation.inp",
+        {"calculation.inp": text},
+        command=("cp2k", "-i", "calculation.inp", "-o", "calculation.out"),
+    )

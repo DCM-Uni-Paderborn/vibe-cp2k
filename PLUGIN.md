@@ -1,0 +1,40 @@
+# vibe-cp2k 0.11.0
+
+Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
+both applications after installing or removing it.
+
+```sh
+python -m pip install ./vibe_cp2k-0.11.0-py3-none-any.whl
+python -m pip check
+```
+
+The full desktop integration requires compatible versions of Sketcher, Viewer and qvf-writer. The
+locally tested builds are 0.8.14+engines.1, 4.1.8+engines.1 and 0.12.2+engines.1 respectively. They
+contain proposed extension APIs. The original public versions only support a subset of the
+functionality. Installing the plugin does not patch any host file. Install only trusted wheels.
+Plugins run Python and UI code with the user's permissions.
+
+CP2K, basis sets, potentials, MPI and vq are separate prerequisites for running jobs. Set
+CP2K_EXECUTABLE, CP2K_DATA_DIR and CP2K_MPIEXEC if the executables and data cannot be located
+automatically. Register the absolute path of the installed `vibe-cp2k-runner` as the local vq
+program `cp2k` for hybrid launches, or use the suite's existing launcher and results hook. Do not
+register an arbitrary CP2K binary as the hybrid launcher. The suite already has this setup. Use only
+trusted templates and inputs.
+
+Select **CP2K** in the Sketcher input panel or Viewer calculation dialog. The default source uses
+the current geometry. Pause an animation before choosing a frame. The expert editor reads the
+installed engine's XML catalogue. Preview and export do not submit a job. Verify the cell, charge,
+spin, method, data and resources. A parser check cannot establish that a method or potential is
+physically appropriate. The MPI rank count times OpenMP threads per rank determines the total CPU
+request.
+
+For analysis, open a QVF containing a GTO or Bloch wavefunction, a linked electronic trajectory, or
+scalar grids. A coordinate-only XYZ trajectory contains no electronic wavefunctions. Field
+availability depends on the stored data. Full spinor analysis requires complex coefficients and the
+proposed optional QVF profile. The local SOC exporter is an additional capability of the CP2K build.
+Ordinary CP2K binaries may lack this exporter. Existing QVF data can be evaluated without launching
+CP2K.
+
+To remove the integration, run `python -m pip uninstall vibe-cp2k` after any running jobs have
+finished. The host applications and existing calculation data remain installed. Reinstall the wheel
+and restart to enable the extensions again.

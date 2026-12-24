@@ -1,0 +1,11 @@
+__pycache__/
+build/
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+dist/
+.coverage
+*.pyc
+.venv/
+*.qvf
+*.out
