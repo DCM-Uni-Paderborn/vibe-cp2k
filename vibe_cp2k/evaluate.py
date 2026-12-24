@@ -145,7 +145,12 @@ def evaluate(reader, section, req, tracked=None):
         raise ValueError("Track the preceding steps before evaluating this orbital")
     row = tracked.coefficients if tracked else None
     n = req.grid
-    soc = bloch and "x_spinor" in reader._read_json_member(section.id, "mo_metadata")
+    meta = reader.read_json_member(section.id, "mo_metadata") if bloch else {}
+    soc = "x_spinor" in meta
+    if meta.get("x_scalar_reference_only") and req.field in ("spinor", "mx", "my", "mz", "spin"):
+        raise ValueError(
+            "This SOC calculation contains only scalar reference orbitals. Use MO_KP SPINORS or spinor cubes."
+        )
     if req.field in ("spinor", "mx", "my", "mz") and not bloch:
         raise ValueError("Pauli spinors require Bloch wavefunctions")
     if bloch and not hasattr(renderer, "evaluate_density") and (req.field != "mo" or soc):

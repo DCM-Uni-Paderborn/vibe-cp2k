@@ -42,6 +42,11 @@ def options(values):
         raise ValueError("Unknown CP2K settings: " + ", ".join(sorted(unknown)))
     raw = DEFAULTS | values
     raw["run"] = RUN_ALIASES.get(raw["run"], raw["run"])
+    # Older saved projects can be regenerated with a stock CP2K binary.
+    raw["wf_writer"] = {
+        "Native QVF": "Portable",
+        "Native QVF + density matrix": "Portable + density matrix",
+    }.get(raw["wf_writer"], raw["wf_writer"])
     result = dict(DEFAULTS)
     extended = raw["method"] not in FIELDS[0]["options"] or raw["run"] not in RUNS
     for f in installed_fields() if extended else FIELDS:
@@ -283,12 +288,12 @@ def electronic(o, symbols, axes, charge, mult):
         kpoints = section("KPOINTS", scheme, reduction)
     elif o.k_reduction != "Full grid":
         raise ValueError("Enter k points or choose Full grid")
-    direct = o.wf_writer.startswith("Native") and export != "Off"
-    if direct and o.k_reduction != "Full grid":
-        raise ValueError("Choose Full grid for native QVF or Portable for symmetry reconstruction")
-    if direct and virtual and o.scf == "OT":
-        raise ValueError("Use diagonalization for virtual orbitals in native QVF")
-    scf = scf_section(o, bloch_virtual=-1 if soc else virtual if o.kmesh or direct else 0)
+    inline_spinors = False
+    if soc and export != "Off":
+        from .schema import MO_KP_SPINORS, catalog
+
+        inline_spinors = MO_KP_SPINORS in catalog()["paths"]
+    scf = scf_section(o, bloch_virtual=-1 if soc else virtual if o.kmesh else 0)
     vdw = ""
     if o.dispersion != "None":
         pair = section(
@@ -299,19 +304,7 @@ def electronic(o, symbols, axes, charge, mult):
         )
         vdw = section("VDW_POTENTIAL", "POTENTIAL_TYPE PAIR_POTENTIAL", pair)
     results = []
-    if direct:
-        md = o.run == "MD"
-        results.append(
-            section(
-                "QVF ON",
-                "FILENAME " + ("orbitals" if md else "=calculation.qvf"),
-                "ORBITALS " + ("ALL" if soc or virtual or o.active != "Off" else "OCCUPIED"),
-                "DENSITY_MATRIX " + ("T" if o.wf_writer.endswith("matrix") else "F"),
-                "SPINORS " + ("T" if soc else "F"),
-                section("EACH", "MD 1") if md else "",
-            )
-        )
-    elif export != "Off":
+    if export != "Off":
         md = o.run == "MD"
         file = "orbitals" if md else ("=calculation.mokp" if o.kmesh else "=calculation.molden")
         results.append(
@@ -320,20 +313,17 @@ def electronic(o, symbols, axes, charge, mult):
                 "FILENAME " + file,
                 "UNIT BOHR",
                 "NDIGITS 16",
+                "SPINORS T" if soc and inline_spinors else "",
                 "AO_EXPORT_TYPE GTO_BASIS"
                 if o.kmesh
                 else f"GTO_KIND SPHERICAL\nMARK_GHOST T\nWRITE_CELL T\nWRITE_PSEUDO T\nNLUMO {virtual}",
                 section("EACH", "MD 1") if md else "",
             )
         )
-        if soc:
-            results.append(
-                section(
-                    "SOC_SPINORS ON",
-                    "FILENAME " + ("orbitals" if md else "=calculation.sokp"),
-                    section("EACH", "MD 1") if md else "",
-                )
-            )
+        if o.wf_writer == "Portable + density matrix":
+            results.append("# VIBE_CP2K DENSITY_MATRIX")
+        if soc and not inline_spinors:
+            results.append("# MO_KP contains only the scalar SOC reference in this build")
     cubes = o.spinor_cubes if soc else o.orbital_cubes
     if cubes != "None":
         count = 1 if cubes == "HOMO + LUMO" else 3

@@ -117,7 +117,6 @@ class Spinors(unittest.TestCase):
             }
             inp = build(st, opts)
             for keyword in [
-                "&SOC_SPINORS ON",
                 "&MO_KP ON",
                 "SYMMETRY F",
                 "FULL_GRID F",
@@ -125,6 +124,10 @@ class Spinors(unittest.TestCase):
                 "ADDED_MOS -1",
             ]:
                 self.assertIn(keyword, inp)
+            from vibe_cp2k.schema import MO_KP_SPINORS, catalog
+
+            self.assertNotIn("&SOC_SPINORS", inp)
+            self.assertEqual("SPINORS T" in inp, MO_KP_SPINORS in catalog()["paths"])
             check_text(inp)
             cubes = build(st, {**opts, "spinor_cubes": "HOMO + LUMO"})
             self.assertIn("&MO_CUBES", cubes)

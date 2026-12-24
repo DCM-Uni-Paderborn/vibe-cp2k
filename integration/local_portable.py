@@ -1,4 +1,4 @@
-"""Exercise the compiled QVF exporter and compare with independent CP2K density cubes."""
+"""Exercise the portable QVF conversion and compare with independent CP2K density cubes."""
 
 import os
 import subprocess
@@ -13,7 +13,6 @@ from vibeviewer.qvf import QVFReader
 
 from vibe_cp2k.evaluate import Request, evaluate, resolve
 from vibe_cp2k.generator import build
-from vibe_cp2k.trajectory import pack
 
 
 def check_ao(reader, sid):
@@ -50,11 +49,11 @@ def check(folder):
         "kmesh": "2 1 1",
         "cutoff": 190,
         "md_wavefunction": "Occupied",
-        "wf_writer": "Native QVF + density matrix",
+        "wf_writer": "Portable + density matrix",
     }
     inp = build(st, settings, ranks=2).replace(
-        "&QVF ON",
-        "&E_DENSITY_CUBE ON\n STRIDE 2 2 2\n &EACH\n MD 1\n &END EACH\n &END E_DENSITY_CUBE\n &QVF ON",
+        "&MO_KP ON",
+        "&E_DENSITY_CUBE ON\n STRIDE 2 2 2\n &EACH\n MD 1\n &END EACH\n &END E_DENSITY_CUBE\n &MO_KP ON",
     )
     (folder / "calculation.inp").write_text(inp)
     with (folder / "run.log").open("w") as log:
@@ -75,8 +74,8 @@ def check(folder):
             stderr=subprocess.STDOUT,
             timeout=240,
         )
-    out = folder / "frames.qvf"
-    pack(folder / "calculation.out", folder / "calculation-pos-1.xyz", out)
+    out = folder / "calculation-pos-1.qvf"
+    assert out.exists() and not list(folder.glob("calculation-orbitals-*.qvf"))
     _validated(out)
     with QVFReader(out) as reader:
         tr = reader.get_section("trajectory")

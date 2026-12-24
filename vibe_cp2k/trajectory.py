@@ -1,9 +1,9 @@
 """Pair a CP2K position history with independently verifiable per-step orbitals."""
 
+import hashlib
 import inspect
 import json
 import re
-import shutil
 import sys
 import tempfile
 import zipfile
@@ -16,7 +16,7 @@ from vibeviewer.qvf import QVFReader
 from vibeviewer.qvf_writer import QVFArchiveBuilder, structure_payload
 
 from .volumes import builder_for
-from .wavefunction import add_orbitals, orbital_info
+from .wavefunction import _numbers, add_orbitals, orbital_info
 
 
 def import_positions(log, xyz, output):
@@ -92,84 +92,251 @@ def native_frame(frame, sid, ref, st, source):
                     frame.add_json(target, sec["kind"], role, value, section_extra=props)
 
 
-def pack(log, xyz, output):
-    """Stream one electronic step at a time. Never modify a source file."""
+def _xyz_frames(path):
+    """Read one CP2K XMOL geometry at a time. Never load the XYZ history."""
+
+    with path.open() as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            if not line.strip().isdigit() or int(line) < 1:
+                raise ValueError("Invalid CP2K XYZ atom count")
+            count = int(line)
+            comment = stream.readline()
+            match = re.fullmatch(
+                r"\s*i\s*=\s*(\d+)\s*,(?:\s*time\s*=\s*([^,]+),)?\s*E\s*=\s*(\S+)\s*", comment
+            )
+            if not match:
+                raise ValueError("Expected CP2K MD step number, optional time and energy")
+            step = int(match[1])
+            time = _numbers(match[2], 1)[0] if match[2] else None
+            energy = _numbers(match[3], 1)[0]
+            raw = [line, comment]
+            symbols = []
+            coords = []
+            for _ in range(count):
+                row = stream.readline()
+                tokens = row.split()
+                if len(tokens) != 4:
+                    raise ValueError(f"Truncated or inconsistent XYZ at step {step}")
+                symbols.append(tokens[0])
+                coords.append(_numbers(" ".join(tokens[1:]), 3))
+                raw.append(row)
+            yield (
+                step,
+                time,
+                energy,
+                symbols,
+                np.asarray(coords, dtype="<f8"),
+                "".join(raw).rstrip() + "\n",
+            )
+
+
+def _prepare(log, xyz, work, reported, cell_name):
+    """Spool the coordinates; only step metadata and cells scale with frame count."""
+    from itertools import chain
+
+    stream = _xyz_frames(xyz)
+    initial = next(stream, None)
+    if initial is None:
+        raise ValueError("Empty XYZ trajectory")
+    frames = chain([initial], stream)
+    checkpoint = xyz.with_name("checkpoint.xyz")
+    restart = (
+        reported
+        and initial[0] == reported[0]
+        and checkpoint.is_file()
+        and not checkpoint.is_symlink()
+    )
+    if restart:
+        extra = list(_xyz_frames(checkpoint))
+        if len(extra) != 1 or extra[0][0] + 1 != initial[0]:
+            raise ValueError("Restart geometry and trajectory have inconsistent steps")
+        frames = chain(extra, frames)
+    steps, times, energies = [], [], []
+    first = None
+    with (work / "coords.bin").open("wb") as spool:
+        for step, time, energy, symbols, coords, raw in frames:
+            if symbols != initial[3] or (time is None) != (initial[1] is None):
+                raise ValueError(f"Inconsistent symbols or times at MD step {step}")
+            if steps and step <= steps[-1]:
+                raise ValueError("Expected distinct ascending MD step numbers")
+            steps.append(step)
+            times.append(time)
+            energies.append(energy)
+            coords.tofile(spool)
+            if first is None:
+                first = raw
+            last = raw
+    if reported is not None and (not reported or steps[1:] != reported):
+        raise ValueError("MD step numbers differ from the CP2K output")
+    if len(steps) < 2:
+        raise ValueError("A trajectory requires at least two frames")
+    # Use the QVF converter for the endpoint structure and periodicity. The
+    # actual trajectory coordinates are streamed from the spool below.
+    sample = work / xyz.name
+    sample.write_text(first + last)
+    history = xyz.with_name(cell_name)
+    cells = None
+    if history.is_file() and not history.is_symlink():
+        cursor = 0
+        cells = np.empty((len(steps), 3, 3))
+        with history.open() as rows, (work / cell_name).open("w") as excerpt:
+            excerpt.write(rows.readline())
+            if restart:
+                start = xyz.with_name("checkpoint.cell")
+                if not start.is_file() or start.is_symlink():
+                    raise ValueError("Missing original cell for the restart geometry")
+                rows = chain(start.read_text().splitlines(keepends=True), rows)
+            previous = -1
+            for line in rows:
+                if not line.strip():
+                    continue
+                data = line.split()
+                if len(data) != 12 or not data[0].isdigit() or int(data[0]) <= previous:
+                    raise ValueError("Expected distinct ascending CP2K cell rows")
+                previous = int(data[0])
+                if cursor >= len(steps) or previous < steps[cursor]:
+                    continue
+                if previous != steps[cursor]:
+                    raise ValueError(f"Missing cell for MD step {steps[cursor]}")
+
+                t, *abc, volume = _numbers(" ".join(data[1:]), 11)
+                cells[cursor] = np.asarray(abc).reshape(3, 3)
+                if volume <= 0 or not np.isclose(
+                    abs(np.linalg.det(cells[cursor])), volume, rtol=1e-8, atol=0
+                ):
+                    raise ValueError(f"Inconsistent cell volume at MD step {previous}")
+                if times[cursor] is None or abs(times[cursor] - t) > 5e-4:
+                    raise ValueError(f"Cell time differs at MD step {previous}")
+                if cursor in (0, len(steps) - 1):
+                    excerpt.write(line.rstrip() + "\n")
+                cursor += 1
+            if cursor != len(steps):
+                raise ValueError(f"Missing cell for MD step {steps[cursor]}")
+    base = work / "positions.qvf"
+    import_positions(log, sample, base)
+    with QVFReader(base) as reader:
+        builder = builder_for(reader)
+        structure = reader.read_structure()
+        metadata = reader.read_json_member("trajectory", "metadata")
+        metadata.update(n_frames=len(steps), energies=energies)
+        builder.add_json("trajectory", "trajectory", "metadata", metadata)
+        if times[0] is not None:
+            builder.add_binary("trajectory", "trajectory", "times", np.asarray(times), "float64")
+        if any(structure.pbc):
+            if cells is None:
+                cells = np.broadcast_to(structure.lattice_vectors, (len(steps), 3, 3))
+            builder.add_binary("trajectory", "trajectory", "lattice", cells, "float64")
+        else:
+            cells = None
+    return steps, builder, structure, cells
+
+
+def _md_summary(log, target):
+    """Retain the complete header and the per-step records used to verify orbitals."""
+    header = True
+    table = False
+    keep = (
+        "MD| Step number",
+        "SCF run",
+        "[ABORT]",
+        "PROGRAM ENDED AT",
+        "PROGRAM STARTED AT",
+        "GLOBAL| Run type",
+        "BRILLOUIN|",
+        "KPOINT_MO_DUMP|",
+        "Number of electrons:",
+        "Number of orbital functions:",
+        "SOC| Number of spinors",
+        "QS| Method:",
+        "DFT| Charge",
+        "DFT| Number of spin states",
+        "MD| Ensemble Type",
+        "CELL| Periodicity",
+    )
+    with log.open(errors="replace") as source, target.open("w") as stream:
+        for line in source:
+            if "Wavevector Basis" in line:
+                table = True
+            if header or table or any(marker in line for marker in keep):
+                stream.write(line)
+            if "MD| Step number" in line:
+                header = False
+            if table and "*****" in line:
+                table = False
+
+
+def pack(log, xyz, output, *, density=False, positions_only=False):
+    """Publish a validated, complete archive; keep one electronic frame in RAM."""
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
     match = re.fullmatch(r"(.+)-pos-(\d+)\.xyz", xyz.name)
     if not match:
         raise ValueError("Select the original PROJECT-pos-N.xyz trajectory")
     project, run = match.groups()
-    steps = [int(x) for x in re.findall(r"(?m)^\s*i\s*=\s*(\d+)\s*,", xyz.read_text())]
-    if not steps or steps != sorted(set(steps)):
-        raise ValueError("Expected distinct ascending MD step numbers")
-    text = log.read_text(errors="replace")
-    reported = [int(x) for x in re.findall(r"MD\| Step number\s+(\d+)", text)]
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".orbitals-") as work:
-        base = Path(work) / "positions.qvf"
-        positions = xyz
-        checkpoint = xyz.with_name("checkpoint.xyz")
-        if steps == reported and checkpoint.is_file() and not checkpoint.is_symlink():
-            first = re.findall(r"(?m)^\s*i\s*=\s*(\d+)\s*,", checkpoint.read_text())
-            if len(first) != 1 or int(first[0]) + 1 != steps[0]:
-                raise ValueError("Restart geometry and trajectory have inconsistent steps")
-            steps.insert(0, int(first[0]))
-            positions = Path(work) / xyz.name
-            with positions.open("wb") as target, xyz.open("rb") as frames:
-                target.write(checkpoint.read_bytes())
-                shutil.copyfileobj(frames, target)
-            history = xyz.with_name(f"{project}-{run}.cell")
-            if history.is_file() and not history.is_symlink():
-                initial = xyz.with_name("checkpoint.cell")
-                if not initial.is_file() or initial.is_symlink():
-                    raise ValueError("Missing original cell for the restart geometry")
-                rows = history.read_text().splitlines(keepends=True)
-                header = rows.pop(0) if rows and rows[0].lstrip().startswith("#") else ""
-                (Path(work) / history.name).write_text(header + initial.read_text() + "".join(rows))
-        if not reported or steps[1:] != reported:
-            raise ValueError("MD step numbers differ from the CP2K output")
-        import_positions(log, positions, base)
-        with QVFReader(base) as reader:
-            builder = builder_for(reader)
-            structure = reader.read_structure()
-            traj = reader.read_trajectory("trajectory")
-            cells = (
-                reader.read_binary_member("trajectory", "lattice")
-                if "lattice" in reader.get_section("trajectory").members
-                else None
-            )
-            if len(steps) != len(traj.coords):
-                raise ValueError("Trajectory step count differs from the coordinate count")
-            pbc = re.findall(r"CELL\| Periodicity\s+(\S+)", text)
-            if not pbc or pbc[0] != ("XYZ" if cells is not None else "NONE"):
-                raise ValueError("MD orbital import needs matching periodicity and cell history")
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".orbitals-") as tmp:
+        work = Path(tmp)
+        summary = work / "md.out"
+        _md_summary(log, summary)
+        text = summary.read_text()
+        reported = (
+            None
+            if positions_only
+            else [int(x) for x in re.findall(r"MD\| Step number\s+(\d+)", text)]
+        )
+        steps, builder, structure, cells = _prepare(
+            summary, xyz, work, reported, f"{project}-{run}.cell"
+        )
+        dest = work / "frames.qvf"
+        with (work / "coords.bin").open("rb") as spool:
 
             def geometry(i):
+                spool.seek(i * len(structure.atoms) * 3 * 8)
+                positions = np.fromfile(spool, dtype="<f8", count=len(structure.atoms) * 3).reshape(
+                    -1, 3
+                )
                 atoms = [
                     replace(a, position=pos)
-                    for a, pos in zip(structure.atoms, traj.coords[i], strict=True)
+                    for a, pos in zip(structure.atoms, positions, strict=True)
                 ]
                 return replace(
                     structure, atoms=atoms, lattice_vectors=cells[i] if cells is not None else None
                 )
 
-            native = xyz.with_name(f"{project}-orbitals-{run}_{steps[0]}.qvf").is_file()
-            info = None if native else orbital_info(text, geometry(0), len(steps))
-            ext = "qvf" if native else "mokp" if info.nk else "molden"
+            prefix = f"{project}-orbitals-{run}_{steps[0]}"
+            native = (
+                not positions_only
+                and xyz.with_name(prefix + ".qvf").is_file()
+                and not any(
+                    xyz.with_name(prefix + suffix).is_file() for suffix in (".molden", ".mokp")
+                )
+            )
+            info = None if native or positions_only else orbital_info(text, geometry(0), len(steps))
+            del text
+            ext = "qvf" if native else "mokp" if info and info.nk else "molden"
             index = []
             manifest = builder.manifest
-            if native or info.soc:
+            if native or (info and (density or info.soc)):
                 manifest.setdefault("extensions", {})["x_vibyverse"] = {
                     "version": "1.0",
                     "critical": False,
                 }
             manifest["viewer_defaults"] = {"auto_open": ["trajectory"]}
             section = next(s for s in manifest["sections"] if s["id"] == "trajectory")
-            section["x_wavefunction_frames"] = index
-            section["label"] = f"CP2K MD · {len(steps)} wavefunctions"
-            dest = Path(work) / "frames.qvf"
+            if not positions_only:
+                section["x_wavefunction_frames"] = index
+                section["label"] = f"CP2K MD · {len(steps)} wavefunctions"
+            member = section["members"]["coords"]
+            member["shape"][0] = len(steps)
+            spool.seek(0)
+            member["sha256"] = hashlib.file_digest(spool, "sha256").hexdigest()
             with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as z:
+                z.write(spool.name, member["path"])
                 for path, data in builder.members():
-                    z.writestr(path, data)
-                for i, step in enumerate(steps):
+                    if path != member["path"]:
+                        z.writestr(path, data)
+                for i, step in enumerate(steps if not positions_only else ()):
                     source = xyz.with_name(f"{project}-orbitals-{run}_{step}.{ext}")
                     if not source.is_file() or source.is_symlink():
                         raise ValueError(f"Missing orbitals for step {step}: {source.name}")
@@ -194,7 +361,9 @@ def pack(log, xyz, output):
                         if native:
                             native_frame(frame, sid, ref, st, source)
                         else:
-                            add_orbitals(frame, sid, ref, st, replace(info, frame=i), source)
+                            add_orbitals(
+                                frame, sid, ref, st, replace(info, frame=i), source, density=density
+                            )
                     except (ValueError, OSError) as exc:
                         raise ValueError(f"MD step {step}: {exc}") from exc
                     index.append({"step": step, "structure": ref, "wavefunction": sid})

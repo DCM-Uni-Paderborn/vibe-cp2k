@@ -2,5 +2,5 @@
   "method": "Quickstep",
   "run": "ENERGY",
   "wavefunction": "Occupied + 3 virtual",
-  "wf_writer": "Native QVF + density matrix"
+  "wf_writer": "Portable + density matrix"
 }

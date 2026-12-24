@@ -1,0 +1,57 @@
+"""Portable CP2K output is independent of the experimental QVF build."""
+
+import io
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import numpy as np
+from test_editor import water
+
+from vibe_cp2k.bloch import Rows
+from vibe_cp2k.generator import build
+from vibe_cp2k.spinor import read_mokp_spinors
+from vibe_cp2k.trajectory import _xyz_frames
+
+
+class Portable(unittest.TestCase):
+    def test_saved_settings(self):
+        for writer in ("Portable", "Portable + density matrix", "Native QVF + density matrix"):
+            inp = build(water(), {"wf_writer": writer})
+            self.assertIn("&MO_MOLDEN ON", inp)
+            self.assertNotIn("&QVF", inp)
+            self.assertEqual("VIBE_CP2K DENSITY_MATRIX" in inp, writer.endswith("matrix"))
+
+    def test_inline_spinors(self):
+        block = """# BEGIN_SPINORS ikp = 1
+# SPINOR_EIGENVALUES
+-0.8 -0.5
+# SPINOR_OCCUPATIONS
+1 0
+# SPINOR_COEFFICIENTS
+0 1 0 0
+0 0 1 0
+# END_SPINORS ikp = 1
+"""
+        mix, e, f = read_mokp_spinors(Rows(io.StringIO(block)), 0, 1)
+        np.testing.assert_array_equal(mix[:, :, 0], [[1j, 0], [0, 1]])
+        self.assertEqual(e, [-0.8, -0.5])
+        self.assertEqual(f, [1.0, 0.0])
+        for bad in [
+            block.replace("0 1 0 0", "0 0 1 0"),
+            block.split("# END")[0],
+            block.replace("ikp = 1", "ikp = 2"),
+        ]:
+            with self.assertRaises(ValueError):
+                read_mokp_spinors(Rows(io.StringIO(bad)), 0, 1)
+
+    def test_frame_stream(self):
+        with TemporaryDirectory() as work:
+            path = Path(work) / "water-pos-1.xyz"
+            path.write_text("1\n i = 0, time = 0, E = 0 \nH 0 1 2\n1\ni = 1, time = 1, E = 1\n")
+            with patch.object(Path, "read_text", side_effect=AssertionError):
+                frames = _xyz_frames(path)
+                np.testing.assert_array_equal(next(frames)[4], [[0, 1, 2]])
+                with self.assertRaisesRegex(ValueError, "step 1"):
+                    next(frames)

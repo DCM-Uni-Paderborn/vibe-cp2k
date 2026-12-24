@@ -9,63 +9,119 @@ from pathlib import Path
 from .runtime import ENGINE
 
 
-def results():
-    """Add QVF archives without replacing existing results or hiding the CP2K exit status."""
+def results(inp=Path("calculation.inp"), log=Path("calculation.out"), *, density=False):
+    """Single post-run entry for the CLI, vq and desktop. Never fail a finished job."""
+    try:
+        if inp.is_file() and log.is_file() and not log.is_symlink():
+            collect(inp, log, density=density)
+    except Exception as exc:  # noqa: BLE001 - optional postprocessing cannot fail a finished job
+        print(f"QVF export unavailable ({exc}). Keeping the original CP2K files.", file=sys.stderr)
+
+
+def orbital_source(folder, project, body, density):
+    """Recognize the requested print key, not unrelated files from another run."""
+    request = re.search(r"(?ims)^[ \t]*&MO_(KP|MOLDEN)\b(.*?)(?=^\s*&END\b)", body)
+    if request:
+        section = request[2]
+        if re.match(r"(?i)^[ \t]+(OFF|FALSE|F|NO)\b", section):
+            return None
+        suffix = ".mokp" if request[1].upper() == "KP" else ".molden"
+        name = re.search(r"(?im)^\s*FILENAME[ \t]+(=?)([a-zA-Z0-9_.-]+)", section)
+        if name and name[1]:
+            return folder / name[2]
+        prefix = project + ("-" + name[2] if name else "")
+        candidates = [
+            p
+            for p in folder.glob(prefix + "*" + suffix)
+            if p.is_file()
+            and not p.is_symlink()
+            and (p.stem == prefix or p.stem.startswith(prefix + "-"))
+        ]
+        if len(candidates) == 1:
+            return candidates[0]
+    elif density:
+        return folder / (project + "-RESTART.wfn")
+    return None
+
+
+def collect(inp, log, *, density=False):
+    import tempfile
+
     from qvf.convert import import_cp2k_out
 
     from .trajectory import import_positions
+    from .trajectory import pack as pack_trajectory
+    from .volumes import pack
 
-    inp, log = Path("calculation.inp"), Path("calculation.out")
-    if not inp.is_file() or not log.is_file():
+    body = inp.read_text(errors="replace")
+    density = density or bool(re.search(r"(?im)^\s*#\s*VIBE_CP2K\s+DENSITY_MATRIX\s*$", body))
+    # CP2K writes output files relative to the job working directory.
+    folder = log.parent
+    project = None
+    run = None
+    done = 0
+    failed = band = coords = False
+    with log.open(errors="replace") as stream:
+        for line in stream:
+            if "GLOBAL|" in line:
+                if m := re.search(r"GLOBAL\| Project name\s+(\S+)", line):
+                    project = m[1]
+                if m := re.search(r"GLOBAL\| Run type\s+(\S+)", line):
+                    run = m[1]
+            coords |= "ATOMIC COORDINATES IN ANGSTROM" in line.upper()
+            done += int("PROGRAM ENDED AT" in line)
+            failed |= "SCF run NOT converged" in line or "[ABORT]" in line
+            band |= "Band task converged" in line
+    if done != 1 or failed:
         return
-    text = log.read_text(errors="replace")
-    if "PROGRAM ENDED AT" not in text:
-        return
-
-    def attempt(action, *args, **kwargs):
-        try:
-            action(*args, **kwargs)
-            return True
-        except Exception as exc:  # noqa: BLE001 - a postprocessor cannot fail a finished job
-            print(f"QVF export unavailable ({exc}). Keeping native CP2K files.", file=sys.stderr)
-            return False
-
-    if Path("active.molden").is_file() and Path("solver.json").is_file():
+    project = project or "calculation"
+    if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", project):
+        raise ValueError("Use simple project names for automatic QVF conversion")
+    if (
+        folder.resolve() == Path.cwd()
+        and Path("active.molden").is_file()
+        and Path("solver.json").is_file()
+    ):
         from .embedding import embedded
 
         if not os.path.lexists("embedded.qvf"):
-            attempt(embedded, Path.cwd())
-    primary = Path("calculation.qvf")
+            embedded(Path.cwd())
     if (
-        not os.path.lexists(primary)
-        and "ATOMIC COORDINATES IN ANGSTROM" in text.upper()
-        and attempt(import_cp2k_out, log, primary)
-        and re.search(r"(?m)GLOBAL\| Run type +(ENERGY(_FORCE)?|VIBRATIONAL_ANALYSIS) *$", text)
-        and "SCF run NOT converged" not in text
-    ):
-        from .volumes import pack
-
-        attempt(pack)
-    if (
-        Path("calculation-FINAL-1.xyz").is_file()
-        and "Band task converged" in text
+        band
+        and folder.resolve() == Path.cwd()
+        and Path("calculation-FINAL-1.xyz").is_file()
         and not os.path.lexists("calculation-band.qvf")
     ):
         from .reports import final_path
 
-        attempt(final_path)
-    for xyz in Path.cwd().glob("*-pos-[0-9]*.xyz"):
+        final_path()
+    if run not in ("MD", "GEO_OPT", "CELL_OPT", "BAND") and coords:
+        primary = log.with_suffix(".qvf")
+        if not os.path.lexists(primary):
+            with tempfile.TemporaryDirectory(dir=folder, prefix=".result-") as work:
+                tmp = Path(work) / "result.qvf"
+                import_cp2k_out(log, tmp)
+                if run in ("ENERGY", "ENERGY_FORCE", "VIBRATIONAL_ANALYSIS"):
+                    source = orbital_source(folder, project, body, density)
+                    pack(
+                        tmp,
+                        log,
+                        density=density,
+                        project=project,
+                        folder=folder,
+                        source=source,
+                        auto=False,
+                    )
+                primary.hardlink_to(tmp)
+    for xyz in sorted(folder.glob(project + "-pos-[0-9]*.xyz")):
         target = xyz.with_suffix(".qvf")
         if not xyz.is_file() or xyz.is_symlink() or os.path.lexists(target):
             continue
-        if re.search(r"(?m)GLOBAL\| Run type +MD *$", text) and re.search(
-            r"(?i)FILENAME +orbitals", inp.read_text()
-        ):
-            from .trajectory import pack as pack_trajectory
-
-            attempt(pack_trajectory, log, xyz, target)
-        if not os.path.lexists(target):
-            attempt(import_positions, log, xyz, target)
+        if run == "MD":
+            electronic = bool(re.search(r"(?im)^\s*FILENAME\s+orbitals\b", body))
+            pack_trajectory(log, xyz, target, density=density, positions_only=not electronic)
+        else:
+            import_positions(log, xyz, target)
 
 
 def runner():
@@ -78,7 +134,5 @@ def runner():
         result = subprocess.run(
             [command, "--mpi", args[1], "--omp", args[2], *args[3:]], check=False
         )
-        if not result.returncode:
-            results()
         return result.returncode
     os.execv(ENGINE, [str(ENGINE), *args])

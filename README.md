@@ -23,24 +23,55 @@ The desktop features require the engine interfaces in compatible versions of Ske
 
 The optional application tests in `integration` require the corresponding applications and local reference calculations. Set `VIBE_CP2K_PROJECT` to the project containing `examples/vibyverse` before running them.
 
-## Install the GitHub release
+## Installation
 
-Download the wheel from [the release page](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.11.0) or install it directly into the Python environment that runs the target application.
-
-```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.11.0/vibe_cp2k-0.11.0-py3-none-any.whl
-vibe-cp2k --capabilities
-```
-
-The distribution includes the plugin. CP2K, host programs, their optional interfaces, the scheduler, solvers and model data are separate. See [PLUGIN.md](PLUGIN.md) for the tested host builds. This release is distributed through GitHub.
+The [GitHub releases](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases) contain wheels
+for published versions. For the features in this checkout, install the source with
+`python -m pip install .` or install the corresponding wheel in the host environment.
+CP2K, host programs, their optional interfaces, the scheduler, solvers and model data are separate.
 
 ## Electronic structure
 
-Use **Portable** with an ordinary CP2K installation. The converter reads supported MO_MOLDEN, MO_KP or restart files together with the matching output. Export density, ELF and orbital fields from a compatible QVF in the viewer. Reconstructed meshes require the symmetry information from CP2K. Overlap tracking follows an orbital or a degenerate subspace. At an exact degeneracy an individual eigenvector is gauge dependent.
+Select **Portable** in the Sketcher or Viewer. CP2K produces its usual
+`MO_MOLDEN` or `MO_KP` files. After a successful job the CLI and the queue use the same
+conversion code. The optional QVF conversion requires a compatible Viewer and qvf-writer
+in the environment that runs the job. CP2K itself has no QVF dependency.
+Use `--no-qvf` to skip automatic post-processing on a direct CLI run. Use a fresh job
+directory for each calculation. Existing archives and CP2K raw files are preserved.
 
-**Native QVF** requires a separate experimental CP2K build with the QVF print key and the `qvf` flag. It is not part of stock CP2K at the tested revision. Use the complete k mesh for this mode. `ORBITALS ALL` means all computed bands. Request virtual states in the SCF section. The optional AO density is the scalar reference matrix per k point and spin. For spin–orbit calculations, use the spinor states to evaluate the magnetization. The collinear ELF is disabled for these states.
+Select **Portable + density matrix** to include the scalar AO density in addition to
+the orbitals. This setting is recorded as a CP2K comment for the postprocessor.
+The matrix is reconstructed from all exported occupations and coefficients as
+`D = C diag(f) C†`, with AOs in rows of C. It is stored as the noncritical
+`x_vibyverse.density_matrix` extension, indexed by k point, spin, AO row, AO column
+and real/imaginary part. Apply each k weight once when integrating. The storage cost
+per spin and k point is 16 bytes times the square of the AO count. For SOC it
+describes the scalar reference. Use the spinors to compute the magnetization.
 
-For the native build, try the water example with `examples/native-water.json`. MD produces per-step files. The results hook joins these to the XYZ history by step and validates the geometry. Native QVF output can require substantial source-rank memory and disk space.
+```sh
+vibe-cp2k --generate examples/water.xyz --settings examples/portable-water.json > calculation.inp
+vibe-cp2k --mpi 2 --omp 2
+vibe-cp2k --wavefunction calculation.molden -i calculation.out -o orbitals.qvf --density-matrix
+```
+
+For manual conversions, use a matching `.mokp`, `.molden`, supported real `.wfn`
+restart (with `--basis-file` when needed), or `PROJECT-pos-N.xyz`. MD jobs can request
+orbitals at every step. The converter reads each geometry and one electronic step at a
+time, checks step order, atom identity and cell history and publishes the final archive
+after validation. It uses temporary disk space for the coordinates and the new archive.
+Step metadata, lattice histories, the manifest and symmetry tables scale with trajectory
+length. Disabling the optional density matrix saves space for long trajectories.
+
+Full SOC analysis requires a CP2K executable exposing `MO_KP / SPINORS` (see
+[CP2K #7404](https://github.com/cp2k/cp2k/pull/7404)). The generator checks the input
+schema. A standard build without this keyword can still write scalar reference orbitals
+and selected spinor cubes. Scalar reference data alone do not determine the spinor
+coefficients. The reader also supports previous paired `.sokp` files and existing
+native QVF frames. The generator always uses portable output.
+
+Reconstruction of reduced grids requires the symmetry information from CP2K.
+Tracking by orbital overlap follows an orbital or a degenerate subspace. At an exact
+degeneracy an individual eigenvector is gauge dependent.
 
 ## Active space
 
@@ -61,7 +92,10 @@ The results hook builds `embedded.qvf` from the actual inactive and active orbit
 
 ## Verification
 
-The CLI generation and syntax checks were exercised on CP2K revisions `6e8dad4`, `42191ad` and `afba094` with the experimental exporter. After installing the optional host interfaces, run `python -m unittest discover -s integration` with the local fixtures described above. For an independent check of a native build, run `python integration/local_native.py`. This starts a two-rank, two-thread calculation, checks per-frame AO density matrices and compares real-space densities with CP2K cubes. These short runs test data exchange and do not determine suitable production simulation settings.
+After installing the host interfaces, run `python -m unittest discover -s integration`
+with the local fixtures described above. For an independent check of portable MD output,
+run `python integration/local_portable.py`. This starts a two-rank, two-thread calculation,
+checks per-frame AO density matrices and compares real-space densities with CP2K cubes.
 
 ## License
 

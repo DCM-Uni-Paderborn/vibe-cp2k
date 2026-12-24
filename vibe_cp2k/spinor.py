@@ -60,6 +60,27 @@ def expansion(path, points, energies, ne):
     return mix, eps, occ
 
 
+def read_mokp_spinors(rows, k, n):
+    """Read an embedded .mokp 2.2 block in the same gauge as its scalar MOs."""
+    if rows.integers("BEGIN_SPINORS") != [k + 1]:
+        raise ValueError("Missing or repeated spinor k point")
+    eps = rows.vector("SPINOR_EIGENVALUES", 2 * n)
+    occ = rows.vector("SPINOR_OCCUPATIONS", 2 * n)
+    rows.pop("# SPINOR_COEFFICIENTS")
+    mix = np.empty((2 * n, 2, n), complex)
+    for j in range(2 * n):
+        for m in range(n):
+            pair = _numbers(rows.pop(), 4)
+            mix[j, 0, m] = complex(pair[0], pair[1])
+            mix[j, 1, m] = complex(pair[2], pair[3])
+    if rows.integers("END_SPINORS") != [k + 1]:
+        raise ValueError("Unclosed spinor block")
+    u = mix.reshape(2 * n, 2 * n)
+    if not np.allclose(u @ u.conj().T, np.eye(2 * n), atol=1e-7, rtol=0):
+        raise ValueError("Non-unitary MO_KP spinors. Check the file and use NDIGITS 16.")
+    return mix, eps, occ
+
+
 def attach(
     builder,
     sid,
@@ -73,8 +94,18 @@ def attach(
     provenance,
     kp,
     structure_ref,
+    embedded=None,
 ):
-    mix, eps, occ = expansion(Path(source).with_suffix(".sokp"), points, scalar_energies, ne)
+    if embedded is None:
+        mix, eps, occ = expansion(Path(source).with_suffix(".sokp"), points, scalar_energies, ne)
+    else:
+        mix, eps, occ = embedded
+        if (
+            np.min(occ) < 0
+            or np.max(occ) > 1 + 1e-8
+            or abs(points[:, 3] @ occ.sum(axis=1) - ne) > 1e-6
+        ):
+            raise ValueError("Wrong MO_KP spinor occupations")
     n = mix.shape[1]
     c = np.empty((len(amplitudes), n, 2, amplitudes.shape[-1]), complex)
     owners = []
@@ -102,7 +133,9 @@ def attach(
     from qvf.spinors import KIND, Spinors, encode
 
     meta["x_spinor"], members = encode(
-        sid, Spinors(c, eps[owners], occ[owners]), source="CP2K SOC_SPINORS"
+        sid,
+        Spinors(c, eps[owners], occ[owners]),
+        source="CP2K MO_KP SPINORS" if embedded is not None else "CP2K SOC_SPINORS",
     )
     if sid == "wf":
         from vibeviewer.units import HARTREE_TO_EV

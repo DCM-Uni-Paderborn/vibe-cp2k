@@ -47,7 +47,7 @@ def data_dir(engine, suite, local, env=None):
         return Path(env["CP2K_DATA_DIR"]).expanduser().absolute()
     choices = []
     if local and engine == suite / "bin/cp2k":
-        choices.append(suite.parent / "cp2k-qvf/share/cp2k/data")
+        choices.append(suite.parent / "cp2k-portable/share/cp2k/data")
         choices.append(suite.parent / "cp2k-master-tblite/share/cp2k/data")
     roots = [engine.parent.parent, engine.resolve().parent.parent]
     if env.get("CP2K_ROOT"):

@@ -10,7 +10,9 @@ from functools import lru_cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from .runtime import ENGINE, LOCAL, SUITE
+from .runtime import ENGINE, LOCAL, SUITE, spinor_engine
+
+MO_KP_SPINORS = "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS"
 
 CACHE = Path(
     os.environ.get(
@@ -21,7 +23,9 @@ CACHE = Path(
     )
 )
 PREFIX = SUITE.parent / (
-    "cp2k-qvf" if (SUITE.parent / "cp2k-qvf/CP2K_REVISION").is_file() else "cp2k-master-tblite"
+    "cp2k-portable"
+    if (SUITE.parent / "cp2k-portable/CP2K_REVISION").is_file()
+    else "cp2k-master-tblite"
 )
 EXAMPLES = (
     "GLOBAL/RUN_TYPE",
@@ -44,8 +48,10 @@ def fingerprint():
     overlay = SUITE / "libexec/cp2k-magnetic"
     if overlay.is_dir():
         files.extend([overlay / "cp2k.psmp", *overlay.glob("libcp2k.*.dylib")])
+    if special := spinor_engine():
+        files.append(special)
     return [
-        4,
+        5,
         *(p.stat().st_mtime_ns for p in files),
         (PREFIX / "CP2K_REVISION").read_text().strip(),
     ]
@@ -159,6 +165,22 @@ def _load(signature):
                 ):
                     data["paths"][key] = len(data["entries"])
                     data["entries"].append(extra["entries"][idx])
+        special = spinor_engine()
+        if special and MO_KP_SPINORS not in data["paths"]:
+            other = Path(work) / "spinors"
+            other.mkdir()
+            subprocess.run(
+                [special, "--xml"],
+                cwd=other,
+                timeout=90,
+                check=True,
+                capture_output=True,
+                env={**os.environ, "OMP_NUM_THREADS": "1"},
+            )
+            extra = read_xml(other / "cp2k_input.xml")
+            if MO_KP_SPINORS in extra["paths"]:
+                data["paths"][MO_KP_SPINORS] = len(data["entries"])
+                data["entries"].append(extra["entries"][extra["paths"][MO_KP_SPINORS]])
         data["fingerprint"] = list(signature)
         temp = Path(work) / file.name
         with gzip.open(temp, "wt", compresslevel=3) as stream:

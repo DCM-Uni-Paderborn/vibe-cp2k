@@ -193,25 +193,33 @@ def open_cube(viewer):
         state.status_message = f"Cannot open cube: {exc}"
 
 
-def pack():
+def pack(
+    main=Path("calculation.qvf"),
+    log=Path("calculation.out"),
+    *,
+    density=False,
+    project="calculation",
+    folder=None,
+    source=None,
+    auto=True,
+):
     """Run inside a fresh vq working directory after successful CP2K execution."""
-    main = Path("calculation.qvf")
+    folder = folder or log.parent
     if not main.is_file() or main.is_symlink():
         return
     cubes = sorted(
         p
-        for p in Path.cwd().glob("calculation-*.cube")
+        for p in folder.glob(project + "-*.cube")
         if p.is_file()
         and not p.is_symlink()
         and re.fullmatch(
-            r"calculation-(?:SPINOR_K[0-9]+_[0-9_]+[NXYZ]|WFN_[0-9]+_[0-9]+|ELECTRON_DENSITY|SPIN_DENSITY|ELF_S[0-9]+|v_hartree)-[0-9]+_[0-9]+\.cube",
+            re.escape(project)
+            + r"-(?:SPINOR_K[0-9]+_[0-9_]+[NXYZ]|WFN_[0-9]+_[0-9]+|ELECTRON_DENSITY|SPIN_DENSITY|ELF_S[0-9]+|v_hartree)-[0-9]+_[0-9]+\.cube",
             p.name,
             re.IGNORECASE,
         )
     )
-    pdos = sorted(
-        p for p in Path.cwd().glob("calculation-*.pdos") if p.is_file() and not p.is_symlink()
-    )
+    pdos = sorted(p for p in folder.glob(project + "-*.pdos") if p.is_file() and not p.is_symlink())
     import sys
 
     from qvf._cp2k import import_cp2k_pdos
@@ -219,9 +227,11 @@ def pack():
     from .reports import attach
 
     added = []
-    with tempfile.TemporaryDirectory(dir=".", prefix=".fields-") as work, QVFReader(main) as base:
+    with (
+        tempfile.TemporaryDirectory(dir=main.parent, prefix=".fields-") as work,
+        QVFReader(main) as base,
+    ):
         builder = builder_for(base)
-        log = Path("calculation.out")
         if log.is_file():
             from . import wavefunction
 
@@ -229,12 +239,22 @@ def pack():
             added.extend(attach(builder, base, text))
             from .bloch import MOKP
 
-            orbitals = Path(MOKP if "BRILLOUIN|" in text else wavefunction.MOLDEN)
-            if orbitals.is_file() and not orbitals.is_symlink():
+            orbitals = source
+            if auto and source is None:
+                orbitals = folder / (MOKP if "BRILLOUIN|" in text else wavefunction.MOLDEN)
+            if orbitals is not None and orbitals.is_file() and not orbitals.is_symlink():
                 try:
-                    added.append(wavefunction.attach(builder, base, text, orbitals))
+                    added.append(
+                        wavefunction.attach(builder, base, text, orbitals, density=density)
+                    )
                 except (ValueError, OSError) as exc:
+                    if density:
+                        raise
                     print(f"Keeping CP2K orbitals separately: {exc}", file=sys.stderr)
+            elif density:
+                raise ValueError(
+                    "AO density requires compatible orbitals. Use --wavefunction with their CP2K output."
+                )
         axes = (
             "".join(a for a, p in zip("XYZ", base.read_structure().pbc, strict=True) if p) or "NONE"
         )
@@ -242,9 +262,7 @@ def pack():
         if pdos:
             output = Path(work) / "pdos.qvf"
             try:
-                import_cp2k_pdos(
-                    pdos, output, structure="calculation.out", structure_format="cp2k-out"
-                )
+                import_cp2k_pdos(pdos, output, structure=str(log), structure_format="cp2k-out")
                 extras.append((output, "PDOS"))
             except (ValueError, OSError) as exc:
                 print(f"PDOS kept separately: {exc}", file=sys.stderr)
@@ -256,7 +274,7 @@ def pack():
                     with cube.open() as stream:
                         stream.readline()
                         label = " ".join(stream.readline().split("i.e.")[0].split())
-                extras.append((output, label + " · " + cube.stem.removeprefix("calculation-")))
+                extras.append((output, label + " · " + cube.stem.removeprefix(project + "-")))
             except (ValueError, OSError) as exc:
                 print(f"Keeping {cube.name}: {exc}", file=sys.stderr)
         for path, label in extras:
@@ -264,7 +282,7 @@ def pack():
                 if matching(base, extra):
                     added.extend(add_sections(builder, base, extra, label))
                 else:
-                    target = Path(path.name)
+                    target = log.parent / path.name
                     if not target.exists() and not target.is_symlink():
                         path.rename(target)
                     print(f"{label} kept separate (coordinates or cell differ)", file=sys.stderr)

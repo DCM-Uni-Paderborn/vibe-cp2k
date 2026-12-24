@@ -36,8 +36,7 @@ PROJECT = SUITE.parent.parent
 SOURCE = Path(
     os.environ.get(
         "CP2K_SOURCE_DIR",
-        PROJECT
-        / ("src/cp2k-qvf" if LOCAL and (PROJECT / "src/cp2k-qvf").is_dir() else "src/cp2k-master"),
+        PROJECT / "src/cp2k-master",
     )
 )
 
@@ -67,8 +66,23 @@ TORCH = Path(
 )
 
 
+def spinor_engine():
+    """Only the local suite may opt in to an additional MO_KP executable."""
+    if LOCAL and ENGINE == SUITE / "bin/cp2k":
+        candidate = SUITE.parent / "cp2k-mo-kp/bin/cp2k.psmp"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def engine(inp):
     text = Path(inp).read_text()
+    if (
+        spinor_engine()
+        and re.search(r"(?im)^[ \t]*SPINORS[ \t]+(?:T|TRUE|ON|YES|1)\b", text)
+        and re.search(r"(?im)^\s*&MO_KP\b", text)
+    ):
+        return spinor_engine()
     if re.search(r"(?im)^\s*METHOD\s+SIRIUS\b", text):
         candidate = SIRIUS if os.access(SIRIUS, os.X_OK) else ENGINE
         flags = subprocess.check_output([str(candidate), "--version"], text=True)
@@ -182,7 +196,7 @@ class Plan:
             )
         )
 
-    def launch(self, inp, out):
+    def launch(self, inp, out, *, convert=True, density=False):
         self.validate()
         env = dict(os.environ)
         if "VQ_CPUS" in env and int(env["VQ_CPUS"]) < self.cpus:
@@ -206,10 +220,30 @@ class Plan:
             cmd = [*mpi_command(MPI, self.ranks), *cmd]
         from . import active
 
-        if active.selected(Path(inp).read_text()):
-            active.launch(cmd, env, out, Path(inp).read_text())
-            return
-        os.execve(cmd[0], cmd, env)
+        text = Path(inp).read_text()
+        if active.selected(text):
+            active.launch(cmd, env, out, text)
+        elif not convert:
+            os.execve(cmd[0], cmd, env)
+        else:
+            import signal
+
+            # Keep cancellation working while the parent waits for post-processing.
+            with subprocess.Popen(cmd, env=env) as proc:
+                old = signal.signal(signal.SIGTERM, lambda *_: proc.terminate())
+                try:
+                    status = proc.wait()
+                except KeyboardInterrupt:
+                    proc.terminate()
+                    raise
+                finally:
+                    signal.signal(signal.SIGTERM, old)
+            if status:
+                raise SystemExit(status if status > 0 else 128 - status)
+        if convert:
+            from .queue_adapter import results
+
+            results(Path(inp), Path(out), density=density)
 
 
 def capabilities():
@@ -244,7 +278,11 @@ def capabilities():
         "data": str(DATA),
         "data_available": (DATA / "BASIS_MOLOPT").is_file(),
         "quickstep_soc": "FORCE_EVAL/DFT/&SOC" in paths,
-        "spinor_export": magnetic or native or "FORCE_EVAL/DFT/PRINT/&SOC_SPINORS" in paths,
+        "mo_kp_spinors": "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS" in paths,
+        "spinor_executable": str(spinor_engine() or ENGINE)
+        if "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS" in paths
+        else None,
+        "spinor_export": "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS" in paths,
         "sirius": magnetic or "sirius" in flags,
         "site_moments": magnetic or "FORCE_EVAL/PW_DFT/SITE_MOMENT" in paths,
         "soc_data": (DATA / "GTH_SOC_POTENTIALS").is_file(),
@@ -327,12 +365,22 @@ def main():
     )
     action.add_argument("--find", metavar="PATH", help="Find local CP2K keywords and sections")
     action.add_argument("--describe", metavar="PATH", help="Show defaults, units and choices")
+    parser.add_argument(
+        "--density-matrix",
+        action="store_true",
+        help="Include the unweighted scalar AO density per spin and k point in portable QVF",
+    )
+    parser.add_argument(
+        "--no-qvf", action="store_true", help="Skip automatic QVF conversion after CP2K finishes"
+    )
     parser.add_argument("--mpi", type=int, default=1)
     parser.add_argument("--omp", type=int, default=4)
     parser.add_argument("-i", default="calculation.inp")
     parser.add_argument("-o", default="calculation.out")
     args = parser.parse_args()
     try:
+        if args.no_qvf and (args.density_matrix or args.wavefunction):
+            raise ValueError("--no-qvf conflicts with explicit QVF conversion")
         if args.capabilities:
             import json
 
@@ -385,13 +433,16 @@ def main():
             if args.wavefunction.lower().endswith(".xyz"):
                 from .trajectory import pack
 
-                count = pack(Path(args.i), Path(args.wavefunction), Path(args.o))
+                count = pack(
+                    Path(args.i), Path(args.wavefunction), Path(args.o), density=args.density_matrix
+                )
                 print(f"Wrote {count} MD wavefunctions to {args.o}")
                 return
             data = convert(
                 Path(args.i),
                 Path(args.wavefunction),
                 Path(args.basis_file) if args.basis_file else None,
+                density=args.density_matrix,
             )
             with Path(args.o).open("xb") as target:
                 target.write(data)
@@ -436,7 +487,9 @@ def main():
                 for item in hits["items"]:
                     print(item["path"])
         else:
-            Plan(args.mpi, args.omp).launch(args.i, args.o)
+            Plan(args.mpi, args.omp).launch(
+                args.i, args.o, convert=not args.no_qvf, density=args.density_matrix
+            )
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 

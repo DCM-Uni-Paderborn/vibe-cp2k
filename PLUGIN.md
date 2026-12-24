@@ -1,10 +1,10 @@
-# vibe-cp2k 0.11.0
+# vibe-cp2k 0.12.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.11.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.12.0-py3-none-any.whl
 python -m pip check
 ```
 
@@ -31,8 +31,9 @@ request.
 For analysis, open a QVF containing a GTO or Bloch wavefunction, a linked electronic trajectory, or
 scalar grids. A coordinate-only XYZ trajectory contains no electronic wavefunctions. Field
 availability depends on the stored data. Full spinor analysis requires complex coefficients and the
-proposed optional QVF profile. The local SOC exporter is an additional capability of the CP2K build.
-Ordinary CP2K binaries may lack this exporter. Existing QVF data can be evaluated without launching
+optional QVF profile. Use the portable writer for all jobs. The optional AO density is computed
+in Python. Complete spinors require the MO_KP SPINORS keyword. Check the selected build and
+spinor executable with `vibe-cp2k --capabilities`. Existing QVF data can be evaluated without launching
 CP2K.
 
 To remove the integration, run `python -m pip uninstall vibe-cp2k` after any running jobs have

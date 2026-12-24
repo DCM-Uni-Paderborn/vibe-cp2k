@@ -582,7 +582,7 @@ FIELDS = [
         "wf_writer",
         "Wavefunction output",
         "Portable",
-        ("Portable", "Native QVF", "Native QVF + density matrix"),
+        ("Portable", "Portable + density matrix"),
         method="Quickstep",
         run="ENERGY|ENERGY_FORCE|MD",
         electronic="GPW|GAPW|GAPW · GTH|GAPW_XC",
@@ -893,13 +893,7 @@ def installed_fields():
     for original in FIELDS:
         item = original.copy()
         key = item["key"]
-        if key == "wf_writer" and "FORCE_EVAL/DFT/PRINT/&QVF" not in paths:
-            continue
-        if (
-            key in ("soc", "spinor_cubes")
-            and "FORCE_EVAL/DFT/PRINT/&SOC_SPINORS" not in paths
-            and "FORCE_EVAL/DFT/PRINT/&QVF" not in paths
-        ):
+        if key in ("soc", "spinor_cubes") and "FORCE_EVAL/DFT/&SOC" not in paths:
             continue
         if (
             key in ("site_moments", "sirius_spin", "pw_symmetry")

@@ -68,12 +68,14 @@ def _basis(rows, spans):
     return shells
 
 
-def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell):
+def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell, density=False):
     if not all(structure.pbc) or structure.lattice_vectors is None:
         raise ValueError("MO_KP needs a three-dimensional periodic cell")
     with Path(source).open() as stream:
         r = Rows(stream)
-        r.pop("# CP2K_KPOINT_MO_DUMP, Version 2.")
+        version = r.pop("# CP2K_KPOINT_MO_DUMP, Version 2.").split()[-1]
+        if version not in ("2.0", "2.1", "2.2"):
+            raise ValueError("Unsupported MO_KP format version")
         units = r.pop("# All energies in Hartree")
         factor = BOHR_TO_ANGSTROM if "lengths in Bohr" in units else 1.0
         nat, ns, nao, nk = r.integers("DIMENSIONS:")
@@ -127,6 +129,17 @@ def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell):
             raise ValueError("Incomplete k-point weights")
         weights /= weights.sum()
         shells = _basis(r, spans)
+        embedded = None
+        if version == "2.2":
+            from .spinor import read_mokp_spinors
+
+            if ns != 1 or not info.soc:
+                raise ValueError("MO_KP spinors require the matching restricted SOC calculation")
+            embedded = (
+                np.empty((nk, 2 * nm, 2, nm), complex),
+                np.empty((nk, 2 * nm)),
+                np.empty((nk, 2 * nm)),
+            )
         shape = (nk, ns, nm)
         eps = np.empty(shape)
         occ = np.empty(shape)
@@ -142,6 +155,8 @@ def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell):
                     r.sparse("IM", coeff[k, s, :, :, 1])
                 if r.integers("END_KPOINT_SPIN") != [k + 1, s + 1]:
                     raise ValueError("Unclosed k-point block")
+            if embedded is not None:
+                embedded[0][k], embedded[1][k], embedded[2][k] = read_mokp_spinors(r, k, nm)
         r.pop("# END_OF_FILE")
         if r.line:
             raise ValueError("Unexpected data after MO_KP")
@@ -202,8 +217,12 @@ def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell):
         "x_effective_charges": info.effective,
         "x_complete_mesh": True,
     }
-    if info.soc:
+    spinors = info.soc and (embedded is not None or Path(source).with_suffix(".sokp").is_file())
+    if spinors:
         props["label"] += " · SOC spinors + scalar reference"
+    elif info.soc:
+        props["label"] += " · scalar reference only (SOC)"
+        meta["x_scalar_reference_only"] = True
     # The static log only gives three decimals in Angstrom. Preserve exact
     # input values when consistent to dump precision, and keep the independent
     # high-precision .cell history for MD (also used to animate the atoms).
@@ -228,7 +247,7 @@ def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell):
         section_extra=props,
     )
     builder.add_json(sid, kind, "kpoints", kp)
-    if info.soc:
+    if spinors:
         from .spinor import attach
 
         attach(
@@ -244,6 +263,19 @@ def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell):
             provenance,
             kp["kpoints"],
             props["structure_ref"],
+            embedded,
+        )
+    if density:
+        from .density import add_density
+
+        add_density(
+            builder,
+            sid,
+            meta,
+            [
+                list(zip(point, pops, strict=True))
+                for point, pops in zip(amplitudes, occ, strict=True)
+            ],
         )
     builder.add_json(sid, kind, "mo_metadata", meta)
     for name, array in (("mo_coefficients", coeff), ("energies", eps), ("occupations", occ)):

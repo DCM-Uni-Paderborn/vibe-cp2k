@@ -258,7 +258,7 @@ def _restart(stream, atoms, kinds, log, nao, electrons, library):
     return shells, channels
 
 
-def attach(builder, reader, log, source, library=None):
+def attach(builder, reader, log, source, library=None, *, density=False):
     """Require a single, converged Quickstep result and complete occupations."""
     structure = reader.read_structure()
     atoms = structure.atoms
@@ -270,7 +270,15 @@ def attach(builder, reader, log, source, library=None):
         raise ValueError("Use the original calculation with its unmodified geometry")
     info = orbital_info(log, structure)
     return add_orbitals(
-        builder, "wf", reader.shown_structure_id, structure, info, source, log, library
+        builder,
+        "wf",
+        reader.shown_structure_id,
+        structure,
+        info,
+        source,
+        log,
+        library,
+        density=density,
     )
 
 
@@ -379,7 +387,9 @@ def orbital_info(log, structure, frames=0):
     )
 
 
-def add_orbitals(builder, sid, ref, structure, info, source, log="", library=None):
+def add_orbitals(
+    builder, sid, ref, structure, info, source, log="", library=None, *, density=False
+):
     atoms = structure.atoms
     effective, kinds, nao, electrons = info.effective, info.kinds, info.nao, info.electrons
     props = {
@@ -397,7 +407,9 @@ def add_orbitals(builder, sid, ref, structure, info, source, log="", library=Non
 
         if source.suffix.lower() != ".mokp":
             raise ValueError("A k-point calculation requires the full weighted Bloch set (.mokp)")
-        return attach_bloch(builder, sid, props, structure, source, info, refine_cell=bool(log))
+        return attach_bloch(
+            builder, sid, props, structure, source, info, refine_cell=bool(log), density=density
+        )
     restart = source.suffix.lower() == ".wfn"
     try:
         if restart:
@@ -452,13 +464,17 @@ def add_orbitals(builder, sid, ref, structure, info, source, log="", library=Non
         {"n_ao": nao, "structure_ref": ref, "pure": True, "shells": shells},
         section_extra=props,
     )
+    if density:
+        from .density import add_density
+
+        add_density(builder, sid, meta, [[(b.coefficients, b.occupations) for b in channels]])
     builder.add_json(sid, "wavefunction.gto", "mo_metadata", meta)
     for role, values in matrices.items():
         builder.add_binary(sid, "wavefunction.gto", role, values, "float64")
     return sid
 
 
-def convert(log, source, library=None):
+def convert(log, source, library=None, *, density=False):
     """Pair a user-selected orbital file with its original CP2K output, in memory."""
     from qvf.convert import import_cp2k_out
 
@@ -469,7 +485,7 @@ def convert(log, source, library=None):
         import_cp2k_out(log, path)
         with QVFReader(path) as reader:
             builder = builder_for(reader)
-            attach(builder, reader, log.read_text(), source, library)
+            attach(builder, reader, log.read_text(), source, library, density=density)
         path.write_bytes(builder.to_bytesio().getvalue())
         _validated(path)
         return path.read_bytes()
