@@ -50,9 +50,11 @@ def result(folder):
 
 def embedded(folder):
     """Use CP2K's actual projected orbitals, including AVAS rotations, never SCF guesses."""
-    from qvf.convert import _validated, import_cp2k_out
+    from qvf.convert import import_cp2k_out
     from vibeviewer.qvf import QVFReader
     from vibeviewer.qvf_writer import QVFArchiveBuilder
+
+    from vibe_cp2k.archive import validate_archive
 
     from .wavefunction import _molden, orbital_info
 
@@ -120,7 +122,7 @@ def embedded(folder):
         builder.add_binary("wf", kind, "mo_coefficients", coeff, "float64")
         out = Path(work) / dest.name
         out.write_bytes(builder.to_bytesio().getvalue())
-        _validated(out)
+        validate_archive(out)
         with QVFReader(out) as reader:
             reader.read_wavefunction_gto("wf")
         dest.hardlink_to(out)

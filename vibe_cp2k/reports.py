@@ -227,8 +227,8 @@ def final_path():
     """Import a converged CP2K NEB path with cell vectors and correctly scaled energies."""
     import tempfile
 
-    from qvf._cp2k import HARTREE_IN_EV
     from qvf.convert import import_xyz
+    from qvf.units import HARTREE_IN_EV
 
     src = Path("calculation-FINAL-1.xyz")
     dest = Path("calculation-band.qvf")

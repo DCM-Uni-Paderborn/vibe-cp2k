@@ -1,7 +1,8 @@
 """One field source per view. Launching and importing have independent prerequisites."""
 
-import os
 from pathlib import Path
+
+from . import host
 
 CURRENT = "Current calculation"
 NEW = "New calculation"
@@ -25,46 +26,15 @@ def reset_document(state):
 
 
 def field_group(row):
-    if not row["supported"] or row["partial"] or row["status"] == "error":
-        return None
-    if row.get("electronic_trajectory"):
-        return "waves"
-    if row["kind"].startswith("volume."):
-        return "grids"
-    if row["kind"] in ("wavefunction.gto", "wavefunction.bloch", "x_vibeqc.bloch_wavefunction"):
-        return "waves"
-    return None
+    from vibeviewer.engine_plugins import field_group as group
+
+    return group(row)
 
 
 def local_engines(state):
-    from vibeviewer import programs, vq_client, vq_orca
-    from vibeviewer.input_writer_panel import QUEUE_NAMES
+    from vibeviewer.engine_plugins import local_engines as available
 
-    def executable(path):
-        return bool(
-            path and Path(path).is_absolute() and Path(path).is_file() and os.access(path, os.X_OK)
-        )
-
-    launch = []
-    try:
-        queue = vq_client.backend()
-        entries = queue.programs()
-        launch = [
-            key
-            for key, name in QUEUE_NAMES.items()
-            if executable((entries.get(name) or {}).get("binary"))
-        ]
-        if "vibeqc" in entries:
-            launch.append("vibe-qc")
-        if not state.is_periodic:
-            program = vq_orca.resolve(state.calc_orca_version, queue)
-            if executable(program.binary):
-                launch.append("ORCA")
-    except (vq_client.QueueUnavailable, ValueError, OSError):
-        pass
-    if "vibe-qc" not in launch and programs.find("vibeqc") is not None:
-        launch.append("vibe-qc")
-    return launch
+    return available(state)
 
 
 def prepare(viewer):
@@ -95,9 +65,7 @@ def bind(viewer):
     state.scalar_orca_available = False
     state.orca_listed_gbw = ""
 
-    @viewer.lifecycle._watch_state(
-        "scalar_source", "vq_submit_dialog", "calc_orca_version", "is_periodic"
-    )
+    @host.watch(viewer, "scalar_source", "vq_submit_dialog", "calc_orca_version", "is_periodic")
     def refresh(**kwargs):
         if state.scalar_source == ORCA:
             try:
@@ -110,13 +78,13 @@ def bind(viewer):
         else:
             state.vq_local_checked = False
 
-    @viewer.lifecycle._watch_state("orca_plot_gbw")
+    @host.watch(viewer, "orca_plot_gbw")
     def clear_matrices(**kwargs):
         if state.orca_plot_gbw != state.orca_listed_gbw:
             state.orca_plot_densities = []
             state.orca_plot_density = state.orca_plot_subtract = ""
 
-    @viewer.lifecycle._watch_state("orca_plot_kind")
+    @host.watch(viewer, "orca_plot_kind")
     def clear_reference(**kwargs):
         state.orca_plot_subtract = ""
 
@@ -302,7 +270,7 @@ def import_cp2k(viewer):
                 result = QVFReader(io.BytesIO(qvf.read_bytes()))
         else:
             result = QVFReader(io.BytesIO(convert(log, orbitals, basis)))
-        viewer.files._adopt_reader(result)
+        host.adopt(viewer, result)
         viewer.display.activate_section("trajectory" if result.has_section("trajectory") else "wf")
     except (OSError, ValueError, RuntimeError, TypeError) as exc:
         state.status_message = f"Cannot open CP2K orbitals: {exc}"

@@ -38,6 +38,17 @@ class PluginTests(unittest.TestCase):
             output.write_text("some other calculation")
             self.assertFalse(spec.matches(output))
 
+    def test_both_spinor_kinds_use_the_same_renderer(self):
+        from vibe_cp2k.extensions import legacy_spinor_renderer, spinor_renderer
+
+        for factory, kind in (
+            (spinor_renderer, "x_cp2k.spinors"),
+            (legacy_spinor_renderer, "x_vibyverse.spinors"),
+        ):
+            spec = factory()
+            self.assertEqual(spec.kind, kind)
+            self.assertIs(spec.renderer, SpinorDetails)
+
     def test_spinor_details_keep_k_and_band_axes_and_reject_bad_occupations(self):
         data = {
             "x_spinor_energies": np.array([[-0.5, 0.1], [-0.4, 0.2]]),

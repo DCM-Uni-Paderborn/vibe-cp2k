@@ -1,0 +1,91 @@
+"""Run these checks against the desktop interfaces and local reference calculations."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import numpy as np
+from test_editor import EXAMPLES
+from vibeviewer.engine_plugins import FieldRequest, fields, sample
+from vibeviewer.qvf import QVFReader
+
+from vibe_cp2k import series_panel
+from vibe_cp2k.archive import validate_archive
+from vibe_cp2k.evaluate import field_choices, resolve
+from vibe_cp2k.extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
+
+
+class FieldChoices(unittest.TestCase):
+    def test_collinear_options_match_actual_evaluation(self):
+        provider = fields()["CP2K"]
+        for name, spin in (("silicon-bloch", False), ("oh-bloch", True)):
+            with self.subTest(name=name), QVFReader(EXAMPLES / (name + ".qvf")) as reader:
+                section = reader.get_section("wf")
+                state = SimpleNamespace()
+                with patch.object(series_panel.host, "clear_surfaces"):
+                    series_panel.activate(reader, reader, state, section)
+                choices = {item["value"]: item["title"] for item in state.series_choices}
+                self.assertEqual(set(provider.supports(reader, section)), set(choices))
+                self.assertEqual("spin" in choices, spin)
+                self.assertIn("collinear", choices["spinor"])
+                if not spin:
+                    with self.assertRaisesRegex(ValueError, "unavailable"):
+                        sample("CP2K", reader, section, FieldRequest("spin", grid=10))
+                for key in choices:
+                    result = sample("CP2K", reader, section, FieldRequest(key, grid=10))
+                    self.assertTrue(np.isfinite(result.values).all())
+
+    def test_coordinate_only_trajectory(self):
+        with QVFReader(EXAMPLES / "water128-md.qvf") as reader:
+            self.assertEqual(
+                fields()["CP2K"].supports(reader, reader.get_section("trajectory")), ()
+            )
+
+    def test_legacy_and_current_trajectory_fields(self):
+        with tempfile.TemporaryDirectory() as work:
+            old = EXAMPLES / "hi-spinor-md.qvf"
+            new = Path(work) / "spinors.qvf"
+            with ZipFile(old) as src, ZipFile(new, "w") as dst:
+                manifest = json.loads(src.read("manifest.json"))
+                for item in manifest["sections"]:
+                    if item["kind"] == LEGACY_SPINOR_KIND:
+                        item["kind"] = SPINOR_KIND
+                manifest["extensions"]["x_cp2k"] = manifest["extensions"].pop("x_vibyverse")
+                dst.writestr("manifest.json", json.dumps(manifest))
+                for member in src.namelist():
+                    if member != "manifest.json":
+                        dst.writestr(member, src.read(member))
+            for path in (old, new):
+                validate_archive(path)
+            with QVFReader(old) as first, QVFReader(new) as second:
+                provider = fields()["CP2K"]
+                for i in range(3):
+                    traj = second.get_section("trajectory")
+                    selected = resolve(second, traj, i)
+                    expected = {entry["value"] for entry in field_choices(second, selected)}
+                    self.assertEqual(set(provider.supports(second, traj, i)), expected)
+                    state = SimpleNamespace(trajectory_frame=i)
+                    with patch.object(series_panel.host, "clear_surfaces"):
+                        series_panel.activate(second, second, state, traj)
+                    self.assertEqual({row["value"] for row in state.series_choices}, expected)
+                    self.assertTrue(state.series_soc)
+                    self.assertNotIn("elf", expected)
+                    for key in ("spinor", "density", "mx", "my", "mz"):
+                        req = FieldRequest(
+                            key,
+                            frame=i,
+                            grid=11,
+                            orbital=8,
+                            component="density" if key == "spinor" else "magnitude",
+                        )
+                        a, b = [
+                            sample("CP2K", reader, reader.get_section("trajectory"), req)
+                            for reader in (first, second)
+                        ]
+                        self.assertEqual(a.source, b.source)
+                        self.assertEqual(a.source, f"wf_{i}")
+                        np.testing.assert_array_equal(a.values, b.values)

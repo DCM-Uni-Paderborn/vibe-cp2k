@@ -4,6 +4,34 @@
 
 Generate and check CP2K inputs from XYZ coordinates, run MPI/OpenMP jobs and inspect electronic structure results in compatible vibyverse applications. Python 3.12 or later and a separate CP2K installation are required.
 
+## Install 0.13.0
+
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.13.0)
+in the Python environment used by the applications. To upgrade an existing installation, run
+
+```sh
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.0/vibe_cp2k-0.13.0-py3-none-any.whl
+vibe-cp2k --doctor
+```
+
+For a **fresh** environment with the public Sketcher, Viewer and QVF sources, use the
+following command instead. The requirements file pins the three source archives by hash.
+
+```sh
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.0/vibe_cp2k-0.13.0-py3-none-any.whl
+python -m pip check
+vibe-cp2k --doctor
+```
+
+Public Sketcher 0.8.14 and Viewer 4.1.8 support input generation. Use
+`vibe-cp2k-sketcher writers` to check the Sketcher CLI registration. Full panels,
+hybrid job submission and interactive fields need the corresponding host APIs.
+The diagnostic lists detected versions, actual plugin registrations, the MPI launcher,
+missing basis or potential files, CP2K builds and the method and run-type choices in the
+local XML catalogue. A value of `false` for `desktop_ready` can mean a missing host API.
+See [desktop setup](PLUGIN.md) for individual features and job configuration.
+
 ## Try a water molecule
 
 From a checkout, run the following in a fresh Python environment.
@@ -17,20 +45,10 @@ vibe-cp2k --mpi 1 --omp 2 -i water.inp -o water.out
 python -m unittest discover -s tests
 ```
 
-Set `CP2K_EXECUTABLE`, `CP2K_DATA_DIR` and `CP2K_MPIEXEC` to override automatic discovery. A configured executable takes precedence. The launcher scans a configured suite, `CP2K_ROOT/bin`, absolute PATH entries and standard installation directories. It never downloads CP2K or model weights. Check the reported revision before running a calculation. Input checking validates CP2K syntax and cannot verify the physics.
-
-## Optional applications
-
-The desktop features require the engine interfaces in compatible versions of Sketcher, Viewer and QVF. See [desktop setup](PLUGIN.md). Installing the Python package does not modify another package. The engine is separate from the plugin.
-
-The optional application tests in `integration` require the corresponding applications and local reference calculations. Set `VIBE_CP2K_PROJECT` to the project containing `examples/vibyverse` before running them.
-
-## Installation
-
-The [GitHub releases](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases) contain wheels
-for published versions. For the features in this checkout, install the source with
-`python -m pip install .` or install the corresponding wheel in the host environment.
-CP2K, host programs, their optional interfaces, the scheduler, solvers and model data are separate.
+Set `CP2K_EXECUTABLE`, `CP2K_DATA_DIR` and `CP2K_MPIEXEC` to override automatic discovery.
+The launcher scans a configured suite, `CP2K_ROOT/bin`, absolute PATH entries and
+standard installation directories. It never downloads CP2K or model weights.
+Check the revision before running a calculation. The input check verifies syntax.
 
 ## Electronic structure
 
@@ -50,6 +68,17 @@ and real/imaginary part. Apply each k weight once when integrating. The storage 
 per spin and k point is 16 bytes times the square of the AO count. For SOC it
 describes the scalar reference. Use the spinors to compute the magnetization.
 
+New spinor sections use `x_cp2k.spinors` in single calculations and trajectories.
+The Viewer integration recognizes both this name and the earlier
+`x_vibyverse.spinors` with the updated QVF spinor profile. Native frames using the
+earlier name are relinked under the new name when assembling a trajectory.
+The scalar density matrix retains its own namespace.
+
+The Viewer field menu and Python provider use the same availability checks. For MD
+they resolve the wavefunction linked to the selected geometry. Coordinates alone
+cannot supply electronic fields. The menu labels collinear embeddings and scalar
+SOC references explicitly. A noncollinear spinor density has no collinear ELF option.
+
 ```sh
 vibe-cp2k --generate examples/water.xyz --settings examples/portable-water.json > calculation.inp
 vibe-cp2k --mpi 2 --omp 2
@@ -66,7 +95,8 @@ length. Disabling the optional density matrix saves space for long trajectories.
 
 Full SOC analysis requires a CP2K executable exposing `MO_KP / SPINORS` (see
 [CP2K #7404](https://github.com/cp2k/cp2k/pull/7404)). The generator checks the input
-schema. A standard build without this keyword can still write scalar reference orbitals
+schema. Set `CP2K_SPINOR_EXECUTABLE` to use a separate build for these inputs.
+A standard build without this keyword can still write scalar reference orbitals
 and selected spinor cubes. Scalar reference data alone do not determine the spinor
 coefficients. The reader also supports previous paired `.sokp` files and existing
 native QVF frames. The generator always uses portable output.
@@ -95,24 +125,29 @@ The results hook builds `embedded.qvf` from the actual inactive and active orbit
 ## Verification
 
 GitHub Actions builds and installs the wheel on Ubuntu and macOS with Python 3.12.
-The numerical checks use parallel CP2K with Open MPI, public QVF sources and the
-public Viewer. They compare serial and parallel energies, integrate the molecular
-density and compare three MD frames with independent CP2K density cubes.
-To repeat these checks in a fresh environment with CP2K 2026.2 and its data files
-available, run the following from the repository root.
+The workflow installs public Sketcher, Viewer and QVF sources and checks both input
+writers with CP2K. It compares energies across MPI and OpenMP layouts, checks AO density
+matrices and compares the densities of three k-point MD frames with CP2K cubes.
+Additional H₂O and OH calculations check density, HOMO up to its sign, spin density and
+closed-shell ELF. The ELF comparison excludes values below 0.05. With compatible
+Bloch fields, SOC potentials and spinor export, the HI case checks density and all
+three magnetization components for one occupied spinor.
+
+To repeat these checks with CP2K 2026.2 and its data files available, run
 
 ```sh
 python -m pip install . -r integration/requirements-ci.txt
 python -m unittest discover -s tests
-(cd integration && python -m unittest test_models test_cell_api test_plugins.PluginTests test_portable)
+(cd integration && python -m unittest test_models test_desktop test_cell_api test_plugins.PluginTests test_portable)
 python integration/ci_cp2k.py
+python integration/reference_fields.py
 ```
 
-The full desktop suite additionally needs the proposed application interfaces and local fixtures.
-After installing the host interfaces, run `python -m unittest discover -s integration`
-with the local fixtures described above. For an independent check of portable MD output,
-run `python integration/local_portable.py`. This starts a two-rank, two-thread calculation,
-checks per-frame AO density matrices and compares real-space densities with CP2K cubes.
+With the additional desktop interfaces, the MD test also checks the field provider
+and generated coordinates on each paused frame. Set `VIBE_CP2K_REQUIRE_DESKTOP=1`
+to require every interface in the desktop test. The complete development suite
+(`python -m unittest discover -s integration`) also requires local reference archives
+under `$VIBE_CP2K_PROJECT/examples/vibyverse`.
 
 ## License
 

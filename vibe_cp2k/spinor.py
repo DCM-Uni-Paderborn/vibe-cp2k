@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .extensions import SPINOR_KIND
 from .magnetism import action, analyse, components, lift, rotation
 from .wavefunction import _numbers
 
@@ -127,10 +128,10 @@ def attach(
         "extensions",
         {
             **builder.manifest.get("extensions", {}),
-            "x_vibyverse": {"version": "1.0", "critical": False},
+            SPINOR_KIND.partition(".")[0]: {"version": "1.0", "critical": False},
         },
     )
-    from qvf.spinors import KIND, Spinors, encode
+    from qvf.spinors import Spinors, encode
 
     meta["x_spinor"], members = encode(
         sid,
@@ -158,7 +159,7 @@ def attach(
     for name, array in members.items():
         builder.add_binary(
             sid + "_spinors",
-            KIND,
+            SPINOR_KIND,
             name,
             array,
             "float64",
@@ -183,6 +184,17 @@ def states(reader, section, data):
     return c, pair(data.energies), pair(data.occupations) * (0.5 if data.n_spin == 1 else 1)
 
 
+def with_data(renderer, data):
+    """Evaluate a rotated state without mutating the renderer or its cache."""
+    from vibeviewer.renderers.bloch import BlochWavefunctionRenderer
+
+    class Projection(BlochWavefunctionRenderer):
+        def load(self):
+            return data
+
+    return Projection(renderer.section, renderer.reader)
+
+
 def projected(renderer, req):
     """Use the scalar field engine on the two projections of every occupied spinor."""
     data = renderer.load()
@@ -196,7 +208,7 @@ def projected(renderer, req):
     def repeat(a):
         return np.repeat(a[:, None, :], 2, axis=1)
 
-    renderer._data = replace(
+    projected_data = replace(
         data,
         spin="unrestricted",
         coefficients=np.swapaxes(basis @ c, 1, 2),
@@ -204,6 +216,8 @@ def projected(renderer, req):
         occupations=repeat(f),
         n_mo_per_k=[e.shape[1]] * len(e),
     )
+
+    return with_data(renderer, projected_data)
 
 
 def orbital(renderer, req, tracked):
@@ -227,10 +241,10 @@ def orbital(renderer, req, tracked):
         if req.operation > len(group.operations):
             raise ValueError("Unknown magnetic operation")
         op, rev = group.operations[req.operation - 1]
-        shells = reader._read_json_member(section.id, "basis")["shells"]
+        shells = reader.read_json_member(section.id, "basis")["shells"]
         points = data.kpoints.copy()
         points[k], row = action(row, op, rev, points[k], shells)
-        renderer._data = replace(data, kpoints=points)
+        renderer = with_data(renderer, replace(data, kpoints=points))
     amplitudes = []
     for part in rotation(req.axis, req.angle) @ row:
         grid, psi, missing = renderer.evaluate(k, 0, 0, n_per_dim=req.grid, coefficients=part)

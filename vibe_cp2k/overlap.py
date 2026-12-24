@@ -4,8 +4,9 @@ from dataclasses import dataclass
 from itertools import product
 
 import numpy as np
-from vibeviewer.renderers.wavefunction import _angular_terms, _primitive_norm
 from vibeviewer.units import BOHR_TO_ANGSTROM
+
+from .gaussians import angular_terms, primitive_norm
 
 
 @dataclass
@@ -49,7 +50,7 @@ def _shell_pair(a, b, ra, rb, m, lattice, k, q):
     e, f = e.ravel(), f.ravel()
     ca, cb = (
         [
-            c * _primitive_norm(int(s.l), float(x))
+            c * primitive_norm(int(s.l), float(x))
             for x, c in zip(s.exponents, s.coefficients, strict=True)
         ]
         for s in (a, b)
@@ -62,7 +63,7 @@ def _shell_pair(a, b, ra, rb, m, lattice, k, q):
     cutoff = 48 + 3 * (a.l + b.l)
     radius = np.sqrt(cutoff * (np.linalg.norm(m, ord=2) ** 2 / min(e) + 1 / min(f)))
     ns, d = _images(rb - ra @ m, lattice, radius)
-    terms_a, terms_b = _angular_terms(a), _angular_terms(b)
+    terms_a, terms_b = angular_terms(a), angular_terms(b)
     result = np.zeros((len(terms_a), len(terms_b)), complex)
     if not len(ns):
         return result

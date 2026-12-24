@@ -11,10 +11,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from qvf.convert import _validated, import_cp2k_xyz
+from qvf.convert import import_cp2k_xyz
 from vibeviewer.qvf import QVFReader
 from vibeviewer.qvf_writer import QVFArchiveBuilder, structure_payload
 
+from vibe_cp2k.archive import validate_archive
+
+from .extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
 from .volumes import builder_for
 from .wavefunction import _numbers, add_orbitals, orbital_info
 
@@ -70,6 +73,12 @@ def native_frame(frame, sid, ref, st, source):
                 continue
             if original not in ("wf", "wf_density", "wf_spinors"):
                 raise ValueError("Unrecognized native frame extension")
+            # A newly assembled trajectory always writes the current spinor
+            # kind, even when individual native frames used the older name.
+            if original == "wf_spinors":
+                if sec["kind"] not in (SPINOR_KIND, LEGACY_SPINOR_KIND):
+                    raise ValueError("Unexpected native spinor section kind")
+                sec["kind"] = SPINOR_KIND
             target = sid + original[2:]
             props = {"structure_ref": ref} if original == "wf" else {"x_parent": sid}
             for role, member in sec["members"].items():
@@ -317,11 +326,6 @@ def pack(log, xyz, output, *, density=False, positions_only=False):
             ext = "qvf" if native else "mokp" if info and info.nk else "molden"
             index = []
             manifest = builder.manifest
-            if native or (info and (density or info.soc)):
-                manifest.setdefault("extensions", {})["x_vibyverse"] = {
-                    "version": "1.0",
-                    "critical": False,
-                }
             manifest["viewer_defaults"] = {"auto_open": ["trajectory"]}
             section = next(s for s in manifest["sections"] if s["id"] == "trajectory")
             if not positions_only:
@@ -368,6 +372,11 @@ def pack(log, xyz, output, *, density=False, positions_only=False):
                         raise ValueError(f"MD step {step}: {exc}") from exc
                     index.append({"step": step, "structure": ref, "wavefunction": sid})
                     for sub in frame.manifest["sections"]:
+                        if sub["kind"].startswith("x_"):
+                            namespace = sub["kind"].partition(".")[0]
+                            manifest.setdefault("extensions", {}).setdefault(
+                                namespace, {"version": "1.0", "critical": False}
+                            )
                         sub["x_trajectory_frame"] = i
                         manifest["sections"].append(sub)
                     for path, data in frame.members():
@@ -377,7 +386,7 @@ def pack(log, xyz, output, *, density=False, positions_only=False):
                     json.dumps(manifest, allow_nan=False),
                     compress_type=zipfile.ZIP_STORED,
                 )
-            _validated(dest)
+            validate_archive(dest)
             if output.exists() or output.is_symlink():
                 raise FileExistsError(output)
             output.hardlink_to(dest)

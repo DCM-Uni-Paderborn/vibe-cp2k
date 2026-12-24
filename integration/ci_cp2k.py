@@ -7,10 +7,10 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from local_portable import CLI, check, check_ao, run_cp2k
-from qvf.convert import _validated
 from vibeviewer.qvf import QVFReader
 from water_case import EXAMPLES
 
+from vibe_cp2k.archive import validate_archive
 from vibe_cp2k.evaluate import Request, evaluate
 
 
@@ -36,7 +36,7 @@ def molecule(folder, ranks, threads):
     print(f"H2O total energy {energy:.12f} Ha")
     np.testing.assert_allclose(energy, -17.2194204, atol=5e-6, rtol=0)
     archive = folder / "calculation.qvf"
-    _validated(archive)
+    validate_archive(archive)
     with QVFReader(archive) as reader:
         check_ao(reader, "wf")
         wf = reader.read_wavefunction_gto("wf")

@@ -55,8 +55,14 @@ DATA = data_dir(ENGINE, SUITE, LOCAL)
 SIRIUS = Path(
     os.environ.get(
         "CP2K_SIRIUS_EXECUTABLE",
-        (SUITE / "libexec/cp2k-magnetic/cp2k.psmp" if ENGINE == SUITE / "bin/cp2k" else ENGINE)
-        if (SUITE / "libexec/cp2k-magnetic").is_dir() or os.environ.get("CP2K_EXECUTABLE")
+        (
+            SUITE / "libexec/cp2k-magnetic/cp2k.psmp"
+            if LOCAL and ENGINE == SUITE / "bin/cp2k"
+            else ENGINE
+        )
+        if not LOCAL
+        or (SUITE / "libexec/cp2k-magnetic").is_dir()
+        or os.environ.get("CP2K_EXECUTABLE")
         else SUITE / "libexec/cp2k-sirius/bin/cp2k.psmp",
     )
 )
@@ -68,7 +74,12 @@ TORCH = Path(
 
 
 def spinor_engine():
-    """Only the local suite may opt in to an additional MO_KP executable."""
+    """An explicit spinor command takes precedence over the local suite."""
+    if value := os.environ.get("CP2K_SPINOR_EXECUTABLE"):
+        candidate = Path(shutil.which(value) or value).expanduser().absolute()
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            raise ValueError("Check CP2K_SPINOR_EXECUTABLE")
+        return candidate if candidate != ENGINE else None
     if LOCAL and ENGINE == SUITE / "bin/cp2k":
         candidate = SUITE.parent / "cp2k-mo-kp/bin/cp2k.psmp"
         if candidate.is_file() and os.access(candidate, os.X_OK):
@@ -79,11 +90,11 @@ def spinor_engine():
 def engine(inp):
     text = Path(inp).read_text()
     if (
-        spinor_engine()
-        and re.search(r"(?im)^[ \t]*SPINORS[ \t]+(?:T|TRUE|ON|YES|1)\b", text)
+        re.search(r"(?im)^[ \t]*SPINORS[ \t]+(?:T|TRUE|ON|YES|1)\b", text)
         and re.search(r"(?im)^\s*&MO_KP\b", text)
+        and (special := spinor_engine())
     ):
-        return spinor_engine()
+        return special
     if re.search(r"(?im)^\s*METHOD\s+SIRIUS\b", text):
         candidate = SIRIUS if os.access(SIRIUS, os.X_OK) else ENGINE
         flags = subprocess.check_output([str(candidate), "--version"], text=True)
@@ -254,7 +265,10 @@ def capabilities():
     from .schema import catalog
 
     version = subprocess.check_output(
-        [str(ENGINE), "--version"], text=True, env={**os.environ, "OMP_NUM_THREADS": "1"}
+        [str(ENGINE), "--version"],
+        text=True,
+        timeout=15,
+        env={**os.environ, "OMP_NUM_THREADS": "1"},
     )
     paths = catalog()["paths"]
     flags = next(
@@ -368,6 +382,11 @@ def main():
         action="store_true",
         help="Report the selected build and supported features as JSON",
     )
+    action.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Diagnose desktop plugins, CP2K methods, data and executable selection as JSON",
+    )
     action.add_argument("--find", metavar="PATH", help="Find local CP2K keywords and sections")
     action.add_argument("--describe", metavar="PATH", help="Show defaults, units and choices")
     parser.add_argument(
@@ -386,6 +405,13 @@ def main():
     try:
         if args.no_qvf and (args.density_matrix or args.wavefunction):
             raise ValueError("--no-qvf conflicts with explicit QVF conversion")
+        if args.doctor:
+            import json
+
+            from .diagnostics import installation
+
+            print(json.dumps(installation(), indent=2))
+            return
         if args.capabilities:
             import json
 

@@ -97,7 +97,7 @@ def analyse(reader, section, moments):
     st = reader.read_structure(data.structure_id, apply_edits=False)
     cell = np.asarray(st.lattice_vectors)
     frac = np.array([a.position for a in st.atoms]) @ np.linalg.inv(cell)
-    kinds = reader._read_json_member(section.id, "mo_metadata").get(
+    kinds = reader.read_json_member(section.id, "mo_metadata").get(
         "x_site_species", [a.atomic_number for a in st.atoms]
     )
     if not len(moments):

@@ -1,7 +1,6 @@
 """Use the active frame or edit overlay, sharing one set of fields across both dialogs."""
 
 from contextlib import nullcontext
-from dataclasses import replace
 from itertools import groupby
 
 from .fields import FIELDS, RUNS, installed_fields
@@ -9,41 +8,9 @@ from .generator import generate, integer
 
 
 def current(viewer):
-    from vibeviewer.app.helpers import _frame_plot_renderer
+    from vibeviewer.engine_plugins import current as displayed_structure
 
-    reader = viewer.reader
-    state = viewer.server.state
-    structure = reader.read_structure()
-    selected = getattr(state, "selected_section", None)
-    section = next((x for x in getattr(reader, "sections", ()) if x.id == selected), None)
-    if not section or section.kind not in ("trajectory", "reaction.path"):
-        return structure
-    if getattr(state, "trajectory_playing", False):
-        raise ValueError("Pause playback to use the displayed frame")
-    renderer = _frame_plot_renderer(reader, section)
-    data = renderer.load()
-    frame = integer(state.trajectory_frame)
-    if not 0 <= frame < renderer.n_frames:
-        raise ValueError("Select a valid trajectory frame")
-    atoms = [
-        replace(a, position=p.copy())
-        for a, p in zip(data.atoms, renderer.frame_positions(frame), strict=True)
-    ]
-    lattice = structure.lattice_vectors
-    pbc = structure.pbc
-    if section.kind == "trajectory" and "lattice" in section.members:
-        cells = reader.read_binary_member(section.id, "lattice")
-        if cells.shape != (renderer.n_frames, 3, 3):
-            raise ValueError("Unexpected trajectory cell dimensions")
-        lattice = cells[frame].copy()
-    if section.kind == "reaction.path":
-        box = renderer.cell_for_frame(frame)
-        if box is not None:
-            lattice = box.T
-            pbc = tuple(i < (renderer.dim_for_frame(frame) or 3) for i in range(3))
-    return replace(
-        structure, atoms=atoms, lattice_vectors=lattice, pbc=pbc, dim=sum(pbc), bonds=None
-    )
+    return displayed_structure(viewer)
 
 
 def prepare_current(viewer):

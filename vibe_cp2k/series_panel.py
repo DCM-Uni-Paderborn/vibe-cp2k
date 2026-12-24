@@ -9,7 +9,8 @@ from weakref import WeakKeyDictionary
 import numpy as np
 from vibeviewer.qvf import GridData, QVFReader
 
-from .evaluate import FIELDS, LEVELS, Request, frames, resolve
+from . import host
+from .evaluate import FIELDS, LEVELS, Request, field_choices, frames, resolve
 from .magnetism import analyse, choices, parse_moments
 from .spinor import COMPONENTS
 
@@ -44,8 +45,6 @@ class Cache:
 
 
 def clear(plotter, state):
-    from vibeviewer.app import helpers as h
-
     cache = _sessions.pop(plotter, None)
     if cache:
         cache.stopped = True
@@ -53,7 +52,14 @@ def clear(plotter, state):
     state.series_busy = False
     state.series_progress = ""
     state.series_note = ""
-    h._remove_actors_by_prefix(plotter, "traj_volume_wf_")
+    host.clear_surfaces(plotter)
+
+
+def k_items(points):
+    return [
+        {"title": f"{i + 1} · ({x:g}, {y:g}, {z:g})", "value": i + 1}
+        for i, (x, y, z) in enumerate(points)
+    ]
 
 
 def activate(reader, plotter, state, section):
@@ -67,17 +73,7 @@ def activate(reader, plotter, state, section):
         return
     if links:
         state.scalar_source = "Current calculation"
-    first = reader.get_section(links[0]["wavefunction"]) if links else section
-    meta = reader._read_json_member(first.id, "mo_metadata")
-    bloch = first.kind == "wavefunction.bloch"
-    if bloch:
-        from vibeviewer.renderers.bloch import mesh_declared
-
-        if not mesh_declared(reader, first.id):
-            return
-    unrestricted = meta.get("spin") == "unrestricted"
-    state.series_enabled = True
-    state.series_soc = bool(meta.get("x_spinor"))
+    state.series_md = bool(links)
     state.series_moments = ""
     state.series_group = ""
     state.series_operation = 0
@@ -85,10 +81,6 @@ def activate(reader, plotter, state, section):
     state.series_axis = "0 0 1"
     state.series_angle = 0
     state.series_spin_component = "density"
-    state.series_md = bool(links)
-    state.series_bloch = bloch
-    state.series_mo_level = LEVELS["mo"]
-    state.series_unrestricted = unrestricted
     state.series_spin = "alpha"
     state.series_mode = "density"
     state.series_iso = LEVELS["density"]
@@ -96,50 +88,67 @@ def activate(reader, plotter, state, section):
     state.series_mo = 1
     state.series_track = bool(links)
     state.series_path = ""
-    state.series_choices = [
-        {
-            "title": "Orbital · scalar reference" if key == "mo" and state.series_soc else label,
-            "value": key,
-        }
-        for key, label in FIELDS.items()
-        if (key != "spin" or unrestricted)
-        and (bloch or key not in ("spinor", "mx", "my", "mz"))
-        and (not state.series_soc or key != "elf")
-    ]
-    if bloch:
-        kp = reader._read_json_member(first.id, "kpoints")
+    update_choices(reader, state, section)
+    state.series_enabled = bool(state.series_choices)
+
+
+def update_choices(reader, state, section):
+    """Select the same wavefunction on activation and when the displayed frame changes."""
+    links = frames(section)
+    index = int(getattr(state, "trajectory_frame", 0) or 0) if links else 0
+    state.series_choices = []
+    if getattr(reader, "has_edit_overlay", False):
+        return
+    wf = resolve(reader, section, index) if links else section
+    options = field_choices(reader, wf)
+    if not options:
+        return
+    meta = reader.read_json_member(wf.id, "mo_metadata")
+    state.series_bloch = wf.kind == "wavefunction.bloch"
+    state.series_soc = "x_spinor" in meta
+    state.series_unrestricted = meta.get("spin") == "unrestricted"
+    if not state.series_unrestricted:
+        state.series_spin = "alpha"
+    state.series_mo_level = LEVELS["mo"]
+    if state.series_bloch:
+        kp = reader.read_json_member(wf.id, "kpoints")
+        points = kp["kpoints"]
         state.series_mo_level = round(0.035 / math.sqrt(math.prod(kp.get("mesh") or [1])), 6)
-        state.series_kitems = [
-            {"title": f"{i + 1} · ({x:g}, {y:g}, {z:g})", "value": i + 1}
-            for i, (x, y, z) in enumerate(kp["kpoints"])
-        ]
-        state.series_summary = f"{len(kp['kpoints'])} k points · weighted sum for densities and ELF"
+        state.series_kitems = k_items(points)
+        if int(state.series_k or 1) > len(points):
+            state.series_k = 1
+        summary = f"{len(points)} k points"
         if info := kp.get("x_reconstruction"):
-            state.series_summary = (
-                f"{info['irreducible']} → {len(kp['kpoints'])} k points · reconstructed"
-                + (" at step 0" if links else "")
-            )
+            summary = f"{info['irreducible']} → {summary} · reconstructed"
+        if state.series_soc:
+            summary += f" · {meta['x_spinor']['bands']} SOC spinors per k"
+        elif not any(item["value"] == "density" for item in options):
+            summary += " · orbitals only"
+        elif meta.get("x_scalar_reference_only"):
+            summary += " · scalar reference only"
+        else:
+            summary += " · weighted sum for densities and ELF"
     else:
-        state.series_summary = "One wavefunction per MD step"
-    if state.series_soc:
-        state.series_summary = (
-            state.series_summary.split(" · weighted")[0]
-            + f" · {meta['x_spinor']['bands']} SOC spinors per k"
-        )
+        state.series_k = 1
+        summary = "One wavefunction per MD step"
     if links:
-        state.series_summary += f" · {len(links)} frames"
+        summary += f" · {len(links)} frames"
+    state.series_summary = summary
+    state.series_choices = options
+    keys = {item["value"] for item in options}
+    if state.series_mode not in keys:
+        state.series_mode = "density" if "density" in keys else options[0]["value"]
 
 
 def _draw(plotter, state, cache, frame, section):
-    from vibeviewer.app import helpers as h
     from vibeviewer.renderers.nci import COLOR_CLIM, build_nci_mesh, nci_colormap
     from vibeviewer.renderers.volume import build_isosurface_mesh
 
-    h._remove_actors_by_prefix(plotter, "traj_volume_wf_")
+    host.clear_surfaces(plotter)
     if frame not in cache.done:
         state.series_note = "No computed grid for this step"
         return
-    h._remove_actors_by_prefix(plotter, h._Actors.BLOCH)
+    host.clear_surfaces(plotter, bloch=True)
     field = cache.request.field
     iso = float(state.series_iso)
     if not math.isfinite(iso) or iso <= 0:
@@ -205,7 +214,6 @@ def draw_frame(reader, plotter, state, section, frame):
 
 
 def _redraw(viewer):
-    from vibeviewer.app import helpers as h
 
     state = viewer.server.state
     section = viewer.reader.get_section(state.selected_section)
@@ -217,7 +225,7 @@ def _redraw(viewer):
         state.trajectory_frame if frames(section) else 0,
     )
     viewer.plotter.render()
-    h._push_view(viewer.plotter)
+    host.refresh(viewer.plotter)
 
 
 async def compute(viewer, whole):
@@ -372,6 +380,16 @@ def bind(viewer):
         section = reader.get_section(state.selected_section)
         return resolve(reader, section, int(state.trajectory_frame or 0) if frames(section) else 0)
 
+    @host.watch(viewer, "trajectory_frame")
+    def update_frame_fields(**kwargs):
+        if not state.series_enabled or not state.series_md:
+            return
+        try:
+            update_choices(viewer.reader, state, viewer.reader.get_section(state.selected_section))
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            state.series_choices = []
+            state.series_note = str(exc)
+
     def symmetry():
         state.series_operation = 0
         state.series_ops = [{"title": "Original", "value": 0}]
@@ -384,16 +402,14 @@ def bind(viewer):
         except (ValueError, TypeError, KeyError, IndexError, RuntimeError) as exc:
             state.series_group = str(exc)
 
-    @viewer.lifecycle._watch_state("series_moments", "series_k", "trajectory_frame")
+    @host.watch(viewer, "series_moments", "series_k", "trajectory_frame")
     def reset_operation(**kwargs):
         if state.series_enabled and state.series_bloch:
             state.series_group = ""
             state.series_ops = [{"title": "Original", "value": 0}]
             state.series_operation = 0
 
-    @viewer.lifecycle._watch_state(
-        "series_mo", "series_k", "series_mode", "trajectory_frame", "series_soc"
-    )
+    @host.watch(viewer, "series_mo", "series_k", "series_mode", "trajectory_frame", "series_soc")
     def levels(**kwargs):
         from vibeviewer.units import HARTREE_TO_EV
 
@@ -402,7 +418,7 @@ def bind(viewer):
             return
         try:
             reader = viewer.reader
-            ref = reader._read_json_member(current().id, "mo_metadata")["x_spinor"]
+            ref = reader.read_json_member(current().id, "mo_metadata")["x_spinor"]
             idx = int(state.series_k) - 1, int(state.series_mo) - 1
             if min(idx) < 0:
                 return
@@ -435,13 +451,12 @@ def bind(viewer):
             state.series_progress = "Stopping after the current frame"
 
     def hide():
-        from vibeviewer.app import helpers as h
-
         clear(viewer.plotter, state)
         viewer.plotter.render()
-        h._push_view(viewer.plotter)
+        host.refresh(viewer.plotter)
 
-    @viewer.lifecycle._watch_state(
+    @host.watch(
+        viewer,
         "series_mode",
         "series_k",
         "series_mo",

@@ -122,21 +122,10 @@ def launcher():
     return LocalLauncher("CP2K", "cp2k", _resources, cp2k_resources, _submit)
 
 
-def _supports(reader, section):
-    if section.kind == "trajectory":
-        from .evaluate import frames, resolve
+def _supports(reader, section, frame=None):
+    from .evaluate import supported_fields
 
-        if not frames(section):
-            return ()
-        return _supports(reader, resolve(reader, section, 0))
-    if section.kind not in ("wavefunction.gto", "wavefunction.bloch"):
-        return ()
-    base = ("density", "mo", "laplacian", "nci")
-    if section.kind == "wavefunction.bloch" and "x_spinor" in reader.read_json_member(
-        section.id, "mo_metadata"
-    ):
-        return (*base, "spinor", "mx", "my", "mz", "spin")
-    return (*base, "spin", "elf")
+    return supported_fields(reader, section, frame)
 
 
 def _sample(reader, section, request, tracked):

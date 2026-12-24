@@ -1,0 +1,72 @@
+"""Installed-wheel contract with the two public hosts and their optional panel APIs."""
+
+import os
+import unittest
+from importlib.metadata import entry_points
+from importlib.util import find_spec
+from types import SimpleNamespace
+
+from vibesketcher.document import Conformer, JobSpec, Species
+from vibesketcher.inputs import get_writer, register, writers
+from vibeviewer.input_generators import get_input_generator
+from vibeviewer.input_writers import InputSettings
+from vibeviewer.renderer_plugins import plugin_kinds
+from water_case import water
+
+from vibe_cp2k.diagnostics import installation
+from vibe_cp2k.extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
+from vibe_cp2k.runtime import check_text
+
+
+class Desktop(unittest.TestCase):
+    def test_installed_interfaces(self):
+        info = installation()
+        features = info["features"]
+        for key in ("sketcher_writer", "viewer_input", "qvf_cp2k", "qvf_spinors"):
+            self.assertTrue(features[key], info["problems"])
+        self.assertIn("MD", info["cp2k"]["xml_options"]["GLOBAL/RUN_TYPE"])
+        self.assertIn("GPW", info["cp2k"]["xml_options"]["FORCE_EVAL/DFT/QS/METHOD"])
+        self.assertTrue({SPINOR_KIND, LEGACY_SPINOR_KIND}.issubset(plugin_kinds()))
+        if os.environ.get("VIBE_CP2K_REQUIRE_DESKTOP") == "1":
+            self.assertTrue(info["desktop_ready"], info["features"])
+        if find_spec("vibeviewer.engine_plugins") is not None:
+            from vibeviewer.engine_plugins import fields, launchers, panels
+
+            self.assertTrue(panels()["CP2K"].script())
+            res = launchers()["CP2K"].resources(
+                SimpleNamespace(cp2k_mpi=2, cp2k_omp=3, cp2k_mem=4096), 10
+            )
+            self.assertEqual((res.cpus, res.memory_mb, res.minutes), (6, 4096, 10))
+            self.assertEqual(fields()["CP2K"].api_version, 1)
+        if "engine_settings" in JobSpec.model_fields:
+            self.assertTrue(features["sketcher_panel"])
+            self.assertIn("mount", get_writer("cp2k").module())
+
+    def test_both_hosts_generate_checked_input(self):
+        entries = entry_points(group="vibesketcher.input_writers", name="cp2k")
+        self.assertEqual(len(entries), 1)
+        if not any(w.name == "cp2k" for w in writers()):
+            # Same in-process registration as the public-release CLI shim.
+            register(next(iter(entries)).load()())
+        st = water()
+        molecule = Species(
+            id="water",
+            conformers=[
+                Conformer(
+                    method="input",
+                    symbols=[a.symbol for a in st.atoms],
+                    xyz_angstrom=[a.position.tolist() for a in st.atoms],
+                )
+            ],
+        )
+        sketch = get_writer("cp2k").write(
+            molecule, JobSpec(task="sp", method="PBE", basis="DZVP-MOLOPT-SR-GTH")
+        )
+        generator = get_input_generator("vibe-cp2k")
+        view = generator.write(
+            st, InputSettings(generator.program, task="single_point", method="PBE")
+        )
+        for text in (sketch.files[0].content, view.files[view.primary]):
+            self.assertIn("GTH-PBE", text)
+            self.assertIn("PERIODIC NONE", text)
+            check_text(text)

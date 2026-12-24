@@ -6,11 +6,14 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from qvf.convert import _validated, import_cube
-from vibeviewer.orca_density import _copy_reader
+from qvf.convert import import_cube
 from vibeviewer.qvf import QVFReader
 from vibeviewer.qvf_writer import QVFArchiveBuilder, member_path
 from vibeviewer.units import BOHR_TO_ANGSTROM
+
+from vibe_cp2k.archive import validate_archive
+
+from . import host
 
 QUANTITIES = {
     "Electron density": "volume.density",
@@ -48,11 +51,31 @@ def matching(reader, extra):
 
 
 def builder_for(reader):
-    source = reader.manifest_json()["source"]
+    manifest = reader.manifest_json()
+    source = manifest["source"]
     builder = QVFArchiveBuilder(
         **{k: source[k] for k in ("program", "version", "calculation") if k in source}
     )
-    _copy_reader(builder, reader)
+    for key in manifest.keys() - {"qvf_version", "source", "sections"}:
+        builder.set_root(key, manifest[key])
+    for section in manifest["sections"]:
+        sid, kind = section["id"], section["kind"]
+        extra = {k: v for k, v in section.items() if k not in ("members", "id", "kind")}
+        for role, spec in section["members"].items():
+            args = (sid, kind, role)
+            if spec["format"] == "json":
+                builder.add_json(*args, reader.read_json_member(sid, role), section_extra=extra)
+            elif "dtype" in spec:
+                builder.add_binary(
+                    *args, reader.read_binary_member(sid, role), spec["dtype"], section_extra=extra
+                )
+            else:
+                builder.add_bytes(
+                    *args,
+                    reader.read_member_bytes(spec["path"]),
+                    media_type=spec.get("media_type", "application/octet-stream"),
+                    section_extra=extra,
+                )
     return builder
 
 
@@ -186,7 +209,7 @@ def open_cube(viewer):
                     result = QVFReader(io.BytesIO(temp.read_bytes()))
                     sid = "volume"
                     message = "Geometry or cell differs, or the document has edits. Opened the cube separately."
-        viewer.files._adopt_reader(result)
+        host.adopt(viewer, result)
         viewer.display.activate_section(sid)
         state.status_message = message
     except (ValueError, TypeError, OSError, RuntimeError) as exc:
@@ -222,7 +245,7 @@ def pack(
     pdos = sorted(p for p in folder.glob(project + "-*.pdos") if p.is_file() and not p.is_symlink())
     import sys
 
-    from qvf._cp2k import import_cp2k_pdos
+    from qvf.convert import import_cp2k_pdos
 
     from .reports import attach
 
@@ -289,7 +312,7 @@ def pack(
         if added:
             output = Path(work) / "combined.qvf"
             output.write_bytes(builder.to_bytesio().getvalue())
-            _validated(output)
+            validate_archive(output)
             output.replace(main)
             print("QVF sections added:", ", ".join(added))
 

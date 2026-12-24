@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from contextlib import redirect_stdout
@@ -22,6 +23,46 @@ class Installation(unittest.TestCase):
         version.assert_called_once_with("vibe-cp2k")
         self.assertEqual(exit_status.exception.code, 0)
         self.assertEqual(output.getvalue().strip(), "vibe-cp2k 1.2.3")
+
+    def test_doctor_without_cp2k_or_apps(self):
+        with TemporaryDirectory() as work:
+            missing = Path(work) / "missing"
+            with (
+                patch("sys.argv", ["vibe-cp2k", "--doctor"]),
+                patch("vibe_cp2k.diagnostics.version", return_value=None),
+                patch.multiple(
+                    "vibe_cp2k.runtime",
+                    ENGINE=missing,
+                    SIRIUS=missing,
+                    TORCH=missing,
+                    DATA=missing,
+                    MPI=missing,
+                ),
+                redirect_stdout(StringIO()) as output,
+            ):
+                main()
+            report = json.loads(output.getvalue())
+            self.assertFalse(report["desktop_ready"])
+            self.assertFalse(any(report["features"].values()))
+            self.assertIn("cp2k", report["problems"])
+            self.assertIsNone(report["cp2k"]["mpi_launcher"])
+            self.assertIsNone(report["cp2k"]["routes"]["default"])
+            self.assertIn("BASIS_MOLOPT", report["cp2k"]["missing_data"])
+
+    def test_spinor_override_is_specific_to_mo_kp(self):
+        from vibe_cp2k.runtime import ENGINE, engine
+
+        with TemporaryDirectory() as work:
+            inp = Path(work) / "calculation.inp"
+            exe = Path(work) / "cp2k.psmp"
+            with patch.dict(os.environ, CP2K_SPINOR_EXECUTABLE=str(exe)):
+                inp.write_text("&MO_KP ON\n SPINORS F\n&END\n")
+                self.assertEqual(engine(inp), ENGINE)
+                inp.write_text("&MO_KP ON\n SPINORS T\n&END\n")
+                with self.assertRaisesRegex(ValueError, "CP2K_SPINOR_EXECUTABLE"):
+                    engine(inp)
+                exe.touch(mode=0o755)
+                self.assertEqual(engine(inp), exe)
 
     def test_find_versioned_binary_and_data(self):
         with TemporaryDirectory() as tmp:

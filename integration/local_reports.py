@@ -6,10 +6,10 @@ from pathlib import Path
 
 import numpy as np
 from local_matrix import a, h2o, lj, structure, w
-from qvf.convert import _validated
 from vibeviewer.qvf import QVFReader
 from vibeviewer.renderers.derivatives import pressure_gpa
 
+from vibe_cp2k.archive import validate_archive
 from vibe_cp2k.generator import build
 from vibe_cp2k.runtime import SUITE, preflight
 
@@ -30,7 +30,7 @@ def run(root, case, st, **opts):
         [SUITE / "libexec/cp2k-results"], cwd=folder, check=True, stdout=subprocess.DEVNULL
     )
     for archive in folder.glob("*.qvf"):
-        _validated(archive)
+        validate_archive(archive)
         with QVFReader(archive) as reader:
             print(case, archive.name, [(s.id, s.kind) for s in reader.sections], flush=True)
     return QVFReader(folder / "calculation.qvf")

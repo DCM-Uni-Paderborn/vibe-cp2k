@@ -4,13 +4,15 @@ import re
 import subprocess
 import sys
 import tempfile
+from importlib.util import find_spec
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
-from qvf.convert import _validated
 from vibeviewer.qvf import QVFReader
 from water_case import water
 
+from vibe_cp2k.archive import validate_archive
 from vibe_cp2k.core import Structure
 from vibe_cp2k.evaluate import Request, evaluate, resolve
 from vibe_cp2k.generator import build
@@ -85,6 +87,31 @@ def orbital_density(reader, section, grid):
     return rho * np.prod(data.mesh)
 
 
+def check_frame(reader, trajectory, index, wf, rho):
+    """Check both the field and the editor on a paused frame with Viewer v1."""
+    from vibeviewer.engine_plugins import FieldRequest, panels, sample
+
+    field = sample("CP2K", reader, trajectory, FieldRequest("density", frame=index, grid=len(rho)))
+    assert field.source == wf.id
+    np.testing.assert_allclose(field.values, rho, rtol=2e-6, atol=1e-8)
+    state = SimpleNamespace(
+        selected_section=trajectory.id,
+        trajectory_frame=index,
+        calc_charge=0,
+        calc_multiplicity=1,
+        frozen_atoms=(),
+        cp2k_mpi=2,
+    )
+    viewer = SimpleNamespace(reader=reader, server=SimpleNamespace(state=state))
+    bundle = panels()["CP2K"].prepare(viewer)
+    block = bundle.files[bundle.primary].split("&COORD", 1)[1].split("&END", 1)[0].strip()
+    xyz = np.array([line.split()[1:] for line in block.splitlines()], float)
+    np.testing.assert_allclose(
+        xyz, reader.read_trajectory(trajectory.id).coords[index], atol=1e-7, rtol=0
+    )
+    print("Viewer verified trajectory geometry and density for", wf.id)
+
+
 def check(folder, *, threads=2, individual_orbitals=False):
     atoms = water().atoms
     for atom in atoms:
@@ -108,7 +135,7 @@ def check(folder, *, threads=2, individual_orbitals=False):
     run_cp2k(folder, 2, threads)
     out = folder / "calculation-pos-1.qvf"
     assert out.exists() and not list(folder.glob("calculation-orbitals-*.qvf"))
-    _validated(out)
+    validate_archive(out)
     with QVFReader(out) as reader:
         tr = reader.get_section("trajectory")
         for i in range(3):
@@ -129,6 +156,8 @@ def check(folder, *, threads=2, individual_orbitals=False):
             relative = np.linalg.norm(rho[:-1, :-1, :-1] - ref) / np.linalg.norm(ref)
             print("step", i, "relative density error", relative)
             assert relative < 3.0e-5
+            if find_spec("vibeviewer.engine_plugins") is not None:
+                check_frame(reader, tr, i, wf, rho)
 
 
 if __name__ == "__main__":

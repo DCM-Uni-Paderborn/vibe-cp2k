@@ -5,8 +5,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
-from vibeviewer.renderers.wavefunction import _angular_terms, _evaluate_terms
 from vibeviewer.units import BOHR_TO_ANGSTROM
+
+from .gaussians import polynomials
 
 
 @dataclass
@@ -154,11 +155,10 @@ def mapped_operations(
 @lru_cache(maxsize=512)
 def angular_matrix(angular, rotation):
     """Real spherical harmonic representation, including improper rotations."""
-    from types import SimpleNamespace
 
     if not angular:
         return np.ones((1, 1))
-    terms = _angular_terms(SimpleNamespace(l=angular, pure=True))
+    terms = polynomials(angular)
     # A polynomial of degree l on the sphere is fixed by its values on
     # a Gauss-Legendre x equiangular grid exact through degree 2*l.
     z, _ = np.polynomial.legendre.leggauss(angular + 1)
@@ -169,7 +169,8 @@ def angular_matrix(angular, rotation):
     )
 
     def harmonics(q):
-        return np.stack([_evaluate_terms(t, *q.T) for t in terms], axis=1)
+        x, y, z = q.T
+        return np.stack([sum(c * x**i * y**j * z**k for c, i, j, k in t) for t in terms], axis=1)
 
     y = harmonics(xyz)
     transformed = harmonics(xyz @ np.reshape(rotation, (3, 3)))

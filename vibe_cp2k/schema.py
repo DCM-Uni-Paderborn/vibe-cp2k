@@ -43,7 +43,15 @@ def fingerprint():
     if not ENGINE.is_file():
         raise ValueError("Select an installed CP2K with CP2K_EXECUTABLE")
     if not LOCAL or not (PREFIX / "CP2K_REVISION").is_file() or ENGINE != SUITE / "bin/cp2k":
-        return [3, str(ENGINE), ENGINE.stat().st_mtime_ns, ENGINE.stat().st_size]
+        special = spinor_engine()
+        return [
+            4,
+            str(ENGINE),
+            ENGINE.stat().st_mtime_ns,
+            ENGINE.stat().st_size,
+            str(special),
+            special.stat().st_mtime_ns if special else None,
+        ]
     files = [ENGINE, PREFIX / "bin/cp2k.psmp", PREFIX / "lib/libcp2k.dylib"]
     overlay = SUITE / "libexec/cp2k-magnetic"
     if overlay.is_dir():
@@ -166,7 +174,9 @@ def _load(signature):
                     data["paths"][key] = len(data["entries"])
                     data["entries"].append(extra["entries"][idx])
         special = spinor_engine()
-        if special and MO_KP_SPINORS not in data["paths"]:
+        if special and (
+            os.environ.get("CP2K_SPINOR_EXECUTABLE") or MO_KP_SPINORS not in data["paths"]
+        ):
             other = Path(work) / "spinors"
             other.mkdir()
             subprocess.run(
@@ -178,6 +188,8 @@ def _load(signature):
                 env={**os.environ, "OMP_NUM_THREADS": "1"},
             )
             extra = read_xml(other / "cp2k_input.xml")
+            if MO_KP_SPINORS not in extra["paths"] and os.environ.get("CP2K_SPINOR_EXECUTABLE"):
+                raise ValueError("CP2K_SPINOR_EXECUTABLE does not support MO_KP SPINORS")
             if MO_KP_SPINORS in extra["paths"]:
                 data["paths"][MO_KP_SPINORS] = len(data["entries"])
                 data["entries"].append(extra["entries"][extra["paths"][MO_KP_SPINORS]])

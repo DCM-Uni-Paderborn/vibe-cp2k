@@ -2,6 +2,9 @@
 
 import json
 
+SPINOR_KIND = "x_cp2k.spinors"
+LEGACY_SPINOR_KIND = "x_vibyverse.spinors"
+
 _RUNS = {
     "single_point": "ENERGY",
     "optimization": "GEO_OPT",
@@ -124,10 +127,18 @@ class SpinorDetails:
 
 
 def spinor_renderer():
+    return _spinor_renderer(SPINOR_KIND)
+
+
+def legacy_spinor_renderer():
+    return _spinor_renderer(LEGACY_SPINOR_KIND)
+
+
+def _spinor_renderer(kind):
     from vibeviewer.renderer_plugins import RendererSpec
 
     return RendererSpec(
-        "x_vibyverse.spinors",
+        kind,
         "Pauli spinors",
         SpinorDetails,
         description="Energies and occupations resolved by k point and band.",

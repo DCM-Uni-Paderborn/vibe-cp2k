@@ -135,6 +135,67 @@ def resolve(reader, section, frame=0):
     return wf
 
 
+def supported_fields(reader, section, frame=None):
+    """Available quantities, using the wavefunction attached to the requested geometry.
+
+    The Viewer v1 preflight asks about a whole trajectory without supplying its
+    frame. In that case advertise the union and check the actual frame on sample.
+    Never load the coefficient tensors just to populate a menu.
+    """
+    if getattr(reader, "has_edit_overlay", False):
+        return ()
+    if section.kind == "trajectory":
+        links = frames(section)
+        if not links:
+            return ()
+        if frame is not None:
+            return supported_fields(reader, resolve(reader, section, frame))
+        kinds = set()
+        for link in links:
+            step = reader.get_section(link["wavefunction"])
+            if step is None:
+                raise ValueError("Missing linked frame wavefunction")
+            kinds.update(supported_fields(reader, step))
+        return tuple(key for key in FIELDS if key in kinds)
+    bloch = section.kind == "wavefunction.bloch"
+    if not bloch and section.kind != "wavefunction.gto":
+        return ()
+    meta = reader.read_json_member(section.id, "mo_metadata")
+    quantities = {"mo"}
+    if bloch:
+        from vibeviewer.renderers import bloch as renderer
+
+        mesh = getattr(renderer, "mesh_declared", None)
+        if mesh is None or not mesh(reader, section.id):
+            return ("mo",)
+    soc = bloch and "x_spinor" in meta
+    reference = meta.get("x_scalar_reference_only", False)
+    quantities.update(("density", "laplacian", "nci"))
+    if not soc:
+        quantities.add("elf")
+    if not reference:
+        if meta.get("spin") == "unrestricted" or soc:
+            quantities.add("spin")
+        if bloch and (soc or len(set(meta.get("n_mo_per_k") or [])) <= 1):
+            quantities.update(("spinor", "mx", "my", "mz"))
+    return tuple(key for key in FIELDS if key in quantities)
+
+
+def field_choices(reader, section):
+    meta = reader.read_json_member(section.id, "mo_metadata")
+    labels = dict(FIELDS)
+    if "x_spinor" in meta:
+        labels["mo"] = "Orbital · scalar reference"
+        labels["spin"] = "Spin density · z"
+    elif meta.get("x_scalar_reference_only"):
+        labels = {key: title + " · scalar reference" for key, title in labels.items()}
+    else:
+        labels["spinor"] = "Spinor · collinear embedding"
+        for key in ("mx", "my", "mz"):
+            labels[key] += " · collinear"
+    return [{"value": key, "title": labels[key]} for key in supported_fields(reader, section)]
+
+
 def evaluate(reader, section, req, tracked=None):
     """Return one grid, scalar field and optional NCI colours or density integral."""
     bloch = section.kind == "wavefunction.bloch"
@@ -164,12 +225,14 @@ def evaluate(reader, section, req, tracked=None):
     ):
         raise ValueError("Orbital tracking requires Viewer support for coefficient overrides")
     override = {"coefficients": row} if row is not None else {}
-    if req.field == "spinor":
-        return orbital(renderer, req, tracked)
     if soc and req.field == "elf":
         raise ValueError("A collinear ELF cannot represent noncollinear SOC spinors")
+    if req.field not in supported_fields(reader, section):
+        raise ValueError(f"{req.field} unavailable for this wavefunction")
+    if req.field == "spinor":
+        return orbital(renderer, req, tracked)
     if req.field in ("mx", "my", "mz") or (soc and req.field != "mo"):
-        projected(renderer, req)
+        renderer = projected(renderer, req)
     if req.field == "density":
         return renderer.evaluate_density(n_per_dim=n)
     if req.field in ("spin", "mx", "my", "mz"):
@@ -181,6 +244,23 @@ def evaluate(reader, section, req, tracked=None):
     elif req.field == "elf":
         if "convention" in signature(renderer.evaluate_elf).parameters:
             grid, val = renderer.evaluate_elf(n_per_dim=n, spin=req.spin, convention=req.convention)
+        elif (
+            req.convention == "cp2k"
+            and not bloch
+            and renderer.load().spin == "restricted"
+            and req.spin == "alpha"
+        ):
+            # The original molecular Viewer exposes the Becke value for one
+            # spin. In a closed shell D_alpha / D_uniform(alpha) is also the
+            # unregularized spin-summed ratio. Apply the CP2K density floor.
+            grid, becke = renderer.evaluate_elf(n_per_dim=n)
+            _, rho, _ = renderer.evaluate_density(n_per_dim=n)
+            ratio = np.sqrt(np.maximum(0.0, 1.0 / np.maximum(becke.astype(float), 1.0e-30) - 1.0))
+            uniform = (
+                0.3 * (3 * np.pi**2) ** (2 / 3) * np.maximum(rho.astype(float), 1.0e-10) ** (5 / 3)
+            )
+            elf = 1.0 / (1.0 + (ratio + 2.87e-5 / uniform) ** 2)
+            val = np.where(elf < 1e-4, 0.0, elf).astype(np.float32)
         elif req.spin == "alpha" and req.convention == "becke":
             grid, val = renderer.evaluate_elf(n_per_dim=n)
         else:

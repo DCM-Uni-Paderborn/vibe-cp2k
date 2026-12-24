@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from qvf._molden import _layout, _shell_norm
-from qvf.convert import _validated
 from vibeviewer.qvf import QVFReader
 from vibeviewer.units import BOHR_TO_ANGSTROM
+
+from vibe_cp2k.archive import validate_archive
 
 from .runtime import DATA
 
@@ -36,7 +36,16 @@ def _shell(center, angular, exponents, coefficients):
         "exponents": exponents,
         "coefficients": coefficients,
     }
-    norm = _shell_norm(shell)
+    # Overlap of normalised, concentric primitives of the same angular momentum.
+    a = np.asarray(exponents, dtype=float)
+    c = np.asarray(coefficients, dtype=float)
+    if a.ndim != 1 or not a.size or a.shape != c.shape or not np.isfinite(a).all() or a.min() <= 0:
+        raise ValueError("Invalid Gaussian exponents or coefficients")
+    r = np.sqrt(np.minimum.outer(a, a) / np.maximum.outer(a, a))
+    square = c @ (2 * r / (1 + r * r)) ** (angular + 1.5) @ c
+    if not np.isfinite(square) or square <= 1e-14:
+        raise ValueError("Invalid Gaussian contraction norm")
+    norm = math.sqrt(square)
     shell["coefficients"] = [c / norm for c in coefficients]
     return shell
 
@@ -106,7 +115,10 @@ def _molden(stream, atoms, lattice, effective, nao, nspin):
     order = []
     for shell in shells:
         start = len(order)
-        order.extend(start + i for i in _layout(shell)[0])
+        # Molden p functions use x,y,z. Higher shells use 0,+1,-1,+2,-2,...
+        ell = shell["l"]
+        magnetic = (1, -1, 0) if ell == 1 else (0, *(m for j in range(1, ell + 1) for m in (j, -j)))
+        order.extend(start + ell + m for m in magnetic)
     if len(order) != nao:
         raise ValueError("Molden AO count differs from CP2K, possibly truncated high-l shells")
     channels = [[] for _ in range(nspin)]
@@ -499,5 +511,5 @@ def convert(log, source, library=None, *, density=False):
             builder = builder_for(reader)
             attach(builder, reader, log.read_text(), source, library, density=density)
         path.write_bytes(builder.to_bytesio().getvalue())
-        _validated(path)
+        validate_archive(path)
         return path.read_bytes()

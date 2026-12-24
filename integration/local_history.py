@@ -7,9 +7,9 @@ from unittest import TestCase
 
 import numpy as np
 from local_matrix import h2o, structure
-from qvf.convert import _validated
 from vibeviewer.qvf import QVFReader
 
+from vibe_cp2k.archive import validate_archive
 from vibe_cp2k.evaluate import Request, evaluate, resolve
 from vibe_cp2k.generator import build
 from vibe_cp2k.runtime import SUITE
@@ -37,7 +37,7 @@ def check_crystal(folder):
     inp = build(silicon, {"kmesh": "2 2 2", "properties": "Density", "cutoff": 220}, ranks=2)
     run(folder, inp)
     q = folder / "calculation.qvf"
-    _validated(q)
+    validate_archive(q)
     with QVFReader(q) as reader:
         np.testing.assert_allclose(reader.read_structure().lattice_vectors, cell, rtol=0, atol=6e-7)
         sid = next(s.id for s in reader.sections if s.kind == "volume.density")
@@ -68,7 +68,7 @@ def check(folder):
     )
     run(folder, inp)
     q = folder / "calculation-pos-1.qvf"
-    _validated(q)
+    validate_archive(q)
     with QVFReader(q) as reader:
         section = reader.get_section("trajectory")
         for step in range(3):
