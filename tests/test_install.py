@@ -1,12 +1,28 @@
 import os
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from vibe_cp2k.discovery import commands, data_dir
+from vibe_cp2k.runtime import main
 
 
 class Installation(unittest.TestCase):
+    def test_cli_uses_distribution_version(self):
+        with (
+            patch("sys.argv", ["vibe-cp2k", "--version"]),
+            patch("vibe_cp2k.runtime.metadata.version", return_value="1.2.3") as version,
+            redirect_stdout(StringIO()) as output,
+            self.assertRaises(SystemExit) as exit_status,
+        ):
+            main()
+        version.assert_called_once_with("vibe-cp2k")
+        self.assertEqual(exit_status.exception.code, 0)
+        self.assertEqual(output.getvalue().strip(), "vibe-cp2k 1.2.3")
+
     def test_find_versioned_binary_and_data(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

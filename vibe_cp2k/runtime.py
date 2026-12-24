@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 
 from .discovery import commands, data_dir, mpi_command
@@ -291,7 +292,11 @@ def capabilities():
 
 def main():
     parser = argparse.ArgumentParser(description="Run local CP2K with MPI × OpenMP")
-    parser.add_argument("--version", action="version", version="vibe-cp2k 0.11.0")
+    try:
+        release = metadata.version("vibe-cp2k")
+    except metadata.PackageNotFoundError:
+        release = "uninstalled"
+    parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
     action.add_argument(
         "--check",
