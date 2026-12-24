@@ -1,6 +1,8 @@
 """Model and input hierarchy regressions, without submitting jobs."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from water_case import water
 
@@ -65,6 +67,17 @@ class Methods(unittest.TestCase):
         self.assertNotIn("&OT", pm6)
         self.assertNotIn("&XC", pm6)
         self.assertIn("METHOD PM6", pm6)
+
+    def test_ri_auxiliary_valence(self):
+        with TemporaryDirectory() as work:
+            path = Path(work) / "BASIS"
+            path.write_text("O RI-GTH-q4\nO RI-GTH-q6\nH RI-GTH-q1\n")
+            options = {"electronic": "RIGPW", "ri_basis_file": str(path), "ri_basis": "RI-GTH"}
+            text = build(water(), options)
+            self.assertIn("BASIS_SET RI_AUX RI-GTH-q6", text)
+            self.assertIn("BASIS_SET RI_AUX RI-GTH-q1", text)
+            with self.assertRaisesRegex(ValueError, "No RI_AUX basis RI-GTH for O"):
+                build(water(), options | {"aux_by_element": '{"O":"RI-GTH"}'})
 
     def test_global_and_stress(self):
         text = build(

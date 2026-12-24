@@ -87,7 +87,13 @@ def basis_sections(o, symbols, extras=None):
             pot = potentials([el], settings, basis_file, pot_file)[el]
         if o.electronic in ("LRIGPW", "RIGPW"):
             name = token(aux.get(el, o.lri_basis if lri else o.ri_basis))
-            if (el, name.upper()) not in _index(aux_file):
+            entries = _index(aux_file)
+            # Some UZH releases list only the valence-qualified GTH name.
+            if not lri and el not in aux and (el, name.upper()) not in entries:
+                valence = re.search(r"-q\d+$", pot, re.IGNORECASE)
+                if valence and name.upper().endswith("-GTH"):
+                    name += valence[0]
+            if (el, name.upper()) not in entries:
                 raise ValueError(f"No {aux_name} basis {name} for {el} in {aux_file}")
             extra = f"BASIS_SET {aux_name} {name}"
         kinds.append(
