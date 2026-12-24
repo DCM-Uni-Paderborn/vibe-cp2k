@@ -13,9 +13,23 @@ from vibe_cp2k.bloch import Rows
 from vibe_cp2k.generator import build
 from vibe_cp2k.spinor import read_mokp_spinors
 from vibe_cp2k.trajectory import _xyz_frames
+from vibe_cp2k.wavefunction import _kpoint_count
 
 
 class Portable(unittest.TestCase):
+    def test_brillouin_headers(self):
+        table = " BRILLOUIN| List of Kpoints [2 Pi/Bohr]       2\n BRILLOUIN| Number    Weight"
+        count = " BRILLOUIN| Number of k-points             2"
+        for log in (table, count, table + "\n" + count):
+            self.assertEqual(_kpoint_count(log), 2)
+        for log in (
+            " BRILLOUIN| Number   Weight",
+            table + "\n" + count[:-1] + "3",
+            count[:-1] + "0",
+        ):
+            with self.assertRaisesRegex(ValueError, "k-point count"):
+                _kpoint_count(log)
+
     def test_saved_settings(self):
         for writer in ("Portable", "Portable + density matrix", "Native QVF + density matrix"):
             inp = build(water(), {"wf_writer": writer})

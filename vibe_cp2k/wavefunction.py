@@ -296,6 +296,21 @@ class OrbitalInfo:
     soc: bool = False
 
 
+def _kpoint_count(log):
+    """CP2K 2026.2 prints the count in the table heading, newer builds on its own line."""
+    counts = {
+        int(value)
+        for value in re.findall(
+            r"(?m)^[ \t]*BRILLOUIN\| (?:Number of k-points|List of Kpoints \[2 Pi/Bohr\])"
+            r"[ \t]+(\d+)[ \t]*$",
+            log,
+        )
+    }
+    if len(counts) != 1 or 0 in counts:
+        raise ValueError("Missing or inconsistent initial k-point count")
+    return counts.pop()
+
+
 def orbital_info(log, structure, frames=0):
     atoms = structure.atoms
     if (
@@ -312,10 +327,7 @@ def orbital_info(log, structure, frames=0):
     nk = 0
     mesh = None
     if "BRILLOUIN|" in log:
-        counts = set(re.findall(r"BRILLOUIN\| Number of k-points\s+(\d+)", log))
-        if len(counts) != 1:
-            raise ValueError("Missing or inconsistent initial k-point count")
-        nk = int(counts.pop())
+        nk = _kpoint_count(log)
         grid = re.search(r"BRILLOUIN\| K-Point grid\s+(\d+)\s+(\d+)\s+(\d+)", log, re.IGNORECASE)
         if grid:
             mesh = list(map(int, grid.groups()))
