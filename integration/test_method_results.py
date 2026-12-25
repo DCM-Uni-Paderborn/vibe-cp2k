@@ -1,0 +1,109 @@
+"""Numerical identities and failure cases for the optional method workflows."""
+
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import numpy as np
+from qvf.units import HARTREE_IN_EV
+
+from vibe_cp2k.excitations import excited
+from vibe_cp2k.ipi import launch
+from vibe_cp2k.levels import levels, orbital_free
+from vibe_cp2k.potentials import inspect_model
+from vibe_cp2k.special import gaussians, harmonic, hills, path_profile, realtime, spectrum
+from vibe_cp2k.studies import assign, settings
+from vibe_cp2k.subsystems import links
+
+
+class MethodResults(unittest.TestCase):
+    def test_driver_bounds(self):
+        for count, timeout in ((0, 1), (1, np.inf), (1, -1)):
+            with self.assertRaises(ValueError):
+                launch(None, None, None, count=count, timeout=timeout)
+
+    def test_model_metadata(self):
+        with tempfile.TemporaryDirectory() as work:
+            p = Path(work) / "model.pt"
+            with zipfile.ZipFile(p, "w") as archive:
+                archive.writestr("model/extra/type_names", "C N O")
+                archive.writestr("model/data.pkl", b"untrusted bytes")
+            values = inspect_model(p)
+            self.assertEqual(values["elements"], ["C", "N", "O"])
+            self.assertEqual(len(values["sha256"]), 64)
+
+    def test_boundaries(self):
+        self.assertIn("QM_INDEX 2", links("3 2 1.33", {1, 2}, 4)[0])
+        for bad in ("2 3 1\n3 2 1", "1 2 1", "2 5 1", "3 4 1", "1 3 nan"):
+            with self.assertRaises(ValueError):
+                links(bad, {1, 2}, 4)
+
+    def test_ofgpw(self):
+        self.assertEqual(orbital_free("Total energy: -1"), {})
+        self.assertEqual(
+            orbital_free("*** SCF run converged in 3 steps ***\nTotal energy: -1")["total_Ha"], -1
+        )
+        self.assertNotIn("mayer_1based", levels("MULLIKEN POPULATION ANALYSIS\n# Total charge"))
+
+    def test_gw_tables(self):
+        table = "Sigx-vxc\n 1 ( occ ) -1.02 -0.5 0.1 -1.42\n 2 ( vir ) 0.2 -0.5 1.1 0.8\n"
+        start = "G0W0 results\n" + table + "G0W0 HOMO-LUMO gap (eV) 2.22\n"
+        cycle = (
+            "Eigenvalue-selfconsistency cycle: 2\n"
+            + table
+            + "HOMO-LUMO gap in evGW iteration 2 (eV) 2.22\n"
+        )
+        self.assertEqual(len(excited(start + cycle)["evgw_history"]), 2)
+        self.assertNotIn("gw_gap_eV", excited(start + start))
+        with self.assertRaises(ValueError):
+            excited(start + cycle.replace("iteration 2", "iteration 3"))
+        with self.assertRaises(ValueError):
+            excited(start + cycle.replace("2 ( vir )", "3 ( vir )"))
+
+    def test_convergence_metadata(self):
+        text = "BASIS_SET A\nCUTOFF 120\nRPA_NUM_QUAD_POINTS 24"
+        key = "static_input_sha256"
+        self.assertEqual(settings(text)[key], settings(text.replace("24", "32"))[key])
+        self.assertNotEqual(settings(text)[key], settings(text.replace(" A", " B"))[key])
+        self.assertFalse(settings(text + "\nCUTOFF 400"))
+
+    def test_root_crossing(self):
+        eye = np.eye(2)
+        np.testing.assert_array_equal(assign(eye, eye[::-1], 0.9)[0], [1, 0])
+        for bad in (-eye, np.ones((2, 2)) * 0.707):
+            with self.assertRaises(ValueError):
+                assign(eye, bad, 0.5)
+
+    def test_minimum_image_band(self):
+        xyz = np.zeros((3, 1, 3))
+        xyz[:, 0, 0] = [9, 0, 1]
+        box = np.repeat((np.eye(3) * 10)[None], 3, axis=0)
+        data = path_profile(xyz, [1, 1.3, 1.1], box, [True] * 3)
+        np.testing.assert_allclose(data["path_A"], [0, 1, 2])
+        self.assertAlmostEqual(data["reverse_eV"], 0.2 * HARTREE_IN_EV)
+        self.assertNotIn("forward_eV", path_profile(xyz, [1, 2, 3], box, [True] * 3))
+
+    def test_vibrations(self):
+        with self.assertRaises(ValueError):
+            harmonic([-80, 0, 1200], 300)
+        r = harmonic([-80, 0, 1200], 300, True)
+        self.assertEqual(r["excluded_cm_1"], [-80, 0])
+        self.assertAlmostEqual(r["F_vib_kJ_mol"] + 0.3 * r["S_vib_J_mol_K"], r["U_vib_kJ_mol"])
+        self.assertAlmostEqual(harmonic([1000], 1)["ZPE_kJ_mol"], 5.98133, 4)
+
+    def test_hills(self):
+        np.testing.assert_allclose(gaussians([0, 2], [0], [2], [3]), [3, 3 * np.exp(-0.5)])
+        with self.assertRaises(ValueError):
+            gaussians([0], [0], [0], [2])
+        with self.assertRaises(ValueError):
+            hills("&METADYN\nWELL_TEMPERED T\n&END METADYN")
+
+    def test_pulse(self):
+        samples = np.arange(128)
+        x = np.zeros((128, 3))
+        x[:, 0] = 2 + np.sin(2 * np.pi * 7 * samples / len(samples))
+        r = spectrum(x, 0.1)
+        self.assertEqual(np.argmax(np.array(r["dipole_power_D2"])[:, 0]), 7)
+        with self.assertRaises(ValueError):
+            realtime("STEPS 5\nTIMESTEP [au_t] 1", "Real time propagation step: 2")
