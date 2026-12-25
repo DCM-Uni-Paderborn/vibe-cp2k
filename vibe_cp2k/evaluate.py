@@ -177,7 +177,11 @@ def supported_fields(reader, section, frame=None):
         from vibeviewer.renderers import bloch as renderer
 
         mesh = getattr(renderer, "mesh_declared", None)
-        if mesh is None or not mesh(reader, section.id):
+        st = reader.read_structure(reader.named_structure_ref(section.id))
+        if any(st.pbc) and (not all(st.pbc) or mesh is None):
+            if not meta.get("x_complete_mesh"):
+                return ("mo",)
+        elif mesh is None or not mesh(reader, section.id):
             return ("mo",)
     soc = bloch and "x_spinor" in meta
     reference = meta.get("x_scalar_reference_only", False)
@@ -189,8 +193,6 @@ def supported_fields(reader, section, frame=None):
             quantities.add("spin")
         if bloch and (soc or len(set(meta.get("n_mo_per_k") or [])) <= 1):
             quantities.update(("spinor", "mx", "my", "mz"))
-    if _plugin_gamma(meta):
-        quantities.discard("nci")
     return tuple(key for key in FIELDS if key in quantities)
 
 
@@ -227,6 +229,24 @@ def evaluate(reader, section, req, tracked=None):
         )
     if req.field in ("spinor", "mx", "my", "mz") and not bloch:
         raise ValueError("Pauli spinors require Bloch wavefunctions")
+    plugin_bloch = bloch and (
+        not all(reader.read_structure(reader.named_structure_ref(section.id)).pbc)
+        or not hasattr(renderer, "evaluate_density")
+    )
+    if plugin_bloch and meta.get("x_complete_mesh"):
+        if req.field == "spinor":
+            return orbital(renderer, req, tracked)
+        from dataclasses import replace
+
+        from .partial import sample
+
+        if req.field not in supported_fields(reader, section):
+            raise ValueError(f"{req.field} unavailable for this wavefunction")
+        if req.field in ("mx", "my", "mz") or (soc and req.field != "mo"):
+            renderer = projected(renderer, req)
+        if tracked:
+            req = replace(req, kpoint=tracked.kpoint)
+        return sample(reader, section, req, row, renderer.load())
     if bloch and not hasattr(renderer, "evaluate_density") and (req.field != "mo" or soc):
         raise ValueError(
             "This Viewer supports only scalar Bloch orbitals, not Bloch fields or spinors"

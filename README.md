@@ -9,13 +9,13 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## Install 0.15.0
+## Install 0.16.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.15.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.16.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.15.0/vibe_cp2k-0.15.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.16.0/vibe_cp2k-0.16.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -23,8 +23,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.15.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.15.0/vibe_cp2k-0.15.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.16.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.16.0/vibe_cp2k-0.16.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -114,10 +114,13 @@ members and keeps the coordinate histories in memory.
 vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf
 ```
 
-Gaussian orbital export includes RIGPW and LRIGPW. For wires and slabs at Γ, the
-plugin sums spherical Gaussians over periodic axes only. It supports orbitals,
-density, spin density, ELF and the density Laplacian. NCI and non-Γ meshes are
-unavailable for partial periodicity. Check grid convergence against the integrated
+Gaussian orbital export includes RIGPW and LRIGPW. For wires and slabs, set
+the mesh size to one along each open axis, e.g. `2 3 1` for XY. For GENERAL
+quadrature, specify zero fractional k along open axes and one positive weight
+per line. Only periodic images carry Bloch phases. The plugin sums weighted
+density derivatives before computing ELF, the Laplacian and signed-density NCI.
+Use a full grid when a bulk crystal operation would exchange an open and a
+periodic direction. A magnetic parent group is filtered to compatible operations. Check grid convergence against the integrated
 electron count and CP2K cubes, especially for large vacuum regions and tight shells.
 
 On macOS, inspect the loaded OpenMP runtimes with `vibe-cp2k --doctor`.
@@ -143,7 +146,7 @@ degeneracy an individual eigenvector is gauge dependent.
 
 ## Active space
 
-Point `CP2K_ACTIVE_SPACE_TOOLS` at a trusted checkout of CP2K's `tools/active_space` directory. Set `CP2K_SOLVER_PYTHON` to an interpreter containing the selected client dependencies. The FCI, SCI and CISD choices use the vibe-qc backend. The VQE choice uses the local Qiskit statevector client. The standalone dense CASCI worker uses `VIBE_QC_PYTHON` and is limited to 2,500 determinants. Install the matching solver dependencies separately.
+Point `CP2K_ACTIVE_SPACE_TOOLS` at a trusted checkout of CP2K's `tools/active_space` directory. Set `CP2K_SOLVER_PYTHON` to an interpreter containing the selected client dependencies. The vibe-qc FCI, SCI and CISD choices use the vibe-qc backend. The separate PySCF FCI choice uses CP2K's PySCF client. The VQE choice uses the local Qiskit statevector client. The standalone dense CASCI worker uses `VIBE_QC_PYTHON` and is limited to 2,500 determinants. Install the matching solver dependencies separately.
 
 Generate the input in a new job directory using the H₂ example. The example uses restricted molecular HF and a manual CAS(2,2). CP2K uses the Unix embedding socket. The client is selected by a plugin comment. Preserve that line when editing the input.
 
@@ -156,7 +159,13 @@ vibe-cp2k-results
 
 In Viewer, select **Orbitals and active space** to inspect occupations and choose occupied and virtual orbitals. Manual indices refer to the regenerated HF reference. Verify their order. The AVAS suggestion ranks atomic channels by Löwdin population and estimates the shell labels. Check the shells and projection threshold before running. CP2K then determines the active dimensions.
 
-The results hook builds `embedded.qvf` from the actual inactive and active orbitals exported by CP2K and the solver's spin-summed 1-RDM. Its natural orbitals reproduce the embedded density in this basis. Active energy entries are dressed one-body expectations, not quasiparticle energies. Use **Live CP2K jobs and restarts** to inspect jobs, compare matching solver inputs and start a fresh MD job from an available checkpoint. Restarts cover self-contained inputs with local files. Check external dependencies separately.
+The results hook builds `embedded.qvf` from the actual inactive and active orbitals exported by CP2K and the solver's restricted or spin-resolved 1-RDM. Its natural orbitals reproduce the embedded density in this basis. Active energy entries are dressed one-body expectations, not quasiparticle energies. Use **Live CP2K jobs and restarts** to inspect jobs, compare matching solver inputs and start a fresh MD job from an available checkpoint. Restarts cover self-contained inputs with local files. Check external dependencies separately.
+
+For UKS use `vibe-qc CASCI`, `PySCF FCI` or `Qiskit VQE` with a
+two-channel socket. The plugin checks the spin-resolved reduced density matrices.
+The [workflow guide](PLUGIN.md#active-spaces-along-a-reaction) covers orbital
+tracking across a molecular trajectory, natural transition orbitals and separate
+orbital-relaxed ΔSCF calculations.
 
 ## Verification
 

@@ -1,0 +1,360 @@
+"""Molecular active spaces along ordered geometries, using cross-geometry AO overlaps."""
+
+import json
+from contextlib import chdir
+from pathlib import Path
+
+import numpy as np
+from vibeviewer.qvf import QVFReader
+from vibeviewer.qvf_writer import QVFArchiveBuilder
+
+from .archive import validate_archive
+from .core import Atom, Structure
+from .evaluate import frames, resolve
+from .overlap import Basis, cross_overlap
+
+
+def channels(wf):
+    if wf.spin == "restricted":
+        yield wf.mo_coefficients, wf.occupations, wf.energies
+    elif wf.spin == "unrestricted":
+        for name in ("alpha", "beta"):
+            yield (
+                getattr(wf, "mo_coefficients_" + name),
+                getattr(wf, name + "_occupations"),
+                getattr(wf, name + "_energies"),
+            )
+    else:
+        raise ValueError("Choose restricted or unrestricted molecular orbitals")
+
+
+def _seed(text, counts, sizes):
+    if text:
+        if not isinstance(text, str):
+            raise ValueError("Specify initial indices as text")
+        ids = [
+            np.array([int(v) for v in group.replace(",", " ").split()], int) - 1
+            for group in text.split("|")
+        ]
+        if len(ids) == 1 and len(counts) == 2:
+            ids *= 2
+    else:
+        # Keep the singly occupied levels and one orbital on either side, if present.
+        start = max(0, min(counts) - 1)
+        end = min(min(sizes), max(counts) + 1)
+        ids = [np.arange(start, end)] * len(counts)
+    if (
+        len(ids) != len(counts)
+        or len({len(v) for v in ids}) != 1
+        or any(
+            not len(v) or len(set(v)) != len(v) or v.min() < 0 or v.max() >= n
+            for v, n in zip(ids, sizes, strict=True)
+        )
+    ):
+        raise ValueError(
+            "Provide unique initial MO indices in each spin channel, including virtual orbitals"
+        )
+    return ids
+
+
+def _match(overlap, occupied, taken, minimum):
+    """Select the canonical projector with maximum trace overlap at fixed filling."""
+    score = np.sum(abs(overlap) ** 2, axis=0)
+    selected = []
+    for group, n in ((occupied, taken), (~occupied, len(overlap) - taken)):
+        choices = np.flatnonzero(group)
+        order = choices[np.argsort(-score[choices], kind="stable")]
+        if len(order) < n:
+            raise ValueError("Too few candidate orbitals at this step")
+        if 0 < n < len(order) and score[order[n - 1]] - score[order[n]] < 0.05:
+            raise ValueError(
+                "Ambiguous active-space boundary. Include the competing orbitals or refine the path"
+            )
+        selected.extend(order[:n])
+    ids = np.sort(selected)
+    singular = np.linalg.svd(overlap[:, ids], compute_uv=False)
+    if not np.isfinite(singular).all() or singular.max() > 1.002 or singular.min() < minimum:
+        raise ValueError(
+            f"Unreliable active subspace (minimum overlap {singular.min():.5g}). Refine the path"
+        )
+    return ids, float(singular.min())
+
+
+class ActivePath:
+    def __init__(self, indices=None, minimum=0.7):
+        if not 0 < minimum <= 1:
+            raise ValueError("Choose a minimum overlap in (0,1]")
+        self.minimum = minimum
+        self.initial = indices
+        self.previous = None
+        self.rows = []
+
+    def advance(self, reader, sid):
+        if reader.has_edit_overlay or reader.get_section(sid).kind != "wavefunction.gto":
+            raise ValueError("Choose unedited molecular Gaussian orbitals")
+        wf = reader.read_wavefunction_gto(sid)
+        st = reader.read_structure(wf.structure_ref)
+        if any(st.pbc) or wf.orbital_kind != "canonical":
+            raise ValueError("Active-space tracking requires canonical molecular orbitals")
+        basis = Basis.from_structure(wf.shells, st, np.zeros(3))
+        data = list(channels(wf))
+        cap = 2 // len(data)
+        counts = []
+        for c, occ, energy in data:
+            if (
+                occ is None
+                or energy is None
+                or not np.isfinite(energy).all()
+                or not np.isfinite(c).all()
+                or not np.isfinite(occ).all()
+                or np.any(np.minimum(abs(occ), abs(occ - cap)) > 1.0e-6)
+            ):
+                raise ValueError("Expected integer occupations and finite canonical orbitals")
+            counts.append(int(np.count_nonzero(np.asarray(occ) > 0.5)))
+        signature = ([a.symbol for a in st.atoms], counts)
+        if self.previous is None:
+            seed = _seed(self.initial, counts, [len(c) for c, _, _ in data])
+        else:
+            if self.signature != signature:
+                raise ValueError("Atom order or reference spin populations changed along the path")
+            metric = cross_overlap(self.basis, basis)
+        selected = []
+        scores = []
+        indices = []
+        taken = []
+        for i, (c, f, e) in enumerate(data):
+            occupied = np.asarray(f) > 0.5
+            if self.previous is None:
+                ids = seed[i]
+                score = 1.0
+            else:
+                ids, score = _match(
+                    self.previous[i].conj() @ metric @ c.T, occupied, self.taken[i], self.minimum
+                )
+            e = np.asarray(e)
+            other = np.setdiff1d(np.arange(len(e)), ids)
+            if np.any(abs(e[ids, None] - e[other]) < 1.0e-6):
+                raise ValueError(
+                    "An active boundary splits degenerate MOs. Include the complete manifold"
+                )
+            selected.append(c[ids].copy())
+            taken.append(int(occupied[ids].sum()))
+            indices.append((ids + 1).tolist())
+            scores.append(score)
+        nel = sum(taken) * cap
+        n = len(selected[0])
+        if not 0 < nel < 2 * n or len(set(np.subtract(counts, taken))) != 1:
+            raise ValueError(
+                "Leave a paired inactive space and include occupied and empty spin orbitals"
+            )
+        self.previous, self.taken, self.basis, self.signature = selected, taken, basis, signature
+        row = {
+            "frame": len(self.rows),
+            "as_indices": " | ".join(" ".join(map(str, v)) for v in indices),
+            "as_electrons": nel,
+            "as_selection": "Manual",
+            "active_orbitals": n,
+            "minimum_overlap": min(scores),
+            "spin_overlaps": scores,
+        }
+        self.rows.append(row)
+        return row
+
+    def extend(self, reader):
+        series = [s for s in reader.sections if frames(s)]
+        if len(series) == 1:
+            for i in range(len(frames(series[0]))):
+                self.advance(reader, resolve(reader, series[0], i).id)
+        elif not series and reader.has_section("wf"):
+            self.advance(reader, "wf")
+        else:
+            raise ValueError("Select one electronic trajectory or molecular calculation")
+
+    def verify(self, reader):
+        """Check the actual embedded space, allowing rotations within the selected span."""
+        wf = reader.read_wavefunction_gto("wf")
+        st = reader.read_structure(wf.structure_ref)
+        basis = Basis.from_structure(wf.shells, st, np.zeros(3))
+        metric = cross_overlap(self.basis, basis)
+        m = reader.read_json_member("wf", "mo_metadata")
+        scores = []
+        for prev, (coeff, _, _) in zip(self.previous, channels(wf), strict=True):
+            current = coeff[m["x_inactive_orbitals"] :]
+            if len(current) != len(prev):
+                raise ValueError("Embedded space has a different size")
+            scores.extend(np.linalg.svd(prev.conj() @ metric @ current.T, compute_uv=False))
+        if not np.allclose(scores, 1, rtol=0, atol=2e-3):
+            raise ValueError("CP2K embedded different orbitals from the selected reference")
+        self.rows[-1]["embedded_overlap"] = float(min(scores))
+
+
+def track_files(paths, indices=None, minimum=0.7):
+    path = ActivePath(indices, minimum)
+    for source in paths:
+        with QVFReader(source) as reader:
+            path.extend(reader)
+    return path.rows
+
+
+def _geometries(source):
+    with Path(source).open() as f:
+        for line in f:
+            if not line.strip():
+                continue
+            n = int(line)
+            comment = f.readline()
+            if n < 1 or "Lattice=" in comment or "pbc=" in comment:
+                raise ValueError("Use plain molecular XYZ frames with coordinates in angstrom")
+            atoms = []
+            for _ in range(n):
+                el, x, y, z = f.readline().split()
+                atoms.append(Atom(el, np.array([x, y, z], float)))
+            yield Structure(atoms)
+
+
+def solve_path(source, folder, settings, charge, mult, plan, indices=None, minimum=0.7):
+    """Run isolated single points. Retain the last checked frame if continuation fails."""
+    from .generator import build, options
+    from .observables import read
+    from .runtime import preflight
+
+    config = options(settings)
+    if (
+        config.as_selection != "Manual"
+        or config.active == "Off"
+        or config.run != "ENERGY"
+        or config.method != "Quickstep"
+    ):
+        raise ValueError("Choose a manual molecular active-space ENERGY configuration")
+    if (
+        config.electronic not in ("GPW", "GAPW")
+        or config.tddft != "Off"
+        or config.kmesh
+        or config.boundary not in ("NONE", "Structure")
+    ):
+        raise ValueError("Use GPW or GAPW without periodicity or TDDFPT for a molecular path")
+    plan.validate()
+    path = ActivePath(indices or settings.get("as_indices"), minimum)
+    if not settings.get("box"):
+        # A fixed box preserves the relative coordinates of the molecular frames.
+        low, high = np.full(3, np.inf), np.full(3, -np.inf)
+        for st in _geometries(source):
+            pos = np.array([a.position for a in st.atoms])
+            low = np.minimum(low, pos.min(axis=0))
+            high = np.maximum(high, pos.max(axis=0))
+        if not np.isfinite(low).all() or not np.isfinite(high).all():
+            raise ValueError("Empty or invalid XYZ path")
+        length = float(np.ceil(max(high - low) + 10))
+        settings = dict(settings, box=" ".join([str(length)] * 3))
+        offset = (length - low - high) / 2
+    else:
+        offset = np.zeros(3)
+    settings = dict(settings, wavefunction="All available")
+    folder.mkdir()
+    for i, st in enumerate(_geometries(source)):
+        st = Structure([Atom(a.symbol, a.position + offset) for a in st.atoms])
+        step = folder / f"step-{i:04d}"
+        step.mkdir()
+        for reference in (True, False):
+            job = step / "reference" if reference else step
+            if reference:
+                job.mkdir()
+            inp = build(st, settings, charge, mult, ranks=plan.ranks, hf_reference=reference)
+            (job / "calculation.inp").write_text(inp)
+            preflight(job)
+            with chdir(job):
+                plan.launch("calculation.inp", "calculation.out")
+            if reference:
+                with QVFReader(job / "calculation.qvf") as reader:
+                    row = path.advance(reader, "wf")
+                if (
+                    i == 0
+                    and "as_electrons" in settings
+                    and settings["as_electrons"] != row["as_electrons"]
+                ):
+                    raise ValueError(
+                        "Initial active electron count differs from the selected orbitals"
+                    )
+                settings.update(
+                    {key: row[key] for key in ("as_selection", "as_indices", "as_electrons")}
+                )
+            else:
+                with QVFReader(job / "embedded.qvf") as reader:
+                    path.verify(reader)
+                    result = read(reader)
+                    row["energy_Ha"] = result["energy"]
+                    row["spin2"] = result["spin2"]
+                (step / "selection.json").write_text(
+                    json.dumps(row, indent=2, allow_nan=False) + "\n"
+                )
+    if not path.rows:
+        raise ValueError("Empty XYZ path")
+    (folder / "tracking.json").write_text(json.dumps(path.rows, indent=2, allow_nan=False) + "\n")
+    return _archive(folder, path.rows)
+
+
+def _archive(folder, rows):
+    """Link the independently checked natural orbitals to their own geometries."""
+    from .observables import attach
+
+    b = QVFArchiveBuilder(program="CP2K", calculation="Active space")
+    links = []
+    coords = []
+    for i, row in enumerate(rows):
+        ref, sid = f"geometry_{i}", f"wf_{i}"
+        with QVFReader(folder / f"step-{i:04d}" / "embedded.qvf") as r:
+            st = r.read_structure()
+            geom = r.read_json_member("structure", "structure")
+            coords.append([a.position for a in st.atoms])
+            if not i:
+                symbols = [a.symbol for a in st.atoms]
+                b.add_json("structure", "structure", "structure", geom)
+            b.add_json(ref, "structure", "structure", geom)
+            kind = "wavefunction.gto"
+            for role in r.get_section("wf").members:
+                if role in ("basis", "mo_metadata"):
+                    doc = r.read_json_member("wf", role)
+                    if role == "basis":
+                        doc["structure_ref"] = ref
+                    b.add_json(
+                        sid,
+                        kind,
+                        role,
+                        doc,
+                        section_extra={"structure_ref": ref, "x_trajectory_frame": i},
+                    )
+                else:
+                    b.add_binary(sid, kind, role, r.read_binary_member("wf", role), "float64")
+            links.append({"structure": ref, "wavefunction": sid, "step": i})
+    b.add_json(
+        "trajectory",
+        "trajectory",
+        "metadata",
+        {"symbols": symbols, "n_frames": len(rows), "energies": [r["energy_Ha"] for r in rows]},
+        section_extra={
+            "structure_ref": "structure",
+            "label": "CP2K · active space",
+            "x_wavefunction_frames": links,
+        },
+    )
+    b.add_binary("trajectory", "trajectory", "coords", np.array(coords), "float64")
+    attach(
+        b,
+        {
+            "method": "Active space",
+            "step": list(range(len(rows))),
+            **{k: [r[k] for r in rows] for k in rows[0] if k != "frame"},
+        },
+    )
+    from tempfile import TemporaryDirectory
+
+    dest = folder / "active.qvf"
+    with TemporaryDirectory(dir=folder, prefix=".archive-") as work:
+        temp = Path(work) / dest.name
+        temp.write_bytes(b.to_bytesio().getvalue())
+        validate_archive(temp)
+        with QVFReader(temp) as r:
+            for i in range(len(rows)):
+                resolve(r, r.get_section("trajectory"), i)
+        dest.hardlink_to(temp)
+    return dest

@@ -49,9 +49,12 @@ class MagneticGroup:
     bns: str
     kind: int
     operations: list[tuple[Operation, bool]]
+    partial: bool = False
 
     @property
     def label(self):
+        if self.partial:
+            return f"{len(self.operations)} boundary-preserving operations · parent BNS {self.bns}"
         return f"BNS {self.bns} · UNI {self.uni} · type {('I', 'II', 'III', 'IV')[self.kind - 1]} · {len(self.operations)} operations"
 
     def labels(self):
@@ -104,7 +107,15 @@ def analyse(reader, section, moments):
         if data.n_spin == 2:
             raise ValueError("Supply the magnetic moments of this unrestricted calculation")
         moments = np.zeros_like(frac)
-    return magnetic_group(cell, frac, kinds, moments)
+    group = magnetic_group(cell, frac, kinds, moments)
+    if not all(st.pbc):
+        from .crystal import preserves_boundary
+
+        group.operations = [
+            (op, rev) for op, rev in group.operations if preserves_boundary(op, st.pbc)
+        ]
+        group.partial = True
+    return group
 
 
 def components(up, down):

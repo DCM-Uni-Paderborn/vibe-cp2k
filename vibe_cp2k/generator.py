@@ -151,7 +151,7 @@ def electronic(o, symbols, axes, charge, mult):
     if soc:
         if (
             o.method != "Quickstep"
-            or axes != "XYZ"
+            or axes == "NONE"
             or mult != 1
             or o.spin == "UKS"
             or o.electronic not in ("GPW", "GAPW · GTH", "GAPW_XC")
@@ -162,7 +162,7 @@ def electronic(o, symbols, axes, charge, mult):
             or o.band_path
         ):
             raise ValueError(
-                "SOC export needs periodic XYZ, restricted GTH DFT, diagonalization and a single integration set"
+                "SOC export needs a periodic cell, restricted GTH DFT, diagonalization and a single integration set"
             )
         if o.k_reduction.startswith("Crystal"):
             raise ValueError(
@@ -212,7 +212,28 @@ def electronic(o, symbols, axes, charge, mult):
             if set(charges) != set(symbols):
                 raise ValueError("Use explicit -q valences for GPW CASCI")
             total = sum(int(charges[s]) for s in symbols) - charge
-        common.append(block(o, total, axes, mult, len(symbols)))
+        if getattr(o, "hf_reference", False):
+            o.as_virtual = -1
+        else:
+            common.append(block(o, total, axes, mult, len(symbols)))
+    if o.mom != "Off":
+        if o.wavefunction == "Off" or o.printing not in ("MEDIUM", "HIGH", "DEBUG"):
+            raise ValueError("MOM requires a wavefunction export at MEDIUM print level or higher")
+        common.append("# vibe-cp2k MOM = " + o.mom)
+        if axes != "NONE" or o.spin != "UKS" or o.soc != "Off":
+            raise ValueError("MOM requires a molecular UKS reference without spin-orbit coupling")
+        if o.mom != "Reference":
+            if o.guess != "RESTART":
+                raise ValueError("Select RESTART and the matching UKS ground-state WFN for MOM")
+            charges = dict(re.findall(r"(?s)&KIND (\w+)\s+.*?POTENTIAL\s+\S+-q(\d+)", kinds))
+            if set(charges) != set(symbols):
+                raise ValueError("Use explicit -q valences to check MOM indices")
+            total = sum(int(charges[s]) for s in symbols) - charge
+            filled = (total + (mult - 1) * (1 if o.mom == "Alpha" else -1)) // 2
+            if not o.mom_from <= filled < o.mom_to:
+                raise ValueError(
+                    "Choose one occupied and one virtual UKS orbital in the selected spin channel"
+                )
     wf = methods.correlation(o, axes)
     functional = o.xc_block or section("XC_FUNCTIONAL " + o.xc)
     if o.correlation == "RI-MP2" or o.active != "Off":
@@ -252,13 +273,17 @@ def electronic(o, symbols, axes, charge, mult):
     virtual = {"Off": 0, "Occupied": 0, "Occupied + 3 virtual": 3, "All available": -1}[export]
     kpoints = ""
     if o.kmesh:
-        if axes != "XYZ":
-            raise ValueError("k points require XYZ periodicity")
+        if axes == "NONE":
+            raise ValueError("k points require at least one periodic axis")
+        from .boundaries import check_kpoints
+
+        periodic = [axis in axes for axis in "XYZ"]
         rows = [row.split() for row in o.kmesh.splitlines() if row.strip()]
         if len(rows) == 1 and len(rows[0]) == 3:
             grid = [integer(v) for v in rows[0]]
             if min(grid) < 1:
                 raise ValueError("Use three positive k-point grid sizes")
+            check_kpoints(periodic, mesh=grid)
             scheme = "SCHEME MONKHORST-PACK " + " ".join(map(str, grid))
         else:
             points = []
@@ -266,6 +291,7 @@ def electronic(o, symbols, axes, charge, mult):
                 values = list(map(float, row))
                 if len(values) != 4 or not all(map(math.isfinite, values)) or values[3] <= 0:
                     raise ValueError("Enter kx ky kz and a positive weight per k point")
+                check_kpoints(periodic, points=[values[:3]])
                 points.append("KPOINT " + " ".join(map(str, values)))
             scheme = "SCHEME GENERAL\n" + "\n".join(points)
         reduction = "SYMMETRY F\nFULL_GRID T\nWAVEFUNCTIONS COMPLEX"
@@ -380,13 +406,15 @@ def electronic(o, symbols, axes, charge, mult):
         )
     if "PDOS" in o.properties:
         results.append(section("DOS", "NLUMO 3", section("PDOS", "COMPONENTS T")))
-    if "density" in o.properties.lower():
+    if "density" in o.properties.lower() or (o.tddft == "On" and o.nto_states) or o.mom != "Off":
         total = o.gapw_grid == "TOTAL_DENSITY"
         results.append(
             section(
                 "E_DENSITY_CUBE",
                 "DENSITY_INCLUDE TOTAL_DENSITY" if total else "",
-                "STRIDE 1 1 1" if total else "STRIDE 2 2 2",
+                "STRIDE 1 1 1"
+                if total or (o.tddft == "On" and o.nto_states) or o.mom != "Off"
+                else "STRIDE 2 2 2",
             )
         )
     for name in ("ELF", "Hartree"):
@@ -706,8 +734,11 @@ def motion(o, ranks, locked, axes, blocks):
     return section("MOTION", *parts) if parts else ""
 
 
-def build(structure, values, charge=0, mult=1, frozen=(), ranks=1):
+def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_reference=False):
     o = options(values)
+    o.hf_reference = hf_reference
+    if hf_reference and (o.method != "Quickstep" or o.run != "ENERGY" or o.active == "Off"):
+        raise ValueError("A path reference must match a molecular active-space calculation")
     ranks = integer(ranks)
     if ranks < 1:
         raise ValueError("At least one MPI rank is required")
@@ -825,6 +856,23 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1):
         outputs.append(section("FORCES ON"))
     if tensor not in ("Auto", "NONE"):
         outputs.append(section("STRESS_TENSOR ON"))
+    nto = ""
+    if o.tddft == "On" and o.nto_states:
+        states = indices(o.nto_states, o.nstates)
+        if not states or max(states) > 999 or axes != "NONE":
+            raise ValueError("Select molecular TDDFPT states 1..999 within NSTATES")
+        nto = section(
+            "PRINT",
+            section(
+                "NTO_ANALYSIS ON",
+                "STATE_LIST " + " ".join(map(str, states)),
+                "THRESHOLD 0.999999",
+                "INTENSITY_THRESHOLD 0",
+                "CUBE_FILES T",
+                "STRIDE 1 1 1",
+                "APPEND F",
+            ),
+        )
     model = force_model(o, signs, axes)
     force = section(
         "FORCE_EVAL",
@@ -838,7 +886,7 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1):
         section("PRINT", *outputs) if outputs else "",
         section(
             "PROPERTIES",
-            section("TDDFPT", f"NSTATES {o.nstates}", "MAX_ITER 60", "CONVERGENCE [eV] 0.001"),
+            section("TDDFPT", f"NSTATES {o.nstates}", "MAX_ITER 60", "CONVERGENCE [eV] 0.001", nto),
         )
         if o.tddft == "On"
         else "",

@@ -101,12 +101,20 @@ def force_metrics(f, groups):
     return result
 
 
-def single(builder, base, body, folder, text):
+def single(builder, base, body, folder, text, project="calculation"):
     from .excitations import excited
 
     report, groups = model(builder, body, folder)
     if not report:
         values = excited(text)
+        if "# vibe-cp2k MOM =" in body:
+            from .delta_scf import report_mom
+
+            values.update(report_mom(body, text))
+        if "&NTO_ANALYSIS" in body.upper():
+            from .nto import attach_ntos
+
+            attach_ntos(builder, base, folder, body, text, values.get("excitations", []), project)
         if values:
             attach(builder, {"method": "Quickstep", **values})
             return True
@@ -177,6 +185,12 @@ def lines(report, frame=0):
                 out.append(
                     f"State {s['state']}   {s['energy_eV']:g} eV   f = {s['oscillator_strength']:.5g}"
                 )
+                if "nto_pairs" in s:
+                    out.append(f"    Unrelaxed ΔQ {s['integrated_difference_e']:.3g} e")
+                    for pair in s["nto_pairs"][:10]:
+                        out.append(
+                            f"    NTO {pair['pair']} · spin {pair['spin']} · λ {pair['weight']:.5f}"
+                        )
                 for tr in s["transitions"][:4]:
                     out.append(f"    {tr['occupied']} → {tr['virtual']}   {tr['amplitude']:+.5g}")
             continue

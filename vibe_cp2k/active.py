@@ -1,4 +1,4 @@
-"""Singlet CASCI on CP2K's restricted active-space socket."""
+"""Restricted and spin-resolved CI on CP2K's active-space socket."""
 
 import json
 import math
@@ -23,12 +23,22 @@ if not WORKER.is_file() and not os.environ.get("CP2K_SOLVER_PYTHON"):
     WORKER = Path(sys.executable)
 
 
-def dimensions(n, nel, solver="vibe-qc CASCI"):
-    if not 0 < nel < 2 * n or nel % 2 or n > 63:
-        raise ValueError(
-            "CASCI needs an even electron count in a partially occupied restricted space"
-        )
-    size = math.comb(n, nel // 2) ** 2
+def dimensions(n, nel, solver="vibe-qc CASCI", mult=1, unrestricted=False):
+    na = (nel + mult - 1) // 2
+    nb = nel - na
+    if (
+        not 0 < nel < 2 * n
+        or na - nb != mult - 1
+        or mult < 1
+        or nb < 0
+        or na > n
+        or n > 63
+        or (not unrestricted and mult != 1)
+    ):
+        raise ValueError("Check active electron count, spin multiplicity and orbital count")
+    if unrestricted and solver == SOLVERS[0] and 2 * n > 63:
+        raise ValueError("Use PySCF FCI for more than 31 separate alpha/beta orbitals")
+    size = math.comb(n, na) * math.comb(n, nb)
     if solver == SOLVERS[0] and size > 2500:
         raise ValueError(f"{size} determinants exceed this local dense CASCI setup (2500)")
     if solver == "Qiskit VQE" and n > 8:
@@ -39,17 +49,13 @@ def dimensions(n, nel, solver="vibe-qc CASCI"):
 def block(o, total, axes, mult, natoms=None):
     from .quickstep import section
 
-    if (
-        axes != "NONE"
-        or mult != 1
-        or o.spin == "UKS"
-        or o.dispersion != "None"
-        or o.xc != "PBE"
-        or o.hubbard
-    ):
+    if axes != "NONE" or o.dispersion != "None" or o.xc != "PBE" or o.hubbard:
         raise ValueError(
-            "CASCI uses a molecular restricted HF reference. Select isolated singlet, default XC and no dispersion or +U."
+            "Select molecular HF with default XC and no dispersion or +U for active-space CI."
         )
+    unrestricted = mult != 1 or o.spin == "UKS"
+    if unrestricted and o.active not in (SOLVERS[0], "PySCF FCI", "Qiskit VQE"):
+        raise ValueError("Choose vibe-qc CASCI, PySCF FCI or Qiskit VQE for separate spin orbitals")
     nel = o.as_electrons
     if o.as_selection == "AVAS":
         atoms = list(map(int, o.as_atoms.replace(",", " ").split()))
@@ -73,20 +79,30 @@ def block(o, total, axes, mult, natoms=None):
             + " ".join(shells)
         )
     else:
-        indices = list(map(int, o.as_indices.replace(",", " ").split()))
-        n = len(indices)
-        if (
-            not n
-            or len(set(indices)) != n
-            or min(indices) < 1
-            or sum(i <= total // 2 for i in indices) * 2 != nel
+        lists = [list(map(int, part.replace(",", " ").split())) for part in o.as_indices.split("|")]
+        if unrestricted and len(lists) == 1:
+            lists *= 2
+        n = len(lists[0])
+        if len(lists) != 1 + unrestricted or any(
+            not ids or len(ids) != n or len(set(ids)) != n or min(ids) < 1 for ids in lists
         ):
-            raise ValueError("Check active MO indices and the number of selected occupied orbitals")
-        o.as_virtual = max(indices) - total // 2
+            raise ValueError("Use one unique active orbital list per spin with matching sizes")
+        dimensions(n, nel, o.active, mult, unrestricted)
+        inactive = (total - nel) // 2
+        occupied = [(total + mult - 1) // 2]
+        if unrestricted:
+            occupied.append(total - occupied[0])
+        if (total - nel) % 2 or any(
+            sum(i <= count for i in ids) != count - inactive
+            for ids, count in zip(lists, occupied, strict=True)
+        ):
+            raise ValueError(
+                "Check active MO indices and the number of selected occupied orbitals for each spin"
+            )
+        o.as_virtual = max(max(ids) for ids in lists) - min(occupied)
         selection = "ORBITAL_SELECTION MANUAL\nACTIVE_ORBITAL_INDICES " + " ".join(
-            map(str, indices)
+            str(i) for ids in lists for i in ids
         )
-        dimensions(n, nel, o.active)
     if (o.as_selection == "Manual" and nel > total) or (
         o.active == "vibe-qc SCI" and o.as_target < 1
     ):
@@ -164,8 +180,10 @@ def selected(text):
 
 
 def worker_command(name, text):
+    unrestricted = bool(re.search(r"(?im)^[ \t]*(?:UKS|LSD)[ \t]+(?:T|TRUE|1)\b", text))
+    suffix = ["--uhf"] if unrestricted else []
     if name == SOLVERS[0]:
-        return [QC, "-I", Path(__file__).with_name("casci_client.py"), CLIENTS]
+        return [QC, "-I", Path(__file__).with_name("casci_client.py"), CLIENTS, *suffix]
     client = CLIENTS / ("client-" + name.split()[-1].lower() + ".py")
     args = [
         WORKER,
@@ -184,7 +202,7 @@ def worker_command(name, text):
         if not m:
             raise ValueError("Missing SCI determinant target")
         args += ["--determinants", m[1]]
-    return args
+    return args + suffix
 
 
 def launch(command, env, out, text):

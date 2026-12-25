@@ -20,7 +20,7 @@ def controls(v, html, ctrl):
     with html.Details(classes="mb-3"):
         html.Summary("Orbitals and active space", style="cursor:pointer;font-weight:600")
         html.Div(
-            "Choose a restricted molecular QVF. Orbital indices refer to its SCF calculation. Recheck the basis and charge before submitting.",
+            "Choose molecular SCF orbitals. For trajectories select initial orbitals at frame 1. Check the HF reference before submitting.",
             classes="text-caption",
         )
         v.VBtn("Read orbitals", click=ctrl.cp_read_mos, size="small")
@@ -35,6 +35,12 @@ def controls(v, html, ctrl):
         with html.Div(classes="d-flex flex-wrap ga-1"):
             v.VBtn("Use manual space", click=ctrl.cp_use_mos, size="small")
             v.VBtn("Suggest AVAS", click=ctrl.cp_suggest, size="small")
+        v.VBtn(
+            "Track active space to current frame",
+            click=ctrl.cp_track_active,
+            size="small",
+            v_if=("series_md",),
+        )
         html.Div("{{cp_space_message}}", classes="text-caption")
     with html.Details(classes="mb-3"):
         html.Summary("Live CP2K jobs and restarts", style="cursor:pointer;font-weight:600")
@@ -117,13 +123,21 @@ def bind(viewer):
                 raise ValueError("Choose unedited orbitals")
             ids = [s.id for s in r.sections if s.kind == "wavefunction.gto"]
             if not ids:
-                raise ValueError("Open a restricted molecular GTO calculation")
+                raise ValueError("Open a molecular GTO calculation")
             sid = state.selected_section if state.selected_section in ids else ids[0]
+            from .active_path import ActivePath
+            from .evaluate import frames, resolve
+
+            traj = next((sec for sec in r.sections if frames(sec)), None)
+            if traj:
+                sid = resolve(r, traj, 0).id
             rows, pop = orbital_table(r, sid)
+            wf = r.read_wavefunction_gto(sid)
+            capacity = 2 if wf.spin == "restricted" else 1
             if action == "read":
                 session["source"] = (r, sid)
                 state.cp_orbitals = rows
-                state.cp_mos = [i + 1 for i, f in enumerate(pop) if 1.0e-4 < f < 1.9999]
+                state.cp_mos = [i + 1 for i, f in enumerate(pop) if 1.0e-4 < f < capacity - 1.0e-4]
                 state.cp_space_message = (
                     f"{len(rows)} orbitals. Fractionally occupied orbitals are preselected."
                 )
@@ -140,19 +154,33 @@ def bind(viewer):
                 state.cpgen_as_shells = shells
                 state.cp_space_message = f"Löwdin suggestion · atoms {atoms} · shells {shells}. Verify valence shells. CP2K performs the projection."
             else:
-                wf = r.read_wavefunction_gto(sid)
-                if wf.orbital_kind != "canonical" or any(
-                    abs(x - round(x / 2) * 2) > 1e-5 for x in pop
-                ):
-                    raise ValueError("Use AVAS for natural or fractionally occupied orbitals")
-                nel = round(sum(pop[i - 1] for i in chosen))
-                if not 0 < nel < 2 * len(chosen):
-                    raise ValueError("Select both occupied and empty orbitals")
+                spec = " ".join(map(str, chosen))
+                if capacity == 1:
+                    n = len(wf.alpha_occupations)
+                    spec = " | ".join(
+                        (
+                            " ".join(str(j) for j in chosen if j <= n),
+                            " ".join(str(j - n) for j in chosen if j > n),
+                        )
+                    )
+                path = ActivePath(spec)
+                row = path.advance(r, sid)
+                if traj:
+                    last = int(state.trajectory_frame or 0)
+                    if last and action != "track":
+                        raise ValueError("Use Track active space to reach the current frame")
+                    for i in range(1, last + 1):
+                        row = path.advance(r, resolve(r, traj, i).id)
                 state.cpgen_as_selection = "Manual"
-                state.cpgen_as_electrons = nel
-                state.cpgen_as_indices = " ".join(map(str, chosen))
+                state.cpgen_as_electrons = row["as_electrons"]
+                state.cpgen_as_indices = row["as_indices"]
+                if capacity == 1:
+                    state.cpgen_spin = "UKS"
+                    state.cpgen_active = "vibe-qc CASCI"
+                score = min(x["minimum_overlap"] for x in path.rows)
                 state.cp_space_message = (
-                    f"CAS({nel},{len(chosen)}) · review the regenerated HF reference"
+                    f"CAS({row['as_electrons']},{row['active_orbitals']}) · {row['as_indices']} · "
+                    f"{len(path.rows)} frames · minimum overlap {score:.4f}. Verify multiplicity and regenerated HF reference."
                 )
             if state.cpgen_active in (None, "Off"):
                 state.cpgen_active = "vibe-qc FCI"
@@ -254,7 +282,12 @@ def bind(viewer):
             session["watch"] = task
         task.add_done_callback(tasks.discard)
 
-    for name, key in {"read_mos": "read", "use_mos": "manual", "suggest": "avas"}.items():
+    for name, key in {
+        "read_mos": "read",
+        "use_mos": "manual",
+        "suggest": "avas",
+        "track_active": "track",
+    }.items():
         viewer.ctrl.set("cp_" + name)(lambda key=key: orbitals(key))
     for name, action in {
         "jobs_refresh": "list",
@@ -275,6 +308,13 @@ def compare(reports):
     ref = min(x["energy"] for x in reports)
     return "\n\n".join(
         f"{r['solver']} · {r['energy']:.12f} Ha\nΔ {1000 * (r['energy'] - ref):.6g} mHa · ⟨S²⟩ {r['spin2']:.3g}\nNO occupations "
-        + " ".join(f"{v:.6f}" for v in r["occupations"])
+        + (
+            "α "
+            + " ".join(f"{v:.6f}" for v in r["alpha_occupations"])
+            + "  β "
+            + " ".join(f"{v:.6f}" for v in r["beta_occupations"])
+            if "spin_electrons" in r
+            else " ".join(f"{v:.6f}" for v in r["occupations"])
+        )
         for r in reports
     )

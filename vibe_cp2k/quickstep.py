@@ -230,6 +230,13 @@ def scf_section(o, guess="", *, bloch_virtual=0):
     controls = [f"EPS_SCF {o.eps:g}", f"MAX_SCF {o.max_scf}"]
     if o.active != "Off":
         controls.extend([f"ADDED_MOS {o.as_virtual}", "EPS_EIGVAL 1E-9"])
+    elif o.mom != "Off":
+        controls.append("ADDED_MOS -1")
+        if o.mom != "Reference":
+            spin = o.mom.upper()
+            controls.append(
+                section("MOM ON", f"DEOCC_{spin} {o.mom_from}", f"OCC_{spin} {o.mom_to}")
+            )
     elif bloch_virtual and o.scf != "Smearing":
         controls.append(f"ADDED_MOS {bloch_virtual}")
     if o.scf in ("OT", "LS_SCF") and o.kmesh:

@@ -168,8 +168,29 @@ def attach(
 
 
 def states(reader, section, data):
-    if data.spinors is not None:
-        return data.spinors.coefficients, data.spinors.energies, data.spinors.occupations
+    spinors = getattr(data, "spinors", None)
+    if spinors is None and not hasattr(data, "spinors"):
+        ref = reader.read_json_member(section.id, "mo_metadata").get("x_spinor")
+        if ref is not None:
+            from qvf.spinors import ROLES, decode, validate_link
+
+            if not isinstance(ref, dict) or not reader.has_section(ref.get("section", "")):
+                raise ValueError("Missing linked spinors")
+            target = reader.get_section(ref["section"])
+            validate_link(section.id, ref, target.kind, (target.model_extra or {}).get("x_parent"))
+            tensors = [reader.read_binary_member(target.id, role) for role in ROLES]
+            if any(arr.dtype != np.dtype("float64") for arr in tensors):
+                raise ValueError("Expected float64 spinor tensors")
+            spinors = decode(
+                *tensors,
+                nk=len(data.kpoints),
+                nao=data.n_ao,
+                bands=ref["bands"],
+                weights=data.weights,
+                electrons=reader.read_json_member(section.id, "basis").get("n_electrons"),
+            )
+    if spinors is not None:
+        return spinors.coefficients, spinors.energies, spinors.occupations
     # Embed collinear Bloch states in a fixed z basis. Alpha first, then beta.
     if len(set(data.n_mo_per_k)) != 1:
         raise ValueError("Collinear spinors require the same band count at all k points")
@@ -245,6 +266,13 @@ def orbital(renderer, req, tracked):
         points = data.kpoints.copy()
         points[k], row = action(row, op, rev, points[k], shells)
         renderer = with_data(renderer, replace(data, kpoints=points))
+    st = reader.read_structure(data.structure_id)
+    if not all(st.pbc) or not hasattr(renderer, "evaluate_density"):
+        from .partial import spinor_grid
+
+        return spinor_grid(
+            reader, section, renderer.load(), k, rotation(req.axis, req.angle) @ row, req
+        )
     amplitudes = []
     for part in rotation(req.axis, req.angle) @ row:
         grid, psi, missing = renderer.evaluate(k, 0, 0, n_per_dim=req.grid, coefficients=part)

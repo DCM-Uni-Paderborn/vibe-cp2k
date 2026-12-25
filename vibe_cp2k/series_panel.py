@@ -69,7 +69,10 @@ def activate(reader, plotter, state, section):
     state.series_bloch = False
     state.series_unrestricted = False
     links = frames(section)
-    if not links and section.kind != "wavefunction.bloch":
+    partial = section.kind == "wavefunction.gto" and reader.read_json_member(
+        section.id, "mo_metadata"
+    ).get("x_cp2k_periodicity")
+    if not links and section.kind != "wavefunction.bloch" and not partial:
         return
     if links:
         state.scalar_source = "Current calculation"
@@ -130,7 +133,7 @@ def update_choices(reader, state, section):
             summary += " · weighted sum for densities and ELF"
     else:
         state.series_k = 1
-        summary = "One wavefunction per MD step"
+        summary = "One wavefunction per geometry" if links else "Γ · partially periodic cell"
     if links:
         summary += f" · {len(links)} frames"
     state.series_summary = summary

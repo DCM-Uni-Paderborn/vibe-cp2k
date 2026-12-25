@@ -306,7 +306,7 @@ def pack(
             added.extend(attach(builder, base, text))
             from .observables import single
 
-            if single(builder, base, body, folder, text):
+            if single(builder, base, body, folder, text, project):
                 added.append("cp2k_results")
             from .bloch import MOKP
 

@@ -336,12 +336,8 @@ def orbital_info(log, structure, frames=0):
         or "[ABORT]" in log
     ):
         raise ValueError("Expected one completed, converged CP2K calculation of the selected type")
-    if (
-        any(structure.pbc)
-        and not all(structure.pbc)
-        and (structure.lattice_vectors is None or "BRILLOUIN|" in log)
-    ):
-        raise ValueError("Partial periodicity requires a cell and Gamma-only orbitals")
+    if any(structure.pbc) and not all(structure.pbc) and structure.lattice_vectors is None:
+        raise ValueError("Partial periodicity requires a cell")
     nk = 0
     mesh = None
     if "BRILLOUIN|" in log:

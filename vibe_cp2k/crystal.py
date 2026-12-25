@@ -292,7 +292,28 @@ def _infer(ops, points, weights, grid):
     return list(found.values())
 
 
-def expand(reduction, mesh, cell, centres, kinds, shells, points, weights, amplitudes, eps, occ):
+def preserves_boundary(op, periodic):
+    """Translations of a slab or wire must not wrap individual atoms through vacuum."""
+    free = ~np.asarray(periodic, bool)
+    return not np.any(op.rotation[free][:, ~free]) and not np.any(
+        np.ptp(op.shifts[:, free], axis=0)
+    )
+
+
+def expand(
+    reduction,
+    mesh,
+    cell,
+    centres,
+    kinds,
+    shells,
+    points,
+    weights,
+    amplitudes,
+    eps,
+    occ,
+    periodic=(True, True, True),
+):
     """Return full per-k data. Refuse ambiguous, duplicated or incomplete reductions."""
     n = len(points)
     total = int(np.prod(mesh)) if mesh else len(reduction.rows)
@@ -301,7 +322,9 @@ def expand(reduction, mesh, cell, centres, kinds, shells, points, weights, ampli
     if reduction.rows and total != len(reduction.rows):
         raise ValueError("Symmetry table and k-grid have different sizes")
     frac = np.linalg.solve(cell.T, np.asarray(centres).T).T
-    ops = list(operations(cell, frac, kinds, reduction))
+    ops = [
+        op for op in operations(cell, frac, kinds, reduction) if preserves_boundary(op, periodic)
+    ]
     links = (
         _links(reduction, ops, points)
         if reduction.rows
@@ -342,7 +365,7 @@ def expand(reduction, mesh, cell, centres, kinds, shells, points, weights, ampli
     return new, weights[owners] / counts[owners], out, eps[owners], occ[owners], provenance
 
 
-def image_shifts(centres, cell, points, spans, shells, coeff):
+def image_shifts(centres, cell, points, spans, shells, coeff, periodic=(True, True, True)):
     """Recover CP2K's ANINT convention despite the six-decimal MO_KP geometry."""
     from vibeviewer.qvf import BasisShell
 
@@ -355,7 +378,8 @@ def image_shifts(centres, cell, points, spans, shells, coeff):
         * (1 + np.abs(frac).sum(axis=1, keepdims=True))
         * np.linalg.norm(np.linalg.inv(cell), axis=0)
     )
-    on_face = np.abs(np.abs(frac - raw) - 0.5) <= eps
+    raw *= periodic
+    on_face = (np.abs(np.abs(frac - raw) - 0.5) <= eps) & periodic
     if not on_face.any():
         return raw
     # Try exact ties first (round away from zero), then the printed
@@ -373,7 +397,9 @@ def image_shifts(centres, cell, points, spans, shells, coeff):
         phases = [np.exp(2j * np.pi * (s @ k)) for s in candidates]
         if all(np.allclose(p / p[0], phases[0] / phases[0][0], atol=1e-8, rtol=0) for p in phases):
             continue
-        b = Basis(basis, np.asarray(centres) / BOHR_TO_ANGSTROM, cell / BOHR_TO_ANGSTROM, k)
+        b = Basis(
+            basis, np.asarray(centres) / BOHR_TO_ANGSTROM, cell / BOHR_TO_ANGSTROM, k, periodic
+        )
         metric = cross_overlap(b, b)
         valid = []
         for candidate, phase in zip(candidates, phases, strict=True):

@@ -1,4 +1,4 @@
-"""Natural orbitals of an embedded, restricted CP2K wavefunction."""
+"""Natural orbitals of an spin-resolved, embedded CP2K wavefunction."""
 
 import hashlib
 import json
@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 
 
-def natural(d):
-    """The socket returns a spin-summed 1-RDM in an orthonormal active MO basis."""
+def natural(d, maximum=2):
+    """Diagonalize one spin block or a restricted spin sum in the active MO basis."""
     d = np.asarray(d)
     if (
         d.ndim != 2
@@ -21,34 +21,78 @@ def natural(d):
     ):
         raise ValueError("Invalid active-space 1-RDM")
     occ, u = np.linalg.eigh(d)
-    if occ.min() < -1e-6 or occ.max() > 2 + 1e-6 or abs(occ.sum() - round(occ.sum())) > 1e-5:
-        raise ValueError("Unphysical restricted occupations")
-    return occ[::-1].clip(0, 2), u[:, ::-1]
+    if occ.min() < -1e-6 or occ.max() > maximum + 1e-6 or abs(occ.sum() - round(occ.sum())) > 1e-5:
+        raise ValueError("Unphysical natural occupations")
+    return occ[::-1].clip(0, maximum), u[:, ::-1]
 
 
 def validate_state(a, inp, log):
     """Cross-check a saved solution against the CP2K final energy and density sum rules."""
-    occ, _ = natural(a["rdm1"])
-    n = len(occ)
     d, g, h, v, spins = (a[k] for k in ("rdm1", "rdm2", "h1", "eri", "rdm1s"))
+    unrestricted = d.ndim == 3
+    if d.ndim not in (2, 3) or d.size == 0:
+        raise ValueError("Invalid active-space 1-RDM")
+    n = d.shape[-1]
+    expected = (2, n, n) if unrestricted else (n, n)
     if (
-        h.shape != (n, n)
-        or v.shape != (n,) * 4
+        d.shape != expected
+        or h.shape != expected
+        or v.shape != ((3,) if unrestricted else ()) + (n,) * 4
         or g.shape != v.shape
         or spins.shape != (2, n, n)
         or not all(np.isfinite(x).all() for x in (h, v, g, spins))
     ):
         raise ValueError("Invalid active-space integrals or density matrix dimensions")
+    extra = {}
+    if unrestricted:
+        occs = np.array([natural(x, 1)[0] for x in d])
+        occ = occs.ravel()
+        na, nb = np.rint(occs.sum(axis=1)).astype(int)
+        mult = re.search(r"(?im)^\s*MULTIPLICITY\s+(\d+)\b", inp)
+        if na - nb + 1 != (int(mult[1]) if mult else 1):
+            raise ValueError("Spin populations disagree with multiplicity")
+        aa, ab, bb = g
+        if "overlap_ab" in a:
+            sab = a["overlap_ab"]
+            if sab.shape != (n, n) or not np.isfinite(sab).all():
+                raise ValueError("Invalid alpha-beta overlap")
+            spin2 = (
+                ((na - nb) / 2) ** 2
+                + (na + nb) / 2
+                - np.einsum("pqrs,ps,qr", ab, sab, sab, optimize=True)
+            )
+            if not np.isclose(spin2, a["spin_square"].item(), rtol=0, atol=1.0e-8):
+                raise ValueError("Spin diagnostic disagrees with the alpha-beta 2-RDM")
+        contraction = max(
+            float(np.max(abs(x)))
+            for x in (
+                np.einsum("pqrr->pq", aa) - (na - 1) * d[0],
+                np.einsum("pqrr->pq", ab) - nb * d[0],
+                np.einsum("pprs->rs", ab) - na * d[1],
+                np.einsum("pqrr->pq", bb) - (nb - 1) * d[1],
+            )
+        )
+        spin_error = float(np.max(abs(spins - d)))
+        active = float(np.sum(h * d) + np.einsum("i,ipqrs,ipqrs", [0.5, 1.0, 0.5], v, g))
+        extra = {
+            "spin_electrons": [int(na), int(nb)],
+            "alpha_occupations": occs[0].tolist(),
+            "beta_occupations": occs[1].tolist(),
+            "spin_projection": float(na - nb) / 2,
+        }
+    else:
+        occ, _ = natural(d)
+        spin_error = float(np.max(abs(spins.sum(axis=0) - d)))
+        contraction = float(np.max(abs(np.einsum("pqrr->pq", g) - (round(sum(occ)) - 1) * d)))
+        active = float(np.einsum("pq,pq", h, d) + 0.5 * np.einsum("pqrs,pqrs", v, g))
+        extra["sum_n_times_2_minus_n"] = float(occ @ (2 - occ))
     nel = round(sum(occ))
     for label, actual in (("ACTIVE_ELECTRONS", nel), ("ACTIVE_ORBITALS", n)):
         declared = re.search(r"(?im)^\s*" + label + r"\s+(\d+)\b", inp)
         if declared and int(declared[1]) != actual:
             raise ValueError(f"{label} differs from solver state")
-    spin_error = float(np.max(abs(spins.sum(axis=0) - d)))
-    contraction = float(np.max(abs(np.einsum("pqrr->pq", g) - (nel - 1) * d)))
     if max(spin_error, contraction) > 1e-8:
         raise ValueError("Inconsistent spin channels or 2-RDM contraction")
-    active = float(np.einsum("pq,pq", h, d) + 0.5 * np.einsum("pqrs,pqrs", v, g))
     total = float(a["energy"].item() + a["inactive"].item())
     energy_error = abs(active - a["energy"].item())
     results = re.findall(r"ENERGY\| Total FORCE_EVAL .*?\[hartree\]\s+([-\d.eE+]+)", log)
@@ -75,7 +119,7 @@ def validate_state(a, inp, log):
         "spin_sum_error": spin_error,
         "rdm_energy_error_Ha": energy_error,
         "cp2k_energy_error_Ha": difference,
-        "sum_n_times_2_minus_n": float(occ @ (2 - occ)),
+        **extra,
     }
 
 
@@ -121,22 +165,50 @@ def embedded(folder):
             st = reader.read_structure()
             info = orbital_info(text, st)
             structure = reader.read_json_member("structure", "structure")
+        ns = len(info.electrons)
         with (folder / "active.molden").open() as stream:
-            shells, [mo] = _molden(stream, st.atoms, None, info.effective, info.nao, 1)
-        with np.load(folder / "casci.npz", allow_pickle=False) as a:
-            occ, u = natural(a["rdm1"])
-            one_body = np.diag(u.T.conj() @ a["h1"] @ u).real
+            shells, mos = _molden(stream, st.atoms, None, info.effective, info.nao, ns)
         inactive = int(re.findall(r"Number of inactive orbitals\s+(\d+)", text)[-1])
-        if (
-            inactive + len(occ) != len(mo.coefficients)
-            or abs(2 * inactive + occ.sum() - sum(info.electrons)) > 1.0e-5
-        ):
-            raise ValueError(
-                "Mismatch between CP2K's active orbitals, electron count and solver state"
-            )
-        coeff = mo.coefficients.copy()
-        coeff[inactive:] = u.T.conj() @ coeff[inactive:]
-        occ = np.r_[np.full(inactive, 2.0), occ]
+        meta = {
+            "n_ao": info.nao,
+            "spin": "unrestricted" if ns == 2 else "restricted",
+            "orbital_kind": "natural",
+            "x_energy_definition": "Inactive SCF eigenvalues and active dressed one-body expectations (not eigenvalues)",
+            "occupation_semantics": "electron_occupation",
+            "x_effective_charges": info.effective,
+            "x_embedding": summary,
+            "x_inactive_orbitals": inactive,
+        }
+        channels = {}
+        with np.load(folder / "casci.npz", allow_pickle=False) as a:
+            if ns != 1 + int(a["rdm1"].ndim == 3):
+                raise ValueError("Inconsistent number of spin channels")
+            for i, mo in enumerate(mos):
+                d, h = ((a[key][i] if ns == 2 else a[key]) for key in ("rdm1", "h1"))
+                occ, u = natural(d, 2 // ns)
+                one_body = np.diag(u.T.conj() @ h @ u).real
+                if (
+                    inactive + len(occ) != len(mo.coefficients)
+                    or abs(2 // ns * inactive + occ.sum() - info.electrons[i]) > 1.0e-5
+                ):
+                    raise ValueError(
+                        "Mismatch between CP2K's active orbitals, electron count and solver state"
+                    )
+                coeff = mo.coefficients.copy()
+                coeff[inactive:] = u.T.conj() @ coeff[inactive:]
+                occ = np.r_[np.full(inactive, 2 // ns), occ]
+                values = {
+                    "occupations": occ.tolist(),
+                    "energies": np.r_[mo.energies[:inactive], one_body].tolist(),
+                    "n_mo": len(occ),
+                }
+                if ns == 1:
+                    meta.update(values)
+                    channels["mo_coefficients"] = coeff
+                else:
+                    spin = ("alpha", "beta")[i]
+                    meta[spin] = values
+                    channels["mo_coefficients_" + spin] = coeff
         builder = QVFArchiveBuilder(program="CP2K", calculation=summary["solver"])
         builder.add_json("structure", "structure", "structure", structure)
         kind = "wavefunction.gto"
@@ -150,25 +222,9 @@ def embedded(folder):
                 "label": "Embedded density · " + summary["solver"],
             },
         )
-        builder.add_json(
-            "wf",
-            kind,
-            "mo_metadata",
-            {
-                "n_ao": info.nao,
-                "spin": "restricted",
-                "orbital_kind": "natural",
-                "occupations": occ.tolist(),
-                "energies": np.r_[mo.energies[:inactive], one_body].tolist(),
-                "x_energy_definition": "Inactive SCF eigenvalues and active dressed one-body expectations (not eigenvalues)",
-                "n_mo": len(occ),
-                "occupation_semantics": "electron_occupation",
-                "x_effective_charges": info.effective,
-                "x_embedding": summary,
-                "x_inactive_orbitals": inactive,
-            },
-        )
-        builder.add_binary("wf", kind, "mo_coefficients", coeff, "float64")
+        builder.add_json("wf", kind, "mo_metadata", meta)
+        for key, coeff in channels.items():
+            builder.add_binary("wf", kind, key, coeff, "float64")
         from .observables import attach
 
         attach(builder, {"method": "Active space", **summary})
@@ -183,17 +239,23 @@ def embedded(folder):
 
 def orbital_table(reader, sid):
     wf = reader.read_wavefunction_gto(sid)
-    if wf.spin != "restricted" or wf.occupations is None:
-        raise ValueError("Select restricted molecular orbitals")
+    if any(reader.read_structure(wf.structure_ref).pbc):
+        raise ValueError("Select molecular orbitals")
+    from .active_path import channels
+
     rows = []
-    for i, f in enumerate(wf.occupations):
-        energy = (
-            ""
-            if wf.energies is None or wf.orbital_kind == "natural"
-            else f" · {wf.energies[i]:.5f} Ha"
-        )
-        rows.append({"title": f"MO {i + 1} · n={f:.5f}" + energy, "value": i + 1})
-    return rows, np.asarray(wf.occupations)
+    occs = []
+    for i, (_, pop, eps) in enumerate(channels(wf)):
+        if pop is None:
+            raise ValueError("Missing occupations")
+        prefix = "" if wf.spin == "restricted" else ("α ", "β ")[i]
+        for j, f in enumerate(pop):
+            energy = "" if eps is None or wf.orbital_kind == "natural" else f" · {eps[j]:.5f} Ha"
+            rows.append(
+                {"title": f"{prefix}MO {j + 1} · n={f:.5f}" + energy, "value": len(rows) + 1}
+            )
+            occs.append(f)
+    return rows, np.asarray(occs)
 
 
 def suggest(reader, sid, chosen):

@@ -180,7 +180,7 @@ def calculation_controls(v, html, ctrl):
                 disabled=("!!cpgen_band_path",),
             )
             html.Div(
-                "Compute orbitals, density, ELF and other fields later from the QVF. Use an isolated molecule or a 3D Γ-only cell.",
+                "Evaluate orbitals and densities for molecules, wires, slabs and crystals. Weighted meshes require MO_KP. Use one mesh point along each open axis.",
                 classes="text-caption mb-2",
             )
             v.VSelect(

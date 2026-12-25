@@ -69,8 +69,8 @@ def _basis(rows, spans):
 
 
 def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell, density=False):
-    if not all(structure.pbc) or structure.lattice_vectors is None:
-        raise ValueError("MO_KP needs a three-dimensional periodic cell")
+    if not any(structure.pbc) or structure.lattice_vectors is None:
+        raise ValueError("MO_KP needs at least one periodic axis and a cell")
     with Path(source).open() as stream:
         r = Rows(stream)
         version = r.pop("# CP2K_KPOINT_MO_DUMP, Version 2.").split()[-1]
@@ -172,7 +172,12 @@ def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell, d
     # at the reported positions. Shift each atom's entire AO block back
     # to this gauge, including unwrapped atoms during a trajectory.
     amplitudes = coeff.view(np.complex128)[..., 0]
-    shifts = image_shifts(centres, cell, points[:, :3], spans, shells, amplitudes)
+    from .boundaries import check_kpoints
+
+    check_kpoints(structure.pbc, mesh=info.mesh, points=points[:, :3])
+    shifts = image_shifts(
+        centres, cell, points[:, :3], spans, shells, amplitudes, tuple(structure.pbc)
+    )
     phases = np.exp(2j * np.pi * (points[:, :3] @ shifts.T))
     amplitudes *= np.repeat(phases, spans, axis=1)[:, None, None, :]
     kind = "wavefunction.bloch"
@@ -189,7 +194,9 @@ def attach_bloch(builder, sid, props, structure, source, info, *, refine_cell, d
         amplitudes,
         eps,
         occ,
+        tuple(structure.pbc),
     )
+    check_kpoints(structure.pbc, points=k)
     coeff = amplitudes.view(np.float64).reshape(*amplitudes.shape, 2)
     kp = {"kpoints": k.tolist(), "weights": weights.tolist()}
     if provenance:

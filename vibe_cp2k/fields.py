@@ -55,7 +55,7 @@ ADMM = {"method": "Quickstep", "electronic": "GPW|GAPW · GTH", "xc": "PBE0|B3LY
 POST = dict(**GAMMA, correlation="RI-MP2|RI-RPA|G0W0")
 MD = {"method": "Quickstep|FIST|QMMM|NNP", "run": "MD"}
 BAND = {"method": "Quickstep|FIST|QMMM|NNP", "run": "BAND"}
-SOLVERS = ("vibe-qc CASCI", "vibe-qc FCI", "vibe-qc SCI", "vibe-qc CISD", "Qiskit VQE")
+SOLVERS = ("vibe-qc CASCI", "vibe-qc FCI", "vibe-qc SCI", "vibe-qc CISD", "Qiskit VQE", "PySCF FCI")
 CASCI = {
     "method": "Quickstep",
     "run": "ENERGY",
@@ -408,7 +408,7 @@ FIELDS = [
     ),
     field(
         "as_electrons",
-        "Active electrons (singlet)",
+        "Active electrons (α + β)",
         2,
         kind="number",
         as_selection="Manual",
@@ -451,7 +451,7 @@ FIELDS = [
     field("as_target", "SCI determinant target", 100, kind="number", active="vibe-qc SCI", **CASCI),
     field(
         "as_indices",
-        "Active MO indices · 1-based",
+        "Active MO indices · 1-based · α | β for UKS, or one shared list",
         "1 2",
         as_selection="Manual",
         active="|".join(SOLVERS),
@@ -500,7 +500,29 @@ FIELDS = [
     ),
     field("gw_occ", "Occupied states for G₀W₀", 2, kind="number", correlation="G0W0", **GAMMA),
     field("gw_virtual", "Virtual states for G₀W₀", 2, kind="number", correlation="G0W0", **GAMMA),
+    field(
+        "mom",
+        "ΔSCF · maximum overlap · UKS",
+        "Off",
+        ("Off", "Reference", "Alpha", "Beta"),
+        active="Off",
+        tddft="Off",
+        correlation="None",
+        **GAMMA,
+    ),
+    field(
+        "mom_from", "MOM · occupied orbital (1-based)", 1, kind="number", mom="Alpha|Beta", **GAMMA
+    ),
+    field("mom_to", "MOM · virtual orbital (1-based)", 2, kind="number", mom="Alpha|Beta", **GAMMA),
     field("tddft", "TDDFPT excitation spectrum", "Off", ("Off", "On"), correlation="None", **GAMMA),
+    field(
+        "nto_states",
+        "NTO pairs and unrelaxed densities · state numbers or ranges (blank to skip)",
+        "",
+        tddft="On",
+        correlation="None",
+        **GAMMA,
+    ),
     field("nstates", "Excited states", 3, kind="number", tddft="On", correlation="None", **GAMMA),
     field(
         "solvent",
@@ -699,7 +721,7 @@ FIELDS = [
     ),
     field(
         "kmesh",
-        "k points · nx ny nz, or kx ky kz weight per line · blank for Γ",
+        "k points · nx ny nz, or kx ky kz weight per line · open axes require n=1 or k=0 · blank for Γ",
         kind="area",
         method="Quickstep",
         electronic="|".join(GRID),

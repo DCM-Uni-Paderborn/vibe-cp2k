@@ -1,10 +1,10 @@
-# vibe-cp2k 0.15.0
+# vibe-cp2k 0.16.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.15.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.16.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -100,9 +100,8 @@ vibe-cp2k --compare-active casci/embedded.qvf fci/embedded.qvf
 - Molecular RI-MP2 and RI-RPA energy terms, a single scalar G0W0 table,
   and TDDFPT dipoles and printed transition amplitudes complement the
   standard UV/vis spectrum. SCF orbitals retain their original energies.
-  The tables contain the quantities printed by CP2K. They do not reconstruct
-  excited-state densities or transition orbitals.
-- The restricted active-space importer checks finite integrals, particle
+  Request NTO grids separately to construct unrelaxed densities.
+- The active-space importer checks finite integrals, particle
   number, spin channels, 2-RDM contraction and the contracted energy against
   the saved solver state and final CP2K energy. Only compare matching inputs
   and selections. The solver residual refers to the projected problem.
@@ -127,7 +126,79 @@ vibe-cp2k --density-points points.dat -i calculation-pos-1.qvf --wf-section wf_3
 ```
 
 The last column is in electrons per cubic bohr. This calculation uses the
-orbital occupations and spherical Gaussian basis of a molecular or Γ-only
-state. Pseudopotential calculations supply valence density. The sampling
+orbital occupations and spherical Gaussian basis of a molecular, Γ-only or
+complete weighted Bloch state. For a spinor state it sums both projections. Pseudopotential calculations supply valence density. The sampling
 coordinates must be in the frame used by CP2K, including any translation into
 the automatic box. Sampled points avoid a large uniform 3D grid.
+
+## Excited states
+
+For molecular GPW select **TDDFPT excitation spectrum**, choose the number of
+roots and enter a list like `1, 3-4` under **NTO pairs and unrelaxed densities**.
+Leaving it blank keeps the spectrum without the extra grids. The plugin requests
+CP2K's native NTO analysis at cumulative threshold 0.999999 and full grid
+resolution. Each retained pair writes two cubes, which can require substantial
+disk space. CP2K's file names encode three digits for the root and two for
+the pair. Use distinct job directories.
+
+The QVF contains signed hole and particle orbitals, their spin labels and
+printed weights λ. The unrelaxed density change on the CP2K grid is
+Δρ = Σ λ (|particle|² − |hole|²). The state density is ρ₀ + Δρ. This
+one-particle reconstruction uses the native TDDFPT pairs. Printed weights
+have finite precision. Check individual norms and the residual integral of
+Δρ via `--observables`. The importer leaves the grids unscaled. State
+identity across different methods and the relative phases of different
+NTO pairs cannot be inferred from these cubes.
+
+For an orbital-relaxed determinant select molecular GPW, UKS and **ΔSCF**
+set to **Reference**. Keep the restart WFN. In a separate job use the same
+settings, choose **Alpha** or **Beta**, specify the occupied and virtual
+indices and set the SCF guess to RESTART with the absolute reference WFN.
+Compare the same geometry, basis, settings and grid with
+
+```sh
+vibe-cp2k --delta-scf ground/calculation.qvf excited/calculation.qvf -o difference.qvf
+```
+
+Check the converged occupations and spin. MOM can converge to a competing
+determinant. The ΔSCF energy and density belong to that determinant and
+are independent of any numbered linear-response root.
+
+## Active spaces along a reaction
+
+For manual open shells choose a multiplicity and specify α and β orbital
+lists separately, for example `2 3 4 | 2 3 4`. One list applies to both
+channels. Leave equal numbers of inactive occupied orbitals. Use a matching
+CP2K two-channel socket and a client with unrestricted support. The dense
+vibe-qc CASCI worker uses disjoint orbital indices for the two spin bases.
+Its 63-bit masks allow up to 31 orbitals per channel and its dense limit
+is 2,500 determinants. PySCF FCI uses the CP2K client with `--uhf`.
+Qiskit VQE uses the local UCCSD statevector. Multiplicity fixes the spin
+projection. Check ⟨S²⟩ in the active space for spin contamination.
+
+For existing canonical molecular wavefunctions choose **Orbitals and active
+space** and select the initial orbitals. Move to a frame, then choose
+**Track active space to current frame**. Confirm that the regenerated HF
+basis and occupations correspond to the same orbitals. The CLI accepts one
+electronic trajectory or several ordered single-point QVFs.
+
+```sh
+vibe-cp2k --track-active frames.qvf --active-indices "2 3" -o selection.json
+vibe-cp2k --solve-active-path hydrogen.xyz --settings examples/active-h2.json --omp 2 -o scan
+```
+
+For the second command supply a plain multi-frame molecular XYZ in Å with
+consistent atom order. An explicit box uses the input coordinates as given.
+Without a box the full path is centered once. The seed comes from
+`--active-indices` or `as_indices` in the settings. Omit both to select
+the frontier space including singly occupied levels. Each geometry gets an
+HF reference followed by the chosen embedded ENERGY calculation. At fixed
+spin filling the tracker maximizes the trace overlap of the selected
+subspaces using analytic cross-geometry AO integrals. It checks every
+principal overlap, including in the actual embedded space. The default
+minimum is 0.7 (`--min-overlap`). A nearly tied projector score at the
+selection boundary, a split degeneracy or a weak overlap stops continuation.
+Inspect the last verified step, include competing orbitals or refine the path.
+The method follows a fixed-size subspace. Changes in spin or active dimension
+require a separate selection. Per-step files remain available. On success
+open `scan/active.qvf` or inspect `scan/tracking.json`.

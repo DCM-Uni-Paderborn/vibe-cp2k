@@ -315,10 +315,40 @@ def main():
     parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
     action.add_argument(
+        "--delta-scf",
+        nargs=2,
+        type=Path,
+        metavar=("REFERENCE", "MOM"),
+        help="Subtract a matching UKS reference from a converged MOM state",
+    )
+    action.add_argument(
+        "--track-active",
+        nargs="+",
+        type=Path,
+        metavar="QVF",
+        help="Track an active subspace across canonical molecular frames",
+    )
+    action.add_argument(
+        "--solve-active-path",
+        type=Path,
+        metavar="XYZ",
+        help="Run matched HF references and active-space calculations along a molecular XYZ path",
+    )
+    parser.add_argument(
+        "--active-indices",
+        help="Initial MO numbers, optionally separate alpha | beta lists. Default is a frontier space.",
+    )
+    parser.add_argument(
+        "--min-overlap",
+        type=float,
+        default=0.7,
+        help="Minimum singular value for active-space continuation",
+    )
+    action.add_argument(
         "--density-points",
         type=Path,
         metavar="XYZ_TABLE",
-        help="Sample a molecular or Gamma QVF (-i) at rows of x y z in angstrom",
+        help="Sample a molecular or periodic QVF (-i) at rows of x y z in angstrom",
     )
     parser.add_argument(
         "--wf-section", default="wf", help="Gaussian section for --density-points, e.g. wf_3"
@@ -433,6 +463,45 @@ def main():
     try:
         if args.no_qvf and (args.density_matrix or args.wavefunction):
             raise ValueError("--no-qvf conflicts with explicit QVF conversion")
+        if args.delta_scf:
+            from .delta_scf import difference
+
+            if args.o == "calculation.out":
+                raise ValueError("Specify a new QVF output with -o")
+            difference(*args.delta_scf, Path(args.o))
+            return
+        if args.track_active or args.solve_active_path:
+            import json
+
+            from .active_path import solve_path, track_files
+
+            if args.track_active:
+                rows = track_files(args.track_active, args.active_indices, args.min_overlap)
+                data = json.dumps(rows, allow_nan=False, indent=2)
+                if args.o == "calculation.out":
+                    print(data)
+                else:
+                    with Path(args.o).open("x") as stream:
+                        print(data, file=stream)
+            else:
+                if not args.settings or args.o == "calculation.out":
+                    raise ValueError("Provide --settings and a new output directory with -o")
+                settings = json.loads(Path(args.settings).read_text())
+                if not isinstance(settings, dict):
+                    raise ValueError("Expected a JSON object")
+                print(
+                    solve_path(
+                        args.solve_active_path,
+                        Path(args.o),
+                        settings,
+                        args.charge,
+                        args.multiplicity,
+                        Plan(args.mpi, args.omp),
+                        args.active_indices,
+                        args.min_overlap,
+                    )
+                )
+            return
         if args.doctor:
             import json
 

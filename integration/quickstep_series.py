@@ -6,15 +6,18 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from local_portable import run_cp2k
-from reference_fields import compare_cube
+from reference_fields import compare_cube, read_cube
 from vibeviewer.qvf import QVFReader
+from vibeviewer.units import BOHR_TO_ANGSTROM
 from water_case import water
 
 from vibe_cp2k.core import Atom, Structure
 from vibe_cp2k.evaluate import Request, evaluate, resolve
 from vibe_cp2k.generator import build
 from vibe_cp2k.live import stage
+from vibe_cp2k.partial import point_density
 from vibe_cp2k.restarts import join
+from vibe_cp2k.runtime import capabilities
 
 
 def check_series(path, expected):
@@ -74,6 +77,42 @@ def main():
                 assert compare_cube(folder, "ELECTRON_DENSITY", grid, v) < 0.02
                 for field in ("mo", "laplacian", "elf"):
                     assert np.isfinite(evaluate(reader, wf, Request(field, 17))[1]).all()
+        export = capabilities()["mo_kp_export"]
+        for boundary, mesh in (("XY", "2 1 1"), ("Z", "0 0 0.125 1\n0 0 -0.375 3")):
+            lengths = np.array([5.0 if a in boundary else 11.0 for a in "XYZ"])
+            st = Structure(
+                [Atom(a.symbol, np.asarray(a.position) + lengths / 2) for a in w.atoms],
+                (True,) * 3,
+                np.diag(lengths),
+            )
+            folder, _ = run(
+                boundary + "-k",
+                st,
+                run="ENERGY",
+                boundary=boundary,
+                kmesh=mesh,
+                properties="Density",
+                cutoff=170,
+                wavefunction="Occupied" if export else "Off",
+            )
+            with QVFReader(folder / "calculation.qvf") as reader:
+                origin, axes, cube = read_cube(folder, "ELECTRON_DENSITY")
+                if not export:
+                    print("MO_KP unavailable, verifying native density and boundary", boundary)
+                    assert tuple(reader.read_structure().pbc) == tuple(a in boundary for a in "XYZ")
+                    assert abs(cube.sum() * abs(np.linalg.det(axes)) - 8) < 0.05
+                    assert not reader.has_section("wf")
+                    continue
+                xyz = (origin + np.indices(cube.shape).reshape(3, -1).T @ axes) * BOHR_TO_ANGSTROM
+                density = point_density(reader, "wf", xyz)
+                assert np.linalg.norm(density - cube.ravel()) < 2e-4 * np.linalg.norm(cube)
+                wf = reader.get_section("wf")
+                for f in ("nci", "laplacian", "elf", "mo"):
+                    _, values, extra = evaluate(reader, wf, Request(f, 9))
+                    assert np.isfinite(values).all()
+                    if f == "nci":
+                        _, rho, _ = evaluate(reader, wf, Request("density", 9))
+                        np.testing.assert_allclose(abs(extra), rho, atol=1e-12)
         xyz = "calculation-pos-1.qvf"
         for kind, n in (("GEO_OPT", 3), ("CELL_OPT", 2), ("MD", 2)):
             opt = {"optimizer": "LBFGS"} if kind == "CELL_OPT" else {}
