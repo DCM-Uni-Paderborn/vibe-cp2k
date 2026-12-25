@@ -113,6 +113,10 @@ def single(builder, base, body, folder, text, project="calculation"):
     report, groups = model(builder, body, folder)
     if not report:
         values = excited(text)
+        if any(key in values for key in ("rpa_correlation_Ha", "mp2_correlation_Ha", "gw_gap_eV")):
+            from .studies import settings
+
+            values.update(settings(body))
         if re.search(r"(?im)^\s*METHOD\s+OFGPW\s*$", body):
             from .levels import orbital_free
 
@@ -179,6 +183,9 @@ def lines(report, frame=0):
             continue
         if name == "mo_coefficients":
             out.append(f"MO coefficient matrix · {len(value)} AOs × {len(value[0])} orbitals")
+            continue
+        if name == "evgw_history":
+            out.append("GW gaps (eV) · " + " → ".join(f"{r['gap_eV']:.5f}" for r in value))
             continue
         if name == "gw_levels":
             for r in value[:100]:

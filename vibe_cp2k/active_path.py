@@ -358,3 +358,70 @@ def _archive(folder, rows):
                 resolve(r, r.get_section("trajectory"), i)
         dest.hardlink_to(temp)
     return dest
+
+
+def adapt(paths, width, minimum=0.7):
+    """Expand a frontier window globally; never splice unlike CAS energies."""
+    from scipy.constants import physical_constants
+
+    if not np.isfinite(width) or width < 0:
+        raise ValueError("Provide a nonnegative frontier padding in eV")
+    margin = width / physical_constants["Hartree energy in eV"][0]
+    required = []
+    populations = set()
+    sizes = []
+    for source in paths:
+        with QVFReader(source) as reader:
+            series = [s for s in reader.sections if frames(s)]
+            if len(series) > 1:
+                raise ValueError("Choose one molecular series")
+            ids = (
+                [resolve(reader, series[0], i).id for i in range(len(frames(series[0])))]
+                if series
+                else ["wf"]
+            )
+            for sid in ids:
+                wf = reader.read_wavefunction_gto(sid)
+                if wf.spin != "restricted" or wf.energies is None or wf.occupations is None:
+                    raise ValueError(
+                        "Window selection needs canonical restricted orbitals with energies and occupations"
+                    )
+                e = np.asarray(wf.energies)
+                occ = np.asarray(wf.occupations) > 0.5
+                n = int(occ.sum())
+                if n < 1 or n >= len(e) or not np.all(occ[:n]) or np.any(np.diff(e) < -1e-8):
+                    raise ValueError("Provide energy-ordered occupied and virtual orbitals")
+                populations.add(n)
+                sizes.append(len(e))
+                required.append(
+                    set(
+                        np.flatnonzero(
+                            (e >= e[n - 1] - margin - 1e-6) & (e <= e[n] + margin + 1e-6)
+                        )
+                        + 1
+                    )
+                )
+    if len(populations) != 1:
+        raise ValueError("All frames must have the same closed-shell electron count")
+    wanted = set.union(*required)
+    start, end = min(wanted), max(wanted)
+    while end <= min(sizes):
+        initial = " ".join(map(str, range(start, end + 1)))
+        try:
+            rows = track_files(paths, initial, minimum)
+        except ValueError as exc:
+            if "Unreliable active subspace" not in str(exc) and "boundary splits" not in str(exc):
+                raise
+        else:
+            if all(
+                w.issubset(map(int, r["as_indices"].split()))
+                for w, r in zip(required, rows, strict=True)
+            ):
+                return {"window_eV": width, "initial_indices": initial, "frames": rows}
+        if start == 1 and end == min(sizes):
+            break
+        start = max(1, start - 1)
+        end = min(end + 1, min(sizes))
+    raise ValueError(
+        "No common reliable active space. Refine the path or export more virtual orbitals."
+    )

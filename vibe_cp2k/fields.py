@@ -507,6 +507,14 @@ FIELDS = [
     field(
         "quadrature", "RPA quadrature points", 32, kind="number", correlation="RI-RPA|G0W0", **GAMMA
     ),
+    field(
+        "gw_iterations",
+        "GW iterations · 1 for G₀W₀, >1 for evGW",
+        1,
+        kind="number",
+        correlation="G0W0",
+        **GAMMA,
+    ),
     field("gw_occ", "Occupied states for G₀W₀", 2, kind="number", correlation="G0W0", **GAMMA),
     field("gw_virtual", "Virtual states for G₀W₀", 2, kind="number", correlation="G0W0", **GAMMA),
     field(

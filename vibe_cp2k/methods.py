@@ -26,7 +26,7 @@ def correlation(o, axes):
             gw = section(
                 "GW",
                 "ANALYTIC_CONTINUATION PADE",
-                "EV_GW_ITER 1",
+                f"EV_GW_ITER {o.gw_iterations}",
                 f"CORR_MOS_OCC {o.gw_occ}",
                 f"CORR_MOS_VIRT {o.gw_virtual}",
                 "CROSSING_SEARCH NEWTON",

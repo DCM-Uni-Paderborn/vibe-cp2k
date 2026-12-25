@@ -328,6 +328,33 @@ def main():
         help="Subtract a matching UKS reference from a converged MOM state",
     )
     action.add_argument(
+        "--compare-correlation",
+        nargs="+",
+        type=Path,
+        metavar="QVF",
+        help="Compare the same system while scanning one resolution parameter",
+    )
+    action.add_argument(
+        "--track-states",
+        nargs="+",
+        type=Path,
+        metavar="QVF",
+        help="Follow TDDFPT states by signed difference-density overlaps",
+    )
+    action.add_argument(
+        "--suggest-active",
+        nargs="+",
+        type=Path,
+        metavar="QVF",
+        help="Select a common restricted subspace over canonical molecular frames",
+    )
+    parser.add_argument(
+        "--window-ev",
+        type=float,
+        default=0.5,
+        help="Include orbitals within this distance of the frontier on either side",
+    )
+    action.add_argument(
         "--track-active",
         nargs="+",
         type=Path,
@@ -487,6 +514,25 @@ def main():
             if args.o == "calculation.out":
                 raise ValueError("Specify a new QVF output with -o")
             difference(*args.delta_scf, Path(args.o))
+            return
+        if args.compare_correlation or args.track_states or args.suggest_active:
+            import json
+
+            from .active_path import adapt
+            from .studies import convergence, states
+
+            if args.track_states:
+                report = states(args.track_states, args.min_overlap)
+            elif args.suggest_active:
+                report = adapt(args.suggest_active, args.window_ev, args.min_overlap)
+            else:
+                report = convergence(args.compare_correlation)
+            formatted = json.dumps(report, indent=2, allow_nan=False)
+            if args.o == "calculation.out":
+                print(formatted)
+            else:
+                with Path(args.o).open("x") as stream:
+                    print(formatted, file=stream)
             return
         if args.track_active or args.solve_active_path:
             import json

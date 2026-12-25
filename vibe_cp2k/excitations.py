@@ -5,6 +5,24 @@ import re
 import numpy as np
 
 
+def gw_table(block):
+    rows = re.findall(
+        r"(?m)^\s*(\d+)\s*\(\s*(occ|vir)\s*\)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*$",
+        block,
+    )
+    return [
+        {
+            "mo": int(i),
+            "type": kind,
+            "scf_eV": float(scf),
+            "sigma_c_eV": float(c),
+            "sigma_x_minus_vxc_eV": float(x),
+            "gw_eV": float(qp),
+        }
+        for i, kind, scf, c, x, qp in rows
+    ]
+
+
 def excited(log):
     data = {}
     for key, label in (
@@ -23,24 +41,32 @@ def excited(log):
         block = log.rsplit("G0W0 results", 1)[1]
         gap = re.search(r"G0W0 HOMO-LUMO gap \(eV\)\s+([-\d.]+)", block)
         if gap and "Sigx-vxc" in block[: gap.start()] and log.count("G0W0 results") == 1:
-            rows = re.findall(
-                r"(?m)^\s*(\d+)\s*\(\s*(occ|vir)\s*\)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*$",
-                block[: gap.start()],
-            )
-            levels = [
-                {
-                    "mo": int(i),
-                    "type": kind,
-                    "scf_eV": float(scf),
-                    "sigma_c_eV": float(c),
-                    "sigma_x_minus_vxc_eV": float(x),
-                    "gw_eV": float(qp),
-                }
-                for i, kind, scf, c, x, qp in rows
-            ]
+            levels = gw_table(block[: gap.start()])
             if levels and len({r["mo"] for r in levels}) == len(levels):
                 data["gw_gap_eV"] = float(gap[1])
                 data["gw_levels"] = levels
+                if "Eigenvalue-selfconsistency cycle:" in block:
+                    history = [{"iteration": 1, "gap_eV": float(gap[1]), "levels": levels}]
+                    ids = [(row["mo"], row["type"]) for row in levels]
+                    for i, chunk in enumerate(
+                        block.split("Eigenvalue-selfconsistency cycle:")[1:], 2
+                    ):
+                        end = re.search(
+                            r"HOMO-LUMO gap in evGW iteration\s+(\d+)\s+\(eV\)\s+([-\d.]+)", chunk
+                        )
+                        if (
+                            not end
+                            or int(end[1]) != i
+                            or not re.match(r"\s*" + str(i) + r"\s", chunk)
+                        ):
+                            raise ValueError("Missing or out-of-order evGW iteration")
+                        table = gw_table(chunk[: end.start()])
+                        if ids != [(row["mo"], row["type"]) for row in table]:
+                            raise ValueError("Incomplete evGW orbital table")
+                        history.append({"iteration": i, "gap_eV": float(end[2]), "levels": table})
+                    data["evgw_history"] = history
+                    data["evgw_gap_eV"] = history[-1]["gap_eV"]
+                    data["evgw_last_change_eV"] = history[-1]["gap_eV"] - history[-2]["gap_eV"]
     if "Transition dipole (a.u.)" in log:
         tail = log.rsplit("Transition dipole (a.u.)", 1)[1]
         states = []

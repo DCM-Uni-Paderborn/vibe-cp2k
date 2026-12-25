@@ -346,3 +346,23 @@ exchange example requires a blank XC block and appropriate local potentials.
 It is an experimental input, with no transferability or convergence guarantee.
 The results panel reports integrated charges and energy components, not
 orbital plots. For SIRIUS it shows the gap and free energy when printed.
+
+### Correlation and electronic paths
+
+Under G0W0 choose more than one GW iteration for eigenvalue self-consistency.
+The initial quasiparticle table and the per-cycle gaps are stored separately.
+The final change is not a convergence certificate. Use
+`--compare-correlation low.qvf high.qvf` for newly imported results with
+exactly one increasing cutoff, quadrature or iteration setting. The input
+fingerprint covers the supplied text, not the contents of external files.
+
+`--suggest-active trajectory.qvf --window-ev 0.8` expands a common frontier
+window over energy-ordered restricted canonical orbitals. Use the resulting
+initial indices for a separate solve after checking the electron count and
+cost. Include enough virtual orbitals. This estimates a subspace from energies
+and continuity, without using correlated occupations as a substitute for MO
+indices. `--track-states a.qvf b.qvf` matches TDDFPT states with printed NTO
+pairs using signed cosine similarities of unrelaxed difference densities and
+one-to-one assignment. Keep the coordinate frame and grid fixed. An ambiguous
+match stops tracking. This does not reconstruct phase-sensitive transition
+densities or nonadiabatic couplings.
