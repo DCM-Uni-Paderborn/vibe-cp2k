@@ -17,6 +17,35 @@ from vibe_cp2k.wavefunction import _kpoint_count
 
 
 class Portable(unittest.TestCase):
+    def test_partial_images_and_derivatives(self):
+        from types import SimpleNamespace
+
+        from vibe_cp2k.partial import _basis
+
+        shell = SimpleNamespace(pure=True, l=2, center=0, coefficients=[1.0], exponents=[0.6])
+        wf = SimpleNamespace(n_ao=5, shells=[shell])
+
+        def basis(x):
+            return _basis(x, wf, np.zeros((1, 3)), np.eye(3) * 5, (True, True, False), True)
+
+        x = np.array([[0.56, -0.23, 0.84]])
+        result = basis(x)
+        np.testing.assert_allclose(basis(x + [5, -5, 0]), result, atol=1e-13)
+        self.assertFalse(np.allclose(basis(x + [0, 0, 5]), result))
+        lap = 0
+        h = 1e-4
+        for axis, v in enumerate(np.eye(3) * h):
+            lo, hi = basis(x - v)[0], basis(x + v)[0]
+            np.testing.assert_allclose((hi - lo) / (2 * h), result[axis + 1], atol=1e-7)
+            lap += (hi + lo - 2 * result[0]) / h**2
+        np.testing.assert_allclose(lap, result[4], atol=1e-6)
+
+    def test_openmp_linkage(self):
+        from vibe_cp2k.diagnostics import openmp_libraries
+
+        lines = ["dyld[1]: /lib/libomp.dylib", "dyld[1]: /lib/libgomp.1.dylib", "libfoo.dylib"]
+        self.assertEqual(openmp_libraries(lines * 2), ["gomp", "omp"])
+
     def test_brillouin_headers(self):
         table = " BRILLOUIN| List of Kpoints [2 Pi/Bohr]       2\n BRILLOUIN| Number    Weight"
         count = " BRILLOUIN| Number of k-points             2"

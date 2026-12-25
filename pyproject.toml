@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibe-cp2k"
-version = "0.13.1"
+version = "0.14.0"
 description = "Optional CP2K editor, parallel launches and electronic fields for Vibyverse"
 requires-python = ">=3.12"
 readme = "README.md"

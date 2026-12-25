@@ -178,6 +178,8 @@ def supported_fields(reader, section, frame=None):
             quantities.add("spin")
         if bloch and (soc or len(set(meta.get("n_mo_per_k") or [])) <= 1):
             quantities.update(("spinor", "mx", "my", "mz"))
+    if meta.get("x_cp2k_periodicity"):
+        quantities.discard("nci")
     return tuple(key for key in FIELDS if key in quantities)
 
 
@@ -229,6 +231,10 @@ def evaluate(reader, section, req, tracked=None):
         raise ValueError("A collinear ELF cannot represent noncollinear SOC spinors")
     if req.field not in supported_fields(reader, section):
         raise ValueError(f"{req.field} unavailable for this wavefunction")
+    if not bloch and reader.read_json_member(section.id, "mo_metadata").get("x_cp2k_periodicity"):
+        from .partial import sample
+
+        return sample(reader, section, req, row)
     if req.field == "spinor":
         return orbital(renderer, req, tracked)
     if req.field in ("mx", "my", "mz") or (soc and req.field != "mo"):

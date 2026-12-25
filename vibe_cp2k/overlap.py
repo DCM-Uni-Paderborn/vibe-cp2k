@@ -15,27 +15,28 @@ class Basis:
     centers: np.ndarray
     lattice: np.ndarray | None
     k: np.ndarray
+    periodic: tuple = (True, True, True)
 
     @classmethod
     def from_structure(cls, shells, structure, k):
         lattice = None
         if any(structure.pbc):
-            if not all(structure.pbc) or structure.lattice_vectors is None:
-                raise ValueError("Tracking requires a molecule or a periodic 3D cell")
+            if structure.lattice_vectors is None:
+                raise ValueError("Periodic tracking requires cell vectors")
             lattice = np.asarray(structure.lattice_vectors) / BOHR_TO_ANGSTROM
         coords = np.asarray([a.position for a in structure.atoms]) / BOHR_TO_ANGSTROM
-        return cls(shells, coords, lattice, np.asarray(k, float))
+        return cls(shells, coords, lattice, np.asarray(k, float), tuple(structure.pbc))
 
 
-def _images(delta, lattice, radius):
+def _images(delta, lattice, radius, periodic=(True, True, True)):
     if lattice is None:
         return np.zeros((1, 3)), delta[None, :]
     inv = np.linalg.inv(lattice)
     center = -delta @ inv
     extent = radius * np.linalg.norm(inv, axis=0)
     ranges = [
-        range(int(np.ceil(lo)), int(np.floor(hi)) + 1)
-        for lo, hi in zip(center - extent, center + extent, strict=True)
+        range(int(np.ceil(lo)), int(np.floor(hi)) + 1) if flag else (0,)
+        for lo, hi, flag in zip(center - extent, center + extent, periodic, strict=True)
     ]
     ns = np.array(list(product(*ranges)), float).reshape(-1, 3)
     diff = delta + ns @ lattice
@@ -43,7 +44,7 @@ def _images(delta, lattice, radius):
     return ns[keep], diff[keep]
 
 
-def _shell_pair(a, b, ra, rb, m, lattice, k, q):
+def _shell_pair(a, b, ra, rb, m, lattice, k, q, periodic):
     # Integrate in the coordinates of the first frame. In the second,
     # v = u M - d. The square-root Jacobian identifies L² spaces for NPT.
     e, f = np.meshgrid(a.exponents, b.exponents, indexing="ij")
@@ -62,7 +63,7 @@ def _shell_pair(a, b, ra, rb, m, lattice, k, q):
     c *= jacobian * np.pi**1.5 / np.sqrt(np.linalg.det(p))
     cutoff = 48 + 3 * (a.l + b.l)
     radius = np.sqrt(cutoff * (np.linalg.norm(m, ord=2) ** 2 / min(e) + 1 / min(f)))
-    ns, d = _images(rb - ra @ m, lattice, radius)
+    ns, d = _images(rb - ra @ m, lattice, radius, periodic)
     terms_a, terms_b = angular_terms(a), angular_terms(b)
     result = np.zeros((len(terms_a), len(terms_b)), complex)
     if not len(ns):
@@ -110,7 +111,7 @@ def _shell_pair(a, b, ra, rb, m, lattice, k, q):
 
 def cross_overlap(a, b):
     """S_ij = <u_i(a)|u_j(b)> per cell. Lattice rows and centres in bohr."""
-    if (a.lattice is None) != (b.lattice is None):
+    if (a.lattice is None) != (b.lattice is None) or a.periodic != b.periodic:
         raise ValueError("Periodicity changed within orbital trajectory")
     m = np.eye(3)
     q = np.zeros(3)
@@ -132,6 +133,6 @@ def cross_overlap(a, b):
     for i, sa in enumerate(a.shells):
         for j, sb in enumerate(b.shells):
             result[x[i] : x[i + 1], y[j] : y[j + 1]] = _shell_pair(
-                sa, sb, a.centers[sa.center], b.centers[sb.center], m, b.lattice, b.k, q
+                sa, sb, a.centers[sa.center], b.centers[sb.center], m, b.lattice, b.k, q, b.periodic
             )
     return result

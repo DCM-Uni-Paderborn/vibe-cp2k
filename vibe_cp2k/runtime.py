@@ -326,9 +326,16 @@ def main():
         "--settings", metavar="JSON", help="JSON file of generator options for --generate"
     )
     action.add_argument(
+        "--join-restarts",
+        nargs="+",
+        type=Path,
+        metavar="QVF",
+        help="Join MD QVF runs with one shared checkpoint per boundary",
+    )
+    action.add_argument(
         "--wavefunction",
         metavar="FILE",
-        help="Pair .wfn, .molden, .mokp or MD -pos-N.xyz with -i run.out and write -o result.qvf",
+        help="Pair .wfn, .molden, .mokp or trajectory -pos-N.xyz with -i run.out and write -o result.qvf",
     )
     parser.add_argument(
         "--basis-file", metavar="FILE", help="Original CP2K basis library for a binary restart"
@@ -454,6 +461,12 @@ def main():
                 ),
             )
             return
+        if args.join_restarts:
+            from .restarts import join
+
+            count = join(args.join_restarts, Path(args.o))
+            print(f"Wrote {count} MD wavefunctions to {args.o}")
+            return
         if args.wavefunction:
             if not args.o.lower().endswith(".qvf") or args.i == "calculation.inp":
                 raise ValueError(
@@ -469,7 +482,7 @@ def main():
                 count = pack(
                     Path(args.i), Path(args.wavefunction), Path(args.o), density=args.density_matrix
                 )
-                print(f"Wrote {count} MD wavefunctions to {args.o}")
+                print(f"Wrote {count} wavefunctions to {args.o}")
                 return
             data = convert(
                 Path(args.i),

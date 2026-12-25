@@ -4,13 +4,13 @@
 
 Generate and check CP2K inputs from XYZ coordinates, run MPI/OpenMP jobs and inspect electronic structure results in compatible vibyverse applications. Python 3.12 or later and a separate CP2K installation are required.
 
-## Install 0.13.1
+## Install 0.14.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.13.1)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.14.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.1/vibe_cp2k-0.13.1-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.14.0/vibe_cp2k-0.14.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -18,8 +18,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.1/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.1/vibe_cp2k-0.13.1-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.14.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.14.0/vibe_cp2k-0.14.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -92,12 +92,37 @@ vibe-cp2k --wavefunction calculation.molden -i calculation.out -o orbitals.qvf -
 ```
 
 For manual conversions, use a matching `.mokp`, `.molden`, supported real `.wfn`
-restart (with `--basis-file` when needed), or `PROJECT-pos-N.xyz`. MD jobs can request
-orbitals at every step. The converter reads each geometry and one electronic step at a
+restart (with `--basis-file` when needed), or `PROJECT-pos-N.xyz`. MD, GEO_OPT and CELL_OPT jobs can request
+orbitals at every saved step. A single optimization geometry is exported as a structure.
+CELL_OPT requires the matching cell history. Optimizer steps carry no invented MD time. The converter reads each geometry and one electronic step at a
 time, checks step order, atom identity and cell history and publishes the final archive
 after validation. It uses temporary disk space for the coordinates and the new archive.
 Step metadata, lattice histories, the manifest and symmetry tables scale with trajectory
 length. Disabling the optional density matrix saves space for long trajectories.
+
+For consecutive MD segments staged with the restart tool, join their QVF files in order.
+Each pair must share exactly one step with matching coordinates, cell and time.
+The earlier copy of the shared orbitals is retained. The merger streams electronic
+members and keeps the coordinate histories in memory.
+
+```sh
+vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf
+```
+
+Gaussian orbital export includes RIGPW and LRIGPW. For wires and slabs at Γ, the
+plugin sums spherical Gaussians over periodic axes only. It supports orbitals,
+density, spin density, ELF and the density Laplacian. NCI and non-Γ meshes are
+unavailable for partial periodicity. Check grid convergence against the integrated
+electron count and CP2K cubes, especially for large vacuum regions and tight shells.
+
+On macOS, inspect the loaded OpenMP runtimes with `vibe-cp2k --doctor`.
+Using both GNU and LLVM OpenMP in the same process can break concurrent LAPACK
+operations in LRIGPW. When OpenBLAS and DBCSR use LLVM OpenMP, configure CP2K
+with the same runtime. For example, pass `-DOpenMP_Fortran_LIB_NAMES=omp`,
+`-DOpenMP_C_LIB_NAMES=omp`, `-DOpenMP_CXX_LIB_NAMES=omp` and
+`-DOpenMP_omp_LIBRARY="$(brew --prefix libomp)/lib/libomp.dylib"` to CMake.
+Verify the linked executable and compare forces and energies across thread counts.
+The Python wheel leaves the CP2K installation unchanged.
 
 Full SOC analysis requires a CP2K executable exposing `MO_KP / SPINORS` (see
 [CP2K #7404](https://github.com/cp2k/cp2k/pull/7404)). The generator checks the input

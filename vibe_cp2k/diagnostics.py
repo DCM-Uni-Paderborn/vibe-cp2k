@@ -1,8 +1,10 @@
 """Report what this interpreter and the selected local CP2K builds can actually use."""
 
 import os
+import re
 import shutil
 import subprocess
+import sys
 from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
@@ -102,6 +104,18 @@ def applications():
     }
 
 
+def openmp_libraries(lines):
+    """Recognize the OpenMP runtimes actually loaded by dyld on macOS."""
+    return sorted(
+        {
+            m[1]
+            for line in lines
+            if line.startswith("dyld[")
+            and (m := re.search(r"/lib(gomp|iomp5|omp)(?:\.\d+)*\.dylib\s*$", line))
+        }
+    )
+
+
 def installation():
     report = applications()
     try:
@@ -128,17 +142,34 @@ def installation():
             if not path.is_file() or not os.access(path, os.X_OK):
                 return None
             try:
+                env = dict(os.environ, OMP_NUM_THREADS="1")
+                if sys.platform == "darwin":
+                    env["DYLD_PRINT_LIBRARIES"] = "1"
+                # macOS strips DYLD_* when executing a system shell wrapper.
+                # Probe the default native binary of the local suite directly.
+                binary = runtime.SUITE.parent / "cp2k-portable/bin/cp2k.psmp"
+                native = runtime.LOCAL and path == runtime.SUITE / "bin/cp2k" and binary.is_file()
                 lines = subprocess.check_output(
-                    [key, "--version"],
+                    [str(binary) if native else key, "--version"],
                     text=True,
                     timeout=15,
                     stderr=subprocess.STDOUT,
-                    env=dict(os.environ, OMP_NUM_THREADS="1"),
+                    env=env,
                 ).splitlines()
                 flags = next(
                     line.split(":", 1)[1].split() for line in lines if "cp2kflags:" in line
                 )
-                builds[key] = {"version": lines[0].strip(), "flags": flags}
+                version = next(
+                    (line.strip() for line in lines if "CP2K version" in line), lines[0].strip()
+                )
+                builds[key] = {"version": version, "flags": flags}
+                if sys.platform == "darwin":
+                    libs = openmp_libraries(lines)
+                    builds[key]["openmp_runtimes"] = libs
+                    if len(libs) > 1:
+                        builds[key]["warning"] = (
+                            "Mixed OpenMP runtimes. Rebuild CP2K with the same runtime as BLAS and DBCSR before threaded LRIGPW runs."
+                        )
             except (OSError, subprocess.SubprocessError, StopIteration) as exc:
                 report["problems"][key] = str(exc) or "No CP2K flags reported"
                 return None

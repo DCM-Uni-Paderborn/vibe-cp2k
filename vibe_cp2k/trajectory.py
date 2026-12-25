@@ -141,7 +141,7 @@ def _xyz_frames(path):
             )
 
 
-def _prepare(log, xyz, work, reported, cell_name):
+def _prepare(log, xyz, work, reported, cell_name, *, optimization=None):
     """Spool the coordinates; only step metadata and cells scale with frame count."""
     from itertools import chain
 
@@ -179,12 +179,16 @@ def _prepare(log, xyz, work, reported, cell_name):
             last = raw
     if reported is not None and (not reported or steps[1:] != reported):
         raise ValueError("MD step numbers differ from the CP2K output")
-    if len(steps) < 2:
+    if optimization:
+        observed = [int(i) for i in re.findall(r"OPT\| Step number\s+(\d+)", log.read_text())]
+        if observed != steps and observed != [0, *steps]:
+            raise ValueError("Optimization steps differ from the CP2K output")
+    elif len(steps) < 2:
         raise ValueError("A trajectory requires at least two frames")
     # Use the QVF converter for the endpoint structure and periodicity. The
     # actual trajectory coordinates are streamed from the spool below.
     sample = work / xyz.name
-    sample.write_text(first + last)
+    sample.write_text(first + last if len(steps) > 1 else first)
     history = xyz.with_name(cell_name)
     cells = None
     if history.is_file() and not history.is_symlink():
@@ -216,7 +220,7 @@ def _prepare(log, xyz, work, reported, cell_name):
                     abs(np.linalg.det(cells[cursor])), volume, rtol=1e-8, atol=0
                 ):
                     raise ValueError(f"Inconsistent cell volume at MD step {previous}")
-                if times[cursor] is None or abs(times[cursor] - t) > 5e-4:
+                if not optimization and (times[cursor] is None or abs(times[cursor] - t) > 5e-4):
                     raise ValueError(f"Cell time differs at MD step {previous}")
                 if cursor in (0, len(steps) - 1):
                     excerpt.write(line.rstrip() + "\n")
@@ -224,10 +228,27 @@ def _prepare(log, xyz, work, reported, cell_name):
             if cursor != len(steps):
                 raise ValueError(f"Missing cell for MD step {steps[cursor]}")
     base = work / "positions.qvf"
-    import_positions(log, sample, base)
+    if optimization:
+        # Optimization .cell files identify steps, with no physical time.
+        periodic = re.search(r"CELL\| Periodicity\s+(\S+)", log.read_text())
+        if optimization == "CELL_OPT" and cells is None:
+            raise ValueError("CELL_OPT requires the per-step cell history")
+        args = (
+            {"cell": log, "cell_format": "cp2k-out"} if periodic and periodic[1] != "NONE" else {}
+        )
+        import_cp2k_xyz(sample, base, **args)
+    else:
+        import_positions(log, sample, base)
     with QVFReader(base) as reader:
         builder = builder_for(reader)
         structure = reader.read_structure()
+        if optimization and cells is not None and any(structure.pbc):
+            structure = replace(structure, lattice_vectors=cells[-1])
+            payload = reader.read_json_member("structure", "structure")
+            payload["lattice_vectors"] = cells[-1].tolist()
+            builder.add_json("structure", "structure", "structure", payload)
+        if len(steps) == 1:
+            return steps, builder, structure, cells if any(structure.pbc) else None
         metadata = reader.read_json_member("trajectory", "metadata")
         metadata.update(n_frames=len(steps), energies=energies)
         builder.add_json("trajectory", "trajectory", "metadata", metadata)
@@ -248,6 +269,7 @@ def _md_summary(log, target):
     table = False
     keep = (
         "MD| Step number",
+        "OPT| Step number",
         "SCF run",
         "[ABORT]",
         "PROGRAM ENDED AT",
@@ -270,7 +292,7 @@ def _md_summary(log, target):
                 table = True
             if header or table or any(marker in line for marker in keep):
                 stream.write(line)
-            if "MD| Step number" in line:
+            if "MD| Step number" in line or "OPT| Step number" in line:
                 header = False
             if table and "*****" in line:
                 table = False
@@ -289,13 +311,15 @@ def pack(log, xyz, output, *, density=False, positions_only=False):
         summary = work / "md.out"
         _md_summary(log, summary)
         text = summary.read_text()
+        kind = re.search(r"GLOBAL\| Run type\s+(\S+)", text)
+        optimization = kind[1] if kind and kind[1] in ("GEO_OPT", "CELL_OPT") else None
         reported = (
             None
-            if positions_only
+            if positions_only or optimization
             else [int(x) for x in re.findall(r"MD\| Step number\s+(\d+)", text)]
         )
         steps, builder, structure, cells = _prepare(
-            summary, xyz, work, reported, f"{project}-{run}.cell"
+            summary, xyz, work, reported, f"{project}-{run}.cell", optimization=optimization
         )
         dest = work / "frames.qvf"
         with (work / "coords.bin").open("rb") as spool:
@@ -324,13 +348,27 @@ def pack(log, xyz, output, *, density=False, positions_only=False):
             info = None if native or positions_only else orbital_info(text, geometry(0), len(steps))
             del text
             ext = "qvf" if native else "mokp" if info and info.nk else "molden"
+            if len(steps) == 1:
+                if not positions_only:
+                    source = xyz.with_name(f"{prefix}.{ext}")
+                    if not source.is_file() or source.is_symlink() or native:
+                        raise ValueError("Missing portable optimization orbitals")
+                    add_orbitals(
+                        builder, "wf", "structure", geometry(0), info, source, density=density
+                    )
+                builder.write(dest)
+                validate_archive(dest)
+                output.hardlink_to(dest)
+                return 1
             index = []
             manifest = builder.manifest
             manifest["viewer_defaults"] = {"auto_open": ["trajectory"]}
             section = next(s for s in manifest["sections"] if s["id"] == "trajectory")
             if not positions_only:
                 section["x_wavefunction_frames"] = index
-                section["label"] = f"CP2K MD · {len(steps)} wavefunctions"
+                section["label"] = f"CP2K {optimization or 'MD'} · {len(steps)} wavefunctions"
+            section["x_cp2k_steps"] = steps
+            section["x_cp2k_run_type"] = optimization or "MD"
             member = section["members"]["coords"]
             member["shape"][0] = len(steps)
             spool.seek(0)

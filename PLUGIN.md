@@ -1,10 +1,10 @@
-# vibe-cp2k 0.13.1
+# vibe-cp2k 0.14.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.13.1-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.14.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```

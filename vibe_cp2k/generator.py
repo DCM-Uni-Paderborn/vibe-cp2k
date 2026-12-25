@@ -236,18 +236,18 @@ def electronic(o, symbols, axes, charge, mult):
         )
     if o.xc == "Custom XC" and not o.xc_block:
         raise ValueError("Supply the contents of &XC")
-    export = o.md_wavefunction if o.run == "MD" else o.wavefunction
+    series = o.run in ("MD", "GEO_OPT", "CELL_OPT")
+    export = o.md_wavefunction if series else o.wavefunction
     if not (
-        o.run in ("ENERGY", "ENERGY_FORCE", "MD")
+        (o.run in ("ENERGY", "ENERGY_FORCE") or series)
         and o.method == "Quickstep"
-        and o.electronic in ("GPW", "GAPW", "GAPW · GTH", "GAPW_XC")
+        and o.electronic in ("GPW", "GAPW", "GAPW · GTH", "GAPW_XC", "LRIGPW", "RIGPW")
         and o.printing in ("MEDIUM", "HIGH", "DEBUG")
-        and axes in ("NONE", "XYZ")
         and not o.band_path
         and o.scf != "LS_SCF"
     ):
-        if o.run == "MD" and export != "Off":
-            raise ValueError("MD orbital output needs a molecule or a periodic XYZ cell")
+        if series and export != "Off":
+            raise ValueError("Step orbitals require a supported Gaussian Quickstep calculation")
         export = "Off"
     virtual = {"Off": 0, "Occupied": 0, "Occupied + 3 virtual": 3, "All available": -1}[export]
     kpoints = ""
@@ -318,8 +318,7 @@ def electronic(o, symbols, axes, charge, mult):
         vdw = section("VDW_POTENTIAL", "POTENTIAL_TYPE PAIR_POTENTIAL", pair)
     results = []
     if export != "Off":
-        md = o.run == "MD"
-        file = "orbitals" if md else ("=calculation.mokp" if o.kmesh else "=calculation.molden")
+        file = "orbitals" if series else ("=calculation.mokp" if o.kmesh else "=calculation.molden")
         results.append(
             section(
                 "MO_KP ON" if o.kmesh else "MO_MOLDEN ON",
@@ -331,7 +330,7 @@ def electronic(o, symbols, axes, charge, mult):
                 ""
                 if o.kmesh or legacy_molden
                 else f"MARK_GHOST T\nWRITE_CELL T\nWRITE_PSEUDO T\nNLUMO {virtual}",
-                section("EACH", "MD 1") if md else "",
+                section("EACH", f"{o.run} 1") if series else "",
             )
         )
         if o.wf_writer == "Portable + density matrix":
@@ -382,8 +381,6 @@ def electronic(o, symbols, axes, charge, mult):
     if "PDOS" in o.properties:
         results.append(section("DOS", "NLUMO 3", section("PDOS", "COMPONENTS T")))
     if "density" in o.properties.lower():
-        if axes not in {"NONE", "XYZ"}:
-            raise ValueError("Density export needs XYZ or NONE periodicity")
         results.append(section("E_DENSITY_CUBE", "STRIDE 2 2 2"))
     for name in ("ELF", "Hartree"):
         if name in o.properties:

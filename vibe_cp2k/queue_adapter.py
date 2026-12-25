@@ -117,9 +117,12 @@ def collect(inp, log, *, density=False):
         target = xyz.with_suffix(".qvf")
         if not xyz.is_file() or xyz.is_symlink() or os.path.lexists(target):
             continue
-        if run == "MD":
+        if run in ("MD", "GEO_OPT", "CELL_OPT"):
             electronic = bool(re.search(r"(?im)^\s*FILENAME\s+orbitals\b", body))
-            pack_trajectory(log, xyz, target, density=density, positions_only=not electronic)
+            if run == "MD" or electronic or run == "CELL_OPT":
+                pack_trajectory(log, xyz, target, density=density, positions_only=not electronic)
+            else:
+                import_positions(log, xyz, target)
         else:
             import_positions(log, xyz, target)
 

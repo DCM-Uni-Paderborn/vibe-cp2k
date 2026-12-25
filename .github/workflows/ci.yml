@@ -108,3 +108,6 @@ jobs:
 
       - name: Compare density, orbital, spin and ELF with CP2K cubes
         run: python -u integration/reference_fields.py
+
+      - name: Check LRIGPW threading, slab and wire grids, optimizations and restarts
+        run: python -u integration/quickstep_series.py

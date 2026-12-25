@@ -325,17 +325,23 @@ def _kpoint_count(log):
 
 def orbital_info(log, structure, frames=0):
     atoms = structure.atoms
+    runs = re.findall(r"GLOBAL\| Run type\s+(\S+)", log)
+    optimizing = bool(frames) and runs in (["GEO_OPT"], ["CELL_OPT"])
     if (
-        re.findall(r"GLOBAL\| Run type\s+(\S+)", log)
-        not in ([["MD"]] if frames else [["ENERGY"], ["ENERGY_FORCE"]])
+        not optimizing
+        and runs not in ([["MD"]] if frames else [["ENERGY"], ["ENERGY_FORCE"]])
         or log.count("PROGRAM ENDED AT") != 1
         or "SCF run converged" not in log
         or "SCF run NOT converged" in log
         or "[ABORT]" in log
     ):
         raise ValueError("Expected one completed, converged CP2K calculation of the selected type")
-    if any(structure.pbc) and not all(structure.pbc):
-        raise ValueError("Only molecules and fully periodic cells are supported")
+    if (
+        any(structure.pbc)
+        and not all(structure.pbc)
+        and (structure.lattice_vectors is None or "BRILLOUIN|" in log)
+    ):
+        raise ValueError("Partial periodicity requires a cell and Gamma-only orbitals")
     nk = 0
     mesh = None
     if "BRILLOUIN|" in log:
@@ -350,8 +356,8 @@ def orbital_info(log, structure, frames=0):
     if frames and log.count("SCF run converged") < frames:
         raise ValueError("Missing converged MD steps")
     methods = re.findall(r"QS\| Method:\s+(\S+)", log)
-    if len(methods) != 1 or methods[0] not in ("GPW", "GAPW", "GAPW_XC"):
-        raise ValueError("Requires a single Gaussian Quickstep GPW or GAPW calculation")
+    if len(methods) != 1 or methods[0] not in ("GPW", "GAPW", "GAPW_XC", "LRIGPW", "RIGPW"):
+        raise ValueError("Requires a single supported Gaussian Quickstep calculation")
     dims = re.findall(r"Number of orbital functions:\s+(\d+)", log)
     electrons = list(map(int, re.findall(r"Number of electrons:\s+(\d+)", log)))
     spins = re.findall(r"DFT\| Number of spin states\s+(\d+)", log)
@@ -387,7 +393,14 @@ def orbital_info(log, structure, frames=0):
             or int(z) != atom.atomic_number
             or atom.symbol != el
             or float(eff) <= 0
-            or not np.allclose(atom.position, [float(x), float(y), float(zz)], atol=1e-6, rtol=0)
+            # Optimization histories can begin after the initial geometry.
+            # The Molden or MO_KP file is checked against each saved step separately.
+            or (
+                not optimizing
+                and not np.allclose(
+                    atom.position, [float(x), float(y), float(zz)], atol=1e-6, rtol=0
+                )
+            )
         ):
             raise ValueError("CP2K geometry differs or contains unsupported ghost atoms")
         kinds.append(int(kind))
@@ -454,8 +467,10 @@ def add_orbitals(
         "x_source_format": "CP2K WFN" if restart else "CP2K MO_MOLDEN",
         "x_effective_charges": effective,
     }
-    if all(structure.pbc):
+    if any(structure.pbc):
         meta.update(k_point=[0.0, 0.0, 0.0], x_gamma_only=True)
+        if not all(structure.pbc):
+            meta["x_cp2k_periodicity"] = list(map(bool, structure.pbc))
     matrices = {}
     for channel, block, total in zip(
         ("alpha", "beta")[: len(channels)], channels, electrons, strict=True
