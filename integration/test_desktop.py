@@ -63,6 +63,12 @@ class Desktop(unittest.TestCase):
     def test_installed_interfaces(self):
         info = installation()
         features = info["features"]
+        self.assertEqual(
+            set(info["viewer_public_hooks"]),
+            {"watch_state", "adopt_reader", "refresh_view", "clear_field_surfaces"},
+        )
+        if os.environ.get("VIBE_CP2K_REQUIRE_PUBLIC_HOOKS") == "1":
+            self.assertTrue(all(info["viewer_public_hooks"].values()), info["viewer_public_hooks"])
         for key in ("sketcher_writer", "viewer_input", "qvf_cp2k", "qvf_spinors"):
             self.assertTrue(features[key], info["problems"])
         self.assertIn("MD", info["cp2k"]["xml_options"]["GLOBAL/RUN_TYPE"])

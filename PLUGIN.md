@@ -1,10 +1,10 @@
-# vibe-cp2k 0.13.0
+# vibe-cp2k 0.13.1
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.13.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.13.1-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -19,6 +19,22 @@ upgrading. Use the JSON report from `--doctor` to check each feature individuall
 | `viewer_panel` and `viewer_launcher` | Viewer engine panel and local launcher registries |
 | `viewer_fields` | Viewer field providers for electronic structures and MD frames |
 | `qvf_cp2k` and `qvf_spinors` | QVF CP2K converters and support for both `x_cp2k.spinors` and `x_vibyverse.spinors` |
+
+The `viewer_public_hooks` report lists each public Viewer operation separately.
+These hooks are additive to the v1 interfaces. A compatible v1 Viewer can report
+`desktop_ready` even if it still needs the compatibility code for an individual hook.
+
+| Hook in `vibeviewer.engine_plugins` | How the plugin uses it |
+| --- | --- |
+| `watch_state` | Observe field selections and MD frames for the lifetime of the app |
+| `adopt_reader` | Open converted results alongside other documents |
+| `refresh_view` | Render and push an updated scene once |
+| `clear_field_surfaces` | Remove CP2K surfaces and outlines or explicitly replace a built-in Bloch orbital |
+
+Each provider owns a separate group of surfaces on new hosts. The plugin checks
+each hook independently, so a Viewer with only the first two hooks can still work.
+An exception from a public hook is reported directly. Retrying it through the old
+interface could open the same result twice.
 
 The public host releases pinned in [the installation instructions](README.md) lack the
 additional panels, launcher and field registry. Keep existing API-enabled host builds

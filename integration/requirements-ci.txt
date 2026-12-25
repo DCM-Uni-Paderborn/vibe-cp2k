@@ -1,4 +1,4 @@
 # Public sources with fixed hashes. The QVF revision includes cell files and both spinor names.
 qvf-writer[validate] @ https://codeload.github.com/vibyverse/qvf/tar.gz/6cc7c4bc8bcacec642c53c5e468598f8e39ac315#sha256=73a1456b03fb2ccc7327689d4e057357ecf0315acff7e4477f0dfb549453537d&subdirectory=python
-vibeviewer @ https://vibyverse.com/updates/vibe-viewer/releases/4.1.8/vibe-viewer-4.1.8-source.tar.gz#sha256=c94c726656c4fa75ae736a8c15178359f79166c4bcd560a259d4412f38f62c58
+vibeviewer @ https://vibyverse.com/updates/vibe-viewer/releases/4.1.9/vibe-viewer-4.1.9-source.tar.gz#sha256=aeba8432290ad20d993a1f2e46134c62cb6fc360f77574694def5819926fd718
 vibesketcher @ https://vibyverse.com/updates/vibe-sketcher/releases/0.8.14/vibe-sketcher-0.8.14-source.tar.gz#sha256=c24ae4b5e2f7d2c00149d84700e9846b8adaa4c6e1d12e2e5ef30f7c5f41e64a

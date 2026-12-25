@@ -39,6 +39,35 @@ class FieldChoices(unittest.TestCase):
                     result = sample("CP2K", reader, section, FieldRequest(key, grid=10))
                     self.assertTrue(np.isfinite(result.values).all())
 
+    def test_replace_and_hide_an_actual_density_surface(self):
+        import pyvista as pv
+
+        from vibe_cp2k import host
+        from vibe_cp2k.evaluate import Request, evaluate
+
+        with QVFReader(EXAMPLES / "silicon-bloch.qvf") as reader:
+            wf = reader.get_section("wf")
+            request = Request("density", grid=15)
+            data = evaluate(reader, wf, request)
+            values = data[1]
+            state = SimpleNamespace(series_iso=float((values.max() + values.min()) / 2))
+            plotter = pv.Plotter(off_screen=True)
+            cache = series_panel.Cache(reader, wf.id, request)
+            try:
+                cache.save(0, data)
+                plotter.add_mesh(pv.Sphere(), name="preserved_structure")
+                for _ in range(2):
+                    series_panel._draw(plotter, state, cache, 0, wf)
+                    self.assertEqual(
+                        set(plotter.actors), {"preserved_structure", host.surface_name("1")}
+                    )
+                host.refresh(plotter)
+                series_panel.clear(plotter, state)
+                self.assertEqual(set(plotter.actors), {"preserved_structure"})
+            finally:
+                cache.temp.cleanup()
+                plotter.close()
+
     def test_coordinate_only_trajectory(self):
         with QVFReader(EXAMPLES / "water128-md.qvf") as reader:
             self.assertEqual(

@@ -4,13 +4,13 @@
 
 Generate and check CP2K inputs from XYZ coordinates, run MPI/OpenMP jobs and inspect electronic structure results in compatible vibyverse applications. Python 3.12 or later and a separate CP2K installation are required.
 
-## Install 0.13.0
+## Install 0.13.1
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.13.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.13.1)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.0/vibe_cp2k-0.13.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.1/vibe_cp2k-0.13.1-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -18,18 +18,21 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.0/vibe_cp2k-0.13.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.1/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.13.1/vibe_cp2k-0.13.1-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
 
-Public Sketcher 0.8.14 and Viewer 4.1.8 support input generation. Use
+Public Sketcher 0.8.14 and Viewer 4.1.9 support input generation. Use
 `vibe-cp2k-sketcher writers` to check the Sketcher CLI registration. Full panels,
 hybrid job submission and interactive fields need the corresponding host APIs.
 The diagnostic lists detected versions, actual plugin registrations, the MPI launcher,
 missing basis or potential files, CP2K builds and the method and run-type choices in the
 local XML catalogue. A value of `false` for `desktop_ready` can mean a missing host API.
+The `viewer_public_hooks` section shows which of the four Viewer operations use
+the public API. Older v1 builds retain a compatibility path. On updated hosts,
+replacing CP2K isosurfaces leaves other providers' plots intact.
 See [desktop setup](PLUGIN.md) for individual features and job configuration.
 
 ## Try a water molecule
@@ -148,7 +151,8 @@ python integration/reference_fields.py
 
 With the additional desktop interfaces, the MD test also checks the field provider
 and generated coordinates on each paused frame. Set `VIBE_CP2K_REQUIRE_DESKTOP=1`
-to require every interface in the desktop test. The complete development suite
+to require the desktop registries. Set `VIBE_CP2K_REQUIRE_PUBLIC_HOOKS=1`
+to require all four public Viewer hooks as well. The complete development suite
 (`python -m unittest discover -s integration`) also requires local reference archives
 under `$VIBE_CP2K_PROJECT/examples/vibyverse`.
 

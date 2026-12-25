@@ -7,7 +7,7 @@ from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
 
-from . import runtime
+from . import host, runtime
 
 
 def version(package):
@@ -22,6 +22,7 @@ def applications():
     names = ("vibe-cp2k", "vibesketcher", "vibeviewer", "qvf-writer")
     versions = {name: version(name) for name in names}
     problems = {}
+    hooks = host.public_hooks(None)
     support = dict.fromkeys(
         (
             "sketcher_writer",
@@ -67,6 +68,8 @@ def applications():
                 raise ImportError("Viewer lacks the optional engine, launcher and field APIs")
             from vibeviewer import engine_plugins
 
+            hooks = host.public_hooks(engine_plugins)
+
             for key, registry in (
                 ("viewer_panel", "panels"),
                 ("viewer_launcher", "launchers"),
@@ -91,7 +94,12 @@ def applications():
             support["qvf_spinors"] = {LEGACY_SPINOR_KIND, SPINOR_KIND}.issubset(KINDS)
         except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, OSError) as exc:
             problems["qvf"] = str(exc)
-    return {"versions": versions, "features": support, "problems": problems}
+    return {
+        "versions": versions,
+        "features": support,
+        "viewer_public_hooks": hooks,
+        "problems": problems,
+    }
 
 
 def installation():

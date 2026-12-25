@@ -168,7 +168,7 @@ def _draw(plotter, state, cache, frame, section):
                 cmap=nci_colormap(),
                 clim=(-COLOR_CLIM, COLOR_CLIM),
                 opacity=0.75,
-                name="traj_volume_wf_nci",
+                name=host.surface_name("nci"),
                 show_scalar_bar=False,
             )
             count = 1
@@ -185,7 +185,7 @@ def _draw(plotter, state, cache, frame, section):
                     mesh,
                     color=color,
                     opacity=0.62,
-                    name=f"traj_volume_wf_{sign}",
+                    name=host.surface_name(str(sign)),
                     show_scalar_bar=False,
                 )
                 count += 1
@@ -224,7 +224,6 @@ def _redraw(viewer):
         section,
         state.trajectory_frame if frames(section) else 0,
     )
-    viewer.plotter.render()
     host.refresh(viewer.plotter)
 
 
@@ -452,7 +451,6 @@ def bind(viewer):
 
     def hide():
         clear(viewer.plotter, state)
-        viewer.plotter.render()
         host.refresh(viewer.plotter)
 
     @host.watch(
