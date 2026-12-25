@@ -125,6 +125,16 @@ def _correlation(a):
     return irfft(power, n)[: len(a)]
 
 
+def _msd(x):
+    n = len(x)
+    squares = np.r_[0, np.cumsum((x * x).sum(axis=(1, 2)))]
+    denom = x.shape[1] * np.arange(n, 0, -1)
+    msd = (squares[n - np.arange(n)] + squares[n] - squares[:n] - 2 * _correlation(x)) / denom
+    msd[0] = 0
+    msd = np.maximum(msd, 0)
+    return msd
+
+
 def transport(coords, times, velocities=None, fit=None, drift=False):
     """All time origins. A fit window in fs must be selected explicitly."""
     x = array(coords)
@@ -139,11 +149,7 @@ def transport(coords, times, velocities=None, fit=None, drift=False):
         x -= x.mean(axis=1, keepdims=True)
     n = len(x)
     lag = t - t[0]
-    squares = np.r_[0, np.cumsum((x * x).sum(axis=(1, 2)))]
-    denom = x.shape[1] * np.arange(n, 0, -1)
-    msd = (squares[n - np.arange(n)] + squares[n] - squares[:n] - 2 * _correlation(x)) / denom
-    msd[0] = 0
-    msd = np.maximum(msd, 0)
+    msd = _msd(x)
     v = np.diff(x, axis=0) / dt[0] if velocities is None else array(velocities)
     if velocities is not None:
         if v.shape != x.shape:
@@ -166,7 +172,33 @@ def transport(coords, times, velocities=None, fit=None, drift=False):
         slope, intercept, r, *_ = linregress(lag[mask], msd[mask])
         if not np.isfinite(r):
             raise ValueError("No variation in MSD")
+
+        # Symmetric Einstein tensor. Off-diagonals follow by polarization.
+        def component(values):
+            ms = _msd(values)
+            return linregress(lag[mask], ms[mask]).slope * 1e-5 / 2
+
+        tensor = np.diag([component(x[..., i : i + 1]) for i in range(3)])
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            projected = (x[..., i : i + 1] + x[..., j : j + 1]) / np.sqrt(2)
+            tensor[i, j] = tensor[j, i] = component(projected) - (tensor[i, i] + tensor[j, j]) / 2
+        # Lag samples share origins. Estimate spread from disjoint blocks
+        # on the time axis, never from a least-squares covariance matrix.
+        last = int(np.flatnonzero(mask)[-1])
+        count = min(16, n // (4 * last + 1))
+        blocks = []
+        if count >= 4:
+            for chunk in np.array_split(x, count, axis=0):
+                part = _msd(chunk - chunk[0])[: last + 1]
+                block_fit = linregress(lag[mask], part[mask[: last + 1]])
+                blocks.append(float(block_fit.slope * 1e-5 / 6))
         result.update(
+            D_tensor_m2_s=tensor.tolist(),
+            D_block_values_m2_s=blocks,
+            D_block_se_m2_s=float(np.std(blocks, ddof=1) / np.sqrt(len(blocks)))
+            if blocks
+            else None,
+            D_block_frames_min=n // count if blocks else None,
             fit_fs=list(fit),
             D_3d_m2_s=float(slope * 1e-5 / 6),
             r_squared=float(r**2),

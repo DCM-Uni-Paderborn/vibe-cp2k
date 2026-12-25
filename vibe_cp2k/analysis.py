@@ -71,7 +71,10 @@ def analyze(
 ):
     if not reader or not reader.has_section("trajectory"):
         raise ValueError("Open a QVF trajectory")
-    n = reader.read_json_member("trajectory", "metadata")["n_frames"]
+    n = (
+        reader.read_json_member("trajectory", "metadata").get("n_frames")
+        or reader.get_section("trajectory").members["coords"].shape[0]
+    )
     if (
         type(start) is not int
         or (stop is not None and type(stop) is not int)

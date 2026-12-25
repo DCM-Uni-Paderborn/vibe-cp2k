@@ -11,6 +11,26 @@ from vibe_cp2k.history import contributions
 
 
 class DynamicsTests(unittest.TestCase):
+    def test_diffusion_blocks_and_tensor(self):
+        rng = np.random.default_rng(108)
+        x = np.cumsum(rng.normal(size=(1024, 5, 3)), axis=0)
+        x[:, :, 2] = x[:, :, 0] * 0.5
+        fit = transport(x, np.arange(len(x)), fit=(3, 24))
+        tensor = np.array(fit["D_tensor_m2_s"])
+        self.assertAlmostEqual(tensor.trace() / 3, fit["D_3d_m2_s"], places=14)
+        self.assertAlmostEqual(tensor[0, 2], tensor[0, 0] / 2, places=14)
+        self.assertAlmostEqual(tensor[2, 2], tensor[0, 0] / 4, places=14)
+        blocks = np.array_split(x, 10)
+        values = []
+        for block in blocks:
+            ms = [np.mean(np.sum((block[k:] - block[:-k]) ** 2, axis=-1)) for k in range(3, 25)]
+            values.append(np.polyfit(np.arange(3, 25), ms, 1)[0] * 1.0e-5 / 6)
+        np.testing.assert_allclose(fit["D_block_values_m2_s"], values, atol=1.0e-15)
+        self.assertAlmostEqual(
+            fit["D_block_se_m2_s"], np.std(values, ddof=1) / np.sqrt(len(values)), places=14
+        )
+        self.assertIsNone(transport(x[:100], np.arange(100), fit=(3, 24))["D_block_se_m2_s"])
+
     def test_wrapping(self):
         box = np.array([[4.0, 0, 0], [3.6, 2.0, 0], [0, 0, 6.0]])
         delta = np.array([[3.7, 1.0, 1.1], [-5.7, 6.0, 2.0]])

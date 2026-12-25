@@ -234,7 +234,13 @@ def bind(viewer):
                 if mode == "VACF":
                     msg = "Velocities · " + result["velocity_source"]
                 if fit:
-                    msg = f"3D slope estimate D = {result['D_3d_m2_s']:.5g} m²/s · R² {result['r_squared']:.4f}. Check diffusive regime."
+                    se = result["D_block_se_m2_s"]
+                    uncertainty = (
+                        "series too short for block SE"
+                        if se is None
+                        else f"block SE {se:.3g} m²/s ({len(result['D_block_values_m2_s'])} blocks)"
+                    )
+                    msg = f"3D slope estimate D = {result['D_3d_m2_s']:.5g} m²/s · {uncertainty} · R² {result['r_squared']:.4f}. Check diffusion and block independence."
             state.cp_plot_image = image
             state.cp_plot_message = msg
         except (TypeError, KeyError, ValueError, AttributeError, IndexError, OSError) as exc:

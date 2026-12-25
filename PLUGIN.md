@@ -246,7 +246,12 @@ Unwrapping assumes the nearest image between samples. Without stored
 velocities the VACF uses forward differences. Select an independently
 verified diffusive lag interval in fs for the 3D Einstein estimate D.
 A fit to a short or ballistic trajectory has no predictive meaning.
-The fit requires fixed cells and does not model anisotropic diffusion.
+The fit requires fixed cells. The symmetric Einstein diffusion tensor is
+reported in the Cartesian frame and its trace divided by three gives D.
+A block standard error is available only for at least four disjoint blocks
+each spanning at least four times the largest fitted lag. Up to 16 blocks
+are used. Check stationarity and block independence before quoting errors.
+An unphysical slope or tensor is retained for diagnosis.
 
 The CLI prints JSON. The optional settings file uses a zero-based start
 and an exclusive stop. The following example assumes a water trajectory.
