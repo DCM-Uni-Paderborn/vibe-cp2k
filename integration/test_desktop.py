@@ -77,14 +77,20 @@ class Desktop(unittest.TestCase):
         if os.environ.get("VIBE_CP2K_REQUIRE_DESKTOP") == "1":
             self.assertTrue(info["desktop_ready"], info["features"])
         if find_spec("vibeviewer.engine_plugins") is not None:
-            from vibeviewer.engine_plugins import fields, launchers, panels
+            from vibeviewer import engine_plugins
 
-            self.assertTrue(panels()["CP2K"].script())
-            res = launchers()["CP2K"].resources(
+            self.assertTrue(engine_plugins.panels()["CP2K"].script())
+            res = engine_plugins.launchers()["CP2K"].resources(
                 SimpleNamespace(cp2k_mpi=2, cp2k_omp=3, cp2k_mem=4096), 10
             )
             self.assertEqual((res.cpus, res.memory_mb, res.minutes), (6, 4096, 10))
-            self.assertEqual(fields()["CP2K"].api_version, 1)
+            if hasattr(engine_plugins, "fields"):
+                self.assertTrue(features["viewer_fields"])
+                self.assertEqual(engine_plugins.fields()["CP2K"].api_version, 1)
+            else:
+                # The engine and launcher interfaces can ship before field providers.
+                self.assertFalse(features["viewer_fields"])
+                self.assertFalse(info["desktop_ready"])
         if "engine_settings" in JobSpec.model_fields:
             self.assertTrue(features["sketcher_panel"])
             self.assertIn("mount", get_writer("cp2k").module())
