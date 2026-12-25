@@ -56,6 +56,58 @@ def vectors(reader, key):
     return None
 
 
+def groups(text, count):
+    from .generator import indices
+
+    text = text.strip()
+    if text.startswith("size "):
+        size = int(text.split(maxsplit=1)[1])
+        if size < 1 or count % size:
+            raise ValueError("Molecule size must divide the total atom count")
+        return np.arange(count) // size
+    ids = np.full(count, -1)
+    for i, chunk in enumerate(text.split("|")):
+        selected = np.asarray(indices(chunk, count), int) - 1
+        if not len(selected) or np.any(ids[selected] != -1):
+            raise ValueError("Supply disjoint, nonempty molecule groups")
+        ids[selected] = i
+    if np.any(ids < 0):
+        raise ValueError("Assign every atom to a molecule")
+    return ids
+
+
+def centers(x, v, cell, pbc, labels, masses):
+    from .dynamics import image
+
+    _, anchor, idx = np.unique(labels, return_index=True, return_inverse=True)
+    if not np.isfinite(masses).all() or min(masses) <= 0:
+        raise ValueError("Need a positive mass for each site")
+    weight = masses / np.bincount(idx, weights=masses)[idx]
+    pos = np.zeros((len(x), len(anchor), 3))
+    vel = None if v is None else np.zeros_like(pos)
+    if any(pbc) and cell is None:
+        raise ValueError("Periodic centers need aligned cell vectors")
+    for j, row in enumerate(x):
+        ref = row[anchor]
+        d = row - ref[idx]
+        if any(pbc):
+            d = image(d, cell[j], np.asarray(pbc, bool))
+            frac = d @ np.linalg.inv(cell[j])
+            lo = np.full_like(ref, np.inf)
+            hi = np.full_like(ref, -np.inf)
+            np.minimum.at(lo, idx, frac)
+            np.maximum.at(hi, idx, frac)
+            if np.any((hi - lo)[:, np.asarray(pbc, bool)] >= 0.5 - 1.0e-10):
+                raise ValueError(
+                    "Molecule spans half the cell. Use compact groups or explicitly unwrapped data"
+                )
+        pos[j] = ref
+        np.add.at(pos[j], idx, weight[:, None] * d)
+        if v is not None:
+            np.add.at(vel[j], idx, weight[:, None] * v[j])
+    return pos, vel
+
+
 def analyze(
     reader,
     kind="series",
@@ -68,6 +120,8 @@ def analyze(
     fit=None,
     drift=False,
     auto=False,
+    molecules="",
+    masses=None,
 ):
     if not reader or not reader.has_section("trajectory"):
         raise ValueError("Open a QVF trajectory")
@@ -100,7 +154,13 @@ def analyze(
     if c is not None:
         c = c[window]
 
+    ids = groups(molecules, len(s)) if molecules.strip() else None
+
     def mask(value):
+        if value and value[0].isdigit():
+            from .generator import indices
+
+            return np.isin(np.arange(1, len(s) + 1), indices(value, len(s)))
         keep = np.ones(len(s), bool) if value == "*" else s == value
         if not keep.any():
             raise ValueError("No atoms of type " + value)
@@ -110,7 +170,7 @@ def analyze(
     if kind == "rdf":
         if not all(pbc) or c is None:
             raise ValueError("RDF needs a 3D periodic volume")
-        return rdf(x, c, first, mask(pair), bins, radius)
+        return rdf(x, c, first, mask(pair), bins, radius, ids)
     if kind == "transport":
         if t is None:
             raise ValueError("No MD times for this trajectory")
@@ -120,8 +180,38 @@ def analyze(
             raise ValueError("For D select a stationary fixed-cell production window")
         vel = vectors(reader, "x_velocities_A_fs")
         if vel is not None:
-            vel = vel[window][:, first]
-        return transport(unwrap(x[:, first], c, pbc), t[window], vel, fit, drift)
+            vel = vel[window]
+        if ids is not None:
+            if species != "*":
+                raise ValueError(
+                    "Use * with molecular centers. Define complete groups in molecule order"
+                )
+            if masses is None:
+                from vibeviewer.elements import STANDARD_ATOMIC_WEIGHTS
+
+                from .core import SYMBOL_TO_Z
+
+                masses = [STANDARD_ATOMIC_WEIGHTS[SYMBOL_TO_Z[name]] for name in s]
+            if np.shape(masses) != (len(s),):
+                raise ValueError("Supply one mass for each atom")
+            x, vel = centers(x, vel, c, pbc, ids, array(masses))
+        else:
+            x = x[:, first]
+            if vel is not None:
+                vel = vel[:, first]
+        if drift and x.shape[1] < 2:
+            raise ValueError("Drift removal needs at least two selected particles")
+        result = transport(unwrap(x, c, pbc), t[window], vel, fit, drift)
+        if (
+            any(pbc)
+            and not all(pbc)
+            or c is not None
+            and not np.allclose(c, c[0], rtol=1.0e-8, atol=1.0e-8)
+        ):
+            result.pop("D_vacf_m2_s", None)
+        if ids is not None:
+            result["molecular_centers"] = x.shape[1]
+        return result
     if kind == "forces":
         forces = vectors(reader, "x_forces_Ha_bohr")
         if forces is None:

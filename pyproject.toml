@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibe-cp2k"
-version = "0.17.0"
+version = "0.18.0"
 description = "Optional CP2K editor, parallel launches and electronic fields for Vibyverse"
 requires-python = ">=3.12"
 readme = "README.md"
@@ -16,6 +16,8 @@ dependencies = ["numpy>=1.26", "scipy>=1.10", "spglib>=2.0"]
 Repository = "https://github.com/DCM-Uni-Paderborn/vibe-cp2k"
 Issues = "https://github.com/DCM-Uni-Paderborn/vibe-cp2k/issues"
 [project.optional-dependencies]
+amber = ["openmm>=8.2", "ParmEd>=4.3"]
+ipi = ["ipi>=3.3"]
 apps = ["vibeviewer>=4.1.8", "vibesketcher>=0.8.14", "qvf-writer[validate]>=0.12.2"]
 test = ["pytest>=8", "ruff>=0.16"]
 

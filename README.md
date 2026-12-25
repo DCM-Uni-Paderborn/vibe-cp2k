@@ -9,13 +9,28 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## Install 0.17.0
+## New in 0.18.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.17.0)
+* [Classical simulations](PLUGIN.md#force-fields-and-trajectories) support
+  AMBER topologies and Amber14/TIP3P assignment from a complete PDB. Join
+  checked FIST restart segments with forces, velocities and cell history.
+  Select molecules for intermolecular RDFs, center-of-mass motion, diffusion
+  tensors, block errors and the running Green–Kubo integral.
+* [Ring polymers](PLUGIN.md#pint-and-i-pi) include mode analysis, bead plots,
+  local i-PI clients and restart support.
+* [Model checks](PLUGIN.md#model-checks) and [coupled calculations](PLUGIN.md#coupled-calculations)
+  cover model metadata and ensembles, QM/MM boundaries, MIXED and EMBED.
+* Inspect minimal-basis orbitals, bond orders, orbital-free energies, evGW
+  cycles, excited states, active spaces, reaction paths and spectra in the
+  [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
+
+## Install 0.18.0
+
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.18.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.17.0/vibe_cp2k-0.17.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.18.0/vibe_cp2k-0.18.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -23,11 +38,18 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.17.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.17.0/vibe_cp2k-0.17.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.18.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.18.0/vibe_cp2k-0.18.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
+
+For optional AMBER and i-PI workflows, install the downloaded wheel with
+the relevant extras in the same environment.
+
+~~~sh
+python -m pip install './vibe_cp2k-0.18.0-py3-none-any.whl[amber,ipi]'
+~~~
 
 Public Sketcher 0.8.14 and Viewer 4.1.9 support input generation. Use
 `vibe-cp2k-sketcher writers` to check the Sketcher CLI registration. Full panels,
@@ -130,6 +152,7 @@ periodic direction. A magnetic parent group is filtered to compatible operations
 electron count and CP2K cubes, especially for large vacuum regions and tight shells.
 
 On macOS, inspect the loaded OpenMP runtimes with `vibe-cp2k --doctor`.
+Check the Torch and DeepMD routes as well as the default executable.
 Using both GNU and LLVM OpenMP in the same process can break concurrent LAPACK
 operations in LRIGPW. When OpenBLAS and DBCSR use LLVM OpenMP, configure CP2K
 with the same runtime. For example, pass `-DOpenMP_Fortran_LIB_NAMES=omp`,

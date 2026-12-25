@@ -375,10 +375,13 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
             info = None if native or positions_only else orbital_info(text, geometry(0), len(steps))
             del text
             ext = "qvf" if native else "mokp" if info and info.nk else "molden"
+            vector_files = {}
             if body:
                 from .history import history
 
-                history(builder, body, xyz, steps, log, cells, optimization)
+                vector_files = (
+                    history(builder, body, xyz, steps, log, cells, optimization, work) or {}
+                )
             if len(steps) == 1:
                 if not positions_only:
                     source = xyz.with_name(f"{prefix}.{ext}")
@@ -400,6 +403,12 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
                 section["label"] = f"CP2K {optimization or 'MD'} · {len(steps)} wavefunctions"
             section["x_cp2k_steps"] = steps
             section["x_cp2k_run_type"] = optimization or "MD"
+            if positions_only and not optimization and steps[0] > 0:
+                from .restarts import previous_key
+
+                key = previous_key(xyz.parent, steps[0], any(structure.pbc))
+                if key:
+                    section["x_cp2k_previous"] = key
             member = section["members"]["coords"]
             member["shape"][0] = len(steps)
             spool.seek(0)
@@ -407,7 +416,9 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
             with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as z:
                 z.write(spool.name, member["path"])
                 for path, data in builder.members():
-                    if path != member["path"]:
+                    if path in vector_files:
+                        z.write(vector_files[path], path)
+                    elif path != member["path"]:
                         z.writestr(path, data)
                 for i, step in enumerate(steps if not positions_only else ()):
                     source = xyz.with_name(f"{project}-orbitals-{run}_{step}.{ext}")

@@ -34,6 +34,46 @@ class MethodResults(unittest.TestCase):
             x = x - x.mean(axis=0)
             self.assertAlmostEqual((normal_modes(x)[1:] ** 2).sum(), np.mean((x**2).sum(axis=-1)))
 
+    def test_amber_current_geometry(self):
+        from importlib.util import find_spec
+
+        if not (find_spec("openmm") and find_spec("parmed")):
+            self.skipTest("Install the amber extra")
+        from vibe_cp2k.amber import parameterize
+        from vibe_cp2k.core import Atom, Structure
+        from vibe_cp2k.generator import build
+
+        with tempfile.TemporaryDirectory() as work:
+            pdb = Path(work) / "water.pdb"
+            top = Path(work) / "water.prmtop"
+            pdb.write_text("""HETATM    1    O HOH A   1       0.000   0.000   0.000  1.00  0.00           O
+HETATM    2   H1 HOH A   1       0.757   0.000   0.586  1.00  0.00           H
+HETATM    3   H2 HOH A   1      -0.757   0.000   0.586  1.00  0.00           H
+END
+""")
+            parameterize(pdb, top)
+            opts = {"method": "FIST", "potential": "AMBER topology", "amber_path": str(top)}
+            xyz = np.array([[0, 0, 0], [0.76, 0, 0.6], [-0.76, 0, 0.6]])
+            mol = Structure([Atom(s, row) for s, row in zip("OHH", xyz, strict=True)])
+            text = build(mol, opts)
+            self.assertIn("PARMTYPE AMBER", text)
+            self.assertIn("CONNECTIVITY AMBER", text)
+            coords = np.array(
+                [
+                    row.split()[1:]
+                    for row in text.split("&COORD\n")[-1]
+                    .split("&END COORD")[0]
+                    .strip()
+                    .splitlines()
+                ],
+                float,
+            )
+            np.testing.assert_allclose(coords - coords[0], xyz)
+            with self.assertRaises(ValueError):
+                build(mol, opts, charge=1)
+            with self.assertRaises(ValueError):
+                parameterize(pdb, top)
+
     def test_driver_bounds(self):
         for count, timeout in ((0, 1), (1, np.inf), (1, -1)):
             with self.assertRaises(ValueError):

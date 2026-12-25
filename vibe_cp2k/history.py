@@ -1,5 +1,6 @@
 """Attach CP2K dynamics records only to matching structures and step numbers."""
 
+import hashlib
 import re
 
 import numpy as np
@@ -99,7 +100,7 @@ def stress(path, report, times):
     report.update(stress_GPa=stresses, pressure_GPa=pressure)
 
 
-def history(builder, body, xyz, steps, log, cells, optimization):
+def history(builder, body, xyz, steps, log, cells, optimization, work):
     from .observables import attach, force_metrics, model
     from .trajectory import _xyz_frames
 
@@ -143,14 +144,35 @@ def history(builder, body, xyz, steps, log, cells, optimization):
             data = array(np.loadtxt(table, ndmin=2))
             if data.shape[1] == 7 and np.all(np.diff(data[:, 0]) > 0):
                 rows = {row[0]: row for row in data}
-                for s, t in zip(steps, times, strict=True):
+                for s, t, e in zip(steps, times, energies, strict=True):
                     if s in rows and t is not None and abs(rows[s][1] - t) > 5.01e-4:
                         raise ValueError("MD energy time mismatch")
+                    if s in rows and e is not None and abs(rows[s][4] - e) > 1.0e-7:
+                        raise ValueError("MD potential energy differs from position history")
                 for i, key in ((2, "kinetic_Ha"), (3, "temperature_K"), (5, "conserved_Ha")):
                     report[key] = [float(rows[s][i]) if s in rows else None for s in steps]
         if report["method"] == "FIST" and "&DERIVATIVES" in body.upper():
             with log.open(errors="replace") as stream:
                 terms = list(contributions(stream))
+            # CP2K recomputes the boundary energy on a restart, but writes
+            # the position, force and velocity histories from the next step.
+            if len(terms) == len(steps) + 1 and steps[0] > 0:
+                prior = xyz.with_name("checkpoint.xyz")
+                start = re.search(r"(?im)^\s*STEP_START_VAL\s+(\d+)\s*$", body)
+                if (
+                    start
+                    and int(start[1]) + 1 == steps[0]
+                    and prior.is_file()
+                    and not prior.is_symlink()
+                ):
+                    frame = next(_xyz_frames(prior), None)
+                    if (
+                        frame
+                        and frame[0] + 1 == steps[0]
+                        and frame[3] == symbols
+                        and abs(frame[2] - terms[0]["total_Ha"]) <= 1e-8
+                    ):
+                        terms = terms[1:]
             if len(terms) != len(steps) or not np.allclose(
                 [v["total_Ha"] for v in terms], energies, rtol=0, atol=1e-8
             ):
@@ -169,33 +191,54 @@ def history(builder, body, xyz, steps, log, cells, optimization):
         if not match:
             continue
         unit = re.search(r"(?im)^\s*UNIT\s+(\S+)", match[1])
-        if unit and unit[1].lower() != ("bohr*au_t^-1" if tag == "vel" else "hartree*bohr^-1"):
+        if unit and unit[1].strip('"').lower() != (
+            "bohr*au_t^-1" if tag == "vel" else "hartree*bohr^-1"
+        ):
             continue
         if groups["all"] is None:
             groups = {"all": list(range(len(symbols)))}
         index = {n: i for i, n in enumerate(steps)}
-        data = np.empty((len(steps), len(symbols), 3))
-        seen = set()
-        for step, t, e, names, a, _ in _xyz_frames(file):
-            if step not in index:
-                continue
-            i = index[step]
-            if (
-                names != symbols
-                or step in seen
-                or (times[i] is not None and (t is None or abs(times[i] - t) > 5.01e-4))
-                or (energies[i] is not None and abs(energies[i] - e) > 1e-7)
-            ):
-                raise ValueError(f"{keyword} atom, step, energy or time mismatch")
-            seen.add(step)
-            if tag == "frc":
-                for metric, value in force_metrics(a, groups).items():
-                    report.setdefault(metric, [None] * len(steps))[i] = value
-            data[i] = a if tag == "frc" else a * AU_VELOCITY
+        target = work / (key + ".bin")
+        with target.open("xb") as spool:
+            seen = set()
+            for step, t, e, names, a, _ in _xyz_frames(file):
+                if step not in index:
+                    continue
+                i = index[step]
+                if (
+                    names != symbols
+                    or step in seen
+                    or (times[i] is not None and (t is None or abs(times[i] - t) > 5.01e-4))
+                    or (energies[i] is not None and abs(energies[i] - e) > 1e-7)
+                ):
+                    raise ValueError(f"{keyword} atom, step, energy or time mismatch")
+                seen.add(step)
+                if tag == "frc":
+                    for metric, value in force_metrics(a, groups).items():
+                        if metric not in report:
+                            report[metric] = [None] * len(steps)
+                        report[metric][i] = value
+                values = a if tag == "frc" else a * AU_VELOCITY
+                spool.seek(i * len(symbols) * 3 * 8)
+                values.astype("<f8", copy=False).tofile(spool)
         if len(seen) == len(steps):
-            binaries[key] = data
+            binaries[key] = target
         elif seen:
             report[key + "_coverage"] = f"{len(seen)}/{len(steps)} · no complete vector history"
     attach(builder, report)
-    for key, data in binaries.items():
-        builder.add_binary("cp2k_results", "x_cp2k.analysis", "x_" + key, data, "float64")
+    files = {}
+    for key, target in binaries.items():
+        # Obtain the canonical member path and dtype from the public writer,
+        # then stream the remaining frames alongside the coordinate spool.
+        with target.open("rb") as stream:
+            sample = np.fromfile(stream, dtype="<f8", count=len(symbols) * 3).reshape(1, -1, 3)
+            stream.seek(0)
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        builder.add_binary("cp2k_results", "x_cp2k.analysis", "x_" + key, sample, "float64")
+        spec = next(s for s in builder.manifest["sections"] if s["id"] == "cp2k_results")[
+            "members"
+        ]["x_" + key]
+        spec["shape"][0] = len(steps)
+        spec["sha256"] = digest
+        files[spec["path"]] = target
+    return files

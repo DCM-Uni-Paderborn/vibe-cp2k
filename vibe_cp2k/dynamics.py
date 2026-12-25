@@ -73,13 +73,19 @@ def unwrap(coords, cells, pbc):
     return np.concatenate([x[:1], x[0] + steps.cumsum(axis=0)])
 
 
-def rdf(coords, cells, first, second, bins=100, radius=None):
+def rdf(coords, cells, first, second, bins=100, radius=None, groups=None):
     """Per-frame, finite-size-normalized RDF for a 3D periodic trajectory."""
     x = array(coords)
     cells = array(cells)
     volumes = cell_metrics(cells)["volume_A3"]
     a, b = np.flatnonzero(first), np.flatnonzero(second)
-    pairs = len(a) * len(b) - len(np.intersect1d(a, b))
+    labels = np.arange(len(first)) if groups is None else np.asarray(groups)
+    if labels.shape != (x.shape[1],) or len(first) != len(labels) or len(second) != len(labels):
+        raise ValueError("Check RDF groups and atom masks")
+    _, ids = np.unique(labels, return_inverse=True)
+    pairs = len(a) * len(b) - int(
+        np.bincount(ids[a], minlength=len(ids)) @ np.bincount(ids[b], minlength=len(ids))
+    )
     if pairs <= 0 or len(x) != len(cells) or int(bins) != bins or bins < 1:
         raise ValueError("Select two nonempty atom sets with distinct pairs and matching cells")
     bound = 0.5 / np.linalg.norm(np.linalg.inv(cells), axis=1).max()
@@ -95,14 +101,15 @@ def rdf(coords, cells, first, second, bins=100, radius=None):
             size = box.diagonal()
             trees = [cKDTree(np.mod(frame[ids], size) % size, boxsize=size) for ids in (a, b)]
             coo = trees[0].sparse_distance_matrix(trees[1], cutoff, output_type="coo_matrix")
-            dist = coo.data[a[coo.row] != b[coo.col]]
+            dist = coo.data[ids[a[coo.row]] != ids[b[coo.col]]]
         else:
             dist = np.concatenate(
                 [
                     np.linalg.norm(
-                        image(frame[b[b != i]] - frame[i], box, np.ones(3, bool)), axis=-1
+                        image(frame[b[ids[b] != ids[i]]] - frame[i], box, np.ones(3, bool)), axis=-1
                     )
                     for i in a
+                    if np.any(ids[b] != ids[i])
                 ]
             )
         hist = np.histogram(dist, bins=edges)[0]
@@ -164,6 +171,12 @@ def transport(coords, times, velocities=None, fit=None, drift=False):
         "velocity_source": "saved" if velocities is not None else "finite differences",
         "mean_motion_removed": drift,
     }
+    if velocities is not None:
+        from scipy.integrate import cumulative_trapezoid
+
+        result["D_vacf_m2_s"] = (
+            cumulative_trapezoid(result["vacf_A2_fs2"], lag, initial=0) * 1.0e-5 / 3
+        ).tolist()
     if fit is not None:
         lo, hi = fit
         mask = (lag >= lo) & (lag <= hi)

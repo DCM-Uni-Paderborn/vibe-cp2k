@@ -516,12 +516,18 @@ def water_checks(signs, xyz, cell, axes, qm):
 def classical(o, signs, xyz, cell, axes, qm, charge):
     elements = list(dict.fromkeys(signs))
     types = signs
+    if o.potential in ("AMBER topology", "Amber14 from PDB"):
+        if qm:
+            raise ValueError("Choose a dedicated template for AMBER QM/MM")
+        from .amber import amber
+
+        return amber(o, signs, xyz, cell, axes, charge)
     if o.potential == "CHARMM PSF":
         from .forcefield import charmm
 
         if qm:
             raise ValueError("Select a dedicated QM/MM template for PSF link atoms")
-        return charmm(o, signs, axes, charge)
+        return charmm(o, signs, axes, charge, xyz, cell)
     if o.potential == "Custom MM":
         if not o.mm:
             raise ValueError("Supply the contents of &MM")

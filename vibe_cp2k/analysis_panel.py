@@ -8,11 +8,22 @@ import numpy as np
 from .analysis import analyze, curves
 from .dynamics import statistics
 
-MODES = ["History", "RDF", "Coordination", "MSD", "VACF", "Force projection", "Bead projection"]
+MODES = [
+    "History",
+    "RDF",
+    "Coordination",
+    "MSD",
+    "VACF",
+    "Green–Kubo",
+    "Force projection",
+    "Bead projection",
+]
 DEFAULTS = {
     "mode": "History",
     "series": "potential_Ha",
     "element": "*",
+    "molecules": "",
+    "drift": False,
     "other": "*",
     "first": 1,
     "last": "",
@@ -47,13 +58,27 @@ def controls(v, html, ctrl):
                     label=label, v_model=("cp_plot_" + name,), type="number", density="compact"
                 )
         with html.Div(classes="d-flex ga-2", v_if="cp_plot_mode !== 'History'"):
-            v.VTextField(label="Element or *", v_model=("cp_plot_element",), density="compact")
             v.VTextField(
-                label="Partner or *",
+                label="Element, atom IDs or *", v_model=("cp_plot_element",), density="compact"
+            )
+            v.VTextField(
+                label="Partner, atom IDs or *",
                 v_model=("cp_plot_other",),
                 v_if="['RDF','Coordination'].includes(cp_plot_mode)",
                 density="compact",
             )
+        v.VTextField(
+            label="Molecules · size 3 or 1-3 | 4-6 · exclude internal pairs or use centers with *",
+            v_model=("cp_plot_molecules",),
+            v_if="['RDF','Coordination','MSD','VACF','Green–Kubo'].includes(cp_plot_mode)",
+            density="compact",
+        )
+        v.VCheckbox(
+            label="Subtract mean motion of selection",
+            v_model=("cp_plot_drift",),
+            v_if="['MSD','VACF','Green–Kubo'].includes(cp_plot_mode)",
+            density="compact",
+        )
         v.VTextField(
             label="Optional MSD fit interval in fs · start end",
             v_model=("cp_plot_fit",),
@@ -216,7 +241,13 @@ def bind(viewer):
                 image, msg = arrows(data, state.cp_plot_plane, frame)
             elif mode in ("RDF", "Coordination"):
                 result = analyze(
-                    reader, "rdf", state.cp_plot_element, state.cp_plot_other, first, last
+                    reader,
+                    "rdf",
+                    state.cp_plot_element,
+                    state.cp_plot_other,
+                    first,
+                    last,
+                    molecules=state.cp_plot_molecules or "",
                 )
                 a, b = ("r_A", "g_r") if mode == "RDF" else ("outer_radius_A", "coordination")
                 image = curve(result[a], result[b], mode + " · r (Å)")
@@ -227,9 +258,21 @@ def bind(viewer):
                     else None
                 )
                 result = analyze(
-                    reader, "transport", state.cp_plot_element, start=first, stop=last, fit=fit
+                    reader,
+                    "transport",
+                    state.cp_plot_element,
+                    start=first,
+                    stop=last,
+                    fit=fit,
+                    molecules=state.cp_plot_molecules or "",
+                    drift=bool(state.cp_plot_drift),
                 )
                 a, b = ("lag_fs", "msd_A2") if mode == "MSD" else ("vacf_lag_fs", "vacf_A2_fs2")
+                if mode == "Green–Kubo":
+                    if "D_vacf_m2_s" not in result:
+                        raise ValueError("Use saved velocities with a fixed cell and 3D motion")
+                    b = "D_vacf_m2_s"
+                    msg = "Running 3D VACF integral · check stationarity and plateau before reporting D"
                 image = curve(result[a], result[b], b + " · lag (fs)")
                 if mode == "VACF":
                     msg = "Velocities · " + result["velocity_source"]

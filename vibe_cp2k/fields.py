@@ -767,6 +767,8 @@ FIELDS = [
             "Water · flexible",
             "Lennard-Jones",
             "CHARMM PSF",
+            "AMBER topology",
+            "Amber14 from PDB",
             "MACE",
             "DeepMD",
             "MACE · Cu test",
@@ -806,6 +808,20 @@ FIELDS = [
     field("topology", "Contents of &TOPOLOGY", kind="area", method=MM, potential="Custom MM"),
     field(
         "psf_path", "PSF path · named types in structure order", method=MM, potential="CHARMM PSF"
+    ),
+    field(
+        "amber_path",
+        "Ordered PRMTOP or complete PDB with hydrogens · absolute path",
+        method="FIST",
+        potential="AMBER topology|Amber14 from PDB",
+    ),
+    field(
+        "amber_cutoff",
+        "AMBER nonbonded cutoff (Å)",
+        10.0,
+        kind="number",
+        method="FIST",
+        potential="AMBER topology|Amber14 from PDB",
     ),
     field("prm_path", "CHARMM parameter path", method=MM, potential="CHARMM PSF"),
     field(

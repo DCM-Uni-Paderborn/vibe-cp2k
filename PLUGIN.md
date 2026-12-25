@@ -1,10 +1,10 @@
-# vibe-cp2k 0.17.0
+# vibe-cp2k 0.18.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.17.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.18.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -216,6 +216,27 @@ structure. The plugin obtains types and connectivity from the PSF. Check
 the mapping, especially for custom masses and same-element permutations.
 Keep both files available to CP2K. Other force fields can use Custom MM.
 
+With the **amber** extra, select **AMBER topology** for an existing
+additive PRMTOP or **Amber14 from PDB** to type an ordered, complete PDB
+using the Amber14 and TIP3P templates bundled with OpenMM. Keep the PDB in
+the same atom order as the structure. Coordinates always come from the current
+structure in the editor. The generated PRMTOP is cached locally with a key
+derived from the source bytes and library versions. Keep it accessible to
+CP2K or generate a separate, permanent topology with the command below.
+
+~~~sh
+vibe-cp2k --parameterize prepared.pdb -o prepared.prmtop
+~~~
+
+Supply protonation states and hydrogens in advance. The typing tool cannot
+infer arbitrary ligand parameters from an XYZ geometry. Check all assignments,
+especially permutations of the same element. The editor checks charge, atom
+order by element, explicit bonds and uniform 1–4 divisors on active torsions.
+It screens bond lengths outside 0.35–3.5 Å for obvious order errors. Use
+Custom MM for unusual bonds, mixed 1–4 rules or nonstandard topologies.
+Check the cutoff and mesh convergence for periodic systems. For isolated
+calculations set the cutoff to cover all required pairs.
+
 **Record FIST energy terms** requests verbose native force diagnostics.
 For single points and MD the analysis retains printed terms in kcal/mol
 and the available Ewald diagnostics in Hartree. The printed terms have
@@ -237,7 +258,32 @@ samples over candidate starts in the first half of the interval. Its
 standard error uses a paired positive-sequence autocorrelation estimate.
 Inspect stationarity and sampling length before using these estimates.
 
-For RDF, select two elements or * for all atoms. Self pairs are excluded.
+To continue a FIST MD job, use **Submit MD restart** in Viewer. The
+staged job retains the checkpoint XYZ and cell. Use the original segment
+followed by the newly archived frames. The join checks the preceding step,
+energy, positions, cell and time, and requires compatible saved quantities.
+
+~~~sh
+vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf
+~~~
+
+Position, force and velocity histories are spooled to disk during import.
+Allow scratch space for the raw vectors. Opening and analysing a complete QVF,
+validation and concatenating runs can still require trajectory-sized memory.
+
+For RDF select elements, atom numbers such as `1-3,7` or `*` for all
+atoms. Self pairs are excluded. Fill **Molecules** with `size 3` for repeated
+three-atom molecules or `1-3 | 4-6` for explicit groups covering all atoms.
+RDF and coordination then exclude all intramolecular pairs and normalize by
+the number of remaining ordered pairs. For MSD, VACF and Green–Kubo use
+`*` with these groups to track centers of mass. Groups must be compact
+within half the periodic cell. Standard atomic weights are used by default.
+For isotope or repartitioned masses pass one mass per atom in the JSON
+`masses` array with the `molecules` selection. Drift removal subtracts the
+mean motion of the selected particles. With saved velocities and fixed 3D
+sampling, `D_vacf_m2_s` is the running trapezoidal integral of the velocity
+autocorrelation divided by three. Check the plateau and sampling uncertainty.
+
 The RDF uses the volume of each 3D periodic cell and a common radius within
 half the smallest cell height. Coordination numbers count neighbors inside
 the outer bin edge. MSD and VACF average over atoms and time origins.

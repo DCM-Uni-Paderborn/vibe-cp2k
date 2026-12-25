@@ -6,7 +6,35 @@ from pathlib import Path
 from .quickstep import quoted, section, token
 
 
-def charmm(o, symbols, axes, charge):
+def check_bonds(bonds, xyz, cell, axes):
+    """Catch order mismatches without guessing connectivity or reordering atoms."""
+    import numpy as np
+
+    from .dynamics import image
+
+    if not bonds:
+        return
+    pairs = np.sort(np.asarray(bonds, dtype=int), axis=1)
+    if (
+        np.any(pairs < 0)
+        or np.any(pairs >= len(xyz))
+        or np.any(pairs[:, 0] == pairs[:, 1])
+        or len(np.unique(pairs, axis=0)) != len(pairs)
+    ):
+        raise ValueError("Invalid or repeated bond in topology")
+    dr = xyz[pairs[:, 0]] - xyz[pairs[:, 1]]
+    if axes == "XYZ":
+        dr = image(dr, cell, np.ones(3, bool))
+    distances = np.linalg.norm(dr, axis=1)
+    bad = np.flatnonzero(~np.isfinite(distances) | (distances < 0.35) | (distances > 3.5))
+    if bad.size:
+        i, j = pairs[bad[0]] + 1
+        raise ValueError(
+            f"Check atom order and bond {i}-{j} ({distances[bad[0]]:.3f} Å). Use Custom MM for atypical bonds."
+        )
+
+
+def charmm(o, symbols, axes, charge, xyz, cell):
     """Use a CHARMM PSF for connectivity and atom types. Keep coordinates in the host."""
     if axes not in {"NONE", "XYZ"}:
         raise ValueError("Use Custom MM for partially periodic electrostatics")
@@ -57,6 +85,18 @@ def charmm(o, symbols, axes, charge):
             charges.append(float(row[6]))
         if not math.isclose(sum(charges), charge, abs_tol=1e-5):
             raise ValueError("PSF and structure charges differ")
+        nb = next((int(line.split()[0]) for line in stream if "!NBOND" in line), None)
+        if nb is None or nb < 0:
+            raise ValueError("Missing or invalid PSF bond count")
+        indices = []
+        while len(indices) < 2 * nb:
+            row = stream.readline()
+            if not row or "!" in row:
+                raise ValueError("Truncated PSF bond table")
+            indices.extend(int(v) - 1 for v in row.split())
+        if len(indices) != 2 * nb:
+            raise ValueError("Incorrect PSF bond count")
+        check_bonds(list(zip(indices[::2], indices[1::2], strict=True)), xyz, cell, axes)
     fmt = "PSF" if "EXT" in header else "UPSF"
     topo = f"CONN_FILE_FORMAT {fmt}\nCONN_FILE_NAME " + paths[0]
     params = section("FORCEFIELD", "PARMTYPE CHM", "PARM_FILE_NAME " + paths[1])
@@ -94,7 +134,16 @@ def atomic_log(log, body, work):
     ):
         if mapping.setdefault(name.upper(), element) != element:
             raise ValueError("Inconsistent MM kind mapping")
-    if not mapping:
+    ordered = []
+    if re.search(r"(?im)^\s*CONNECTIVITY\s+AMBER\s*$", body):
+        coords = re.findall(r"(?ims)^\s*&COORD\s*\n(.*?)^\s*&END\b", body)
+        if len(coords) == 1:
+            from .core import SYMBOL_TO_Z
+
+            ordered = [v.split()[0] for v in coords[0].splitlines() if v.strip()]
+            if any(s not in SYMBOL_TO_Z for s in ordered):
+                ordered = []
+    if not mapping and not ordered:
         return log
     copy = Path(work) / "elements.out"
     table = False
@@ -103,7 +152,11 @@ def atomic_log(log, body, work):
             if "MODULE FIST: ATOMIC COORDINATES IN ANGSTROM" in line:
                 table = True
             elif table and (m := re.match(r"(\s*\d+\s+\d+\s+)(\S+)(?=\s+[-+.\d])", line)):
-                line = m[1] + mapping.get(m[2].upper(), m[2]) + line[m.end() :]
+                index = int(m[1].split()[0]) - 1
+                if ordered and not 0 <= index < len(ordered):
+                    raise ValueError("Inconsistent AMBER atom count")
+                sym = ordered[index] if ordered else mapping.get(m[2].upper(), m[2])
+                line = m[1] + sym + line[m.end() :]
             elif table and line.strip() and "Atom Kind Name" not in line:
                 table = False
             dst.write(line)

@@ -168,7 +168,7 @@ def installation():
                     builds[key]["openmp_runtimes"] = libs
                     if len(libs) > 1:
                         builds[key]["warning"] = (
-                            "Mixed OpenMP runtimes. Rebuild CP2K with the same runtime as BLAS and DBCSR before threaded LRIGPW runs."
+                            "Mixed OpenMP runtimes. Use one runtime for CP2K, BLAS, DBCSR and model libraries before running threaded calculations."
                         )
             except (OSError, subprocess.SubprocessError, StopIteration) as exc:
                 report["problems"][key] = str(exc) or "No CP2K flags reported"

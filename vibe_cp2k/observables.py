@@ -48,6 +48,11 @@ def model(builder, body, folder):
         return {}, {}
     st = built_structure(builder, "structure")
     report = {"method": method}
+    if method == "FIST":
+        if m := re.search(r"(?m)^\s*# vibe-cp2k AMBER ([0-9a-f]{64}) (\d+)\s*$", body):
+            report.update(potential="AMBER", topology_sha256=m[1], bonds=int(m[2]))
+        elif keyword(body, "PARMTYPE").upper() == "CHM":
+            report["potential"] = "CHARMM"
     if method == "EIP":
         report["potential"] = keyword(body, "EIP_MODEL")
     if method == "NNP":

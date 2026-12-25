@@ -314,6 +314,12 @@ def main():
         release = "uninstalled"
     parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--parameterize",
+        type=Path,
+        metavar="PDB",
+        help="Assign Amber14/TIP3P templates and write a new topology with -o system.prmtop",
+    )
     action.add_argument("--model-info", type=Path)
     action.add_argument("--compare-models", type=Path, nargs="+")
     action.add_argument("--ipi-beads", nargs="+", type=Path, metavar="PROPERTIES_AND_XYZ")
@@ -711,6 +717,11 @@ def main():
                 raise ValueError("Select at least two active-space QVF results")
             print(compare(items))
             return
+        if args.parameterize:
+            from .amber import parameterize
+
+            parameterize(args.parameterize, Path(args.o))
+            return
         if args.model_info or args.compare_models:
             import json
 
@@ -782,7 +793,7 @@ def main():
             from .restarts import join
 
             count = join(args.join_restarts, Path(args.o))
-            print(f"Wrote {count} MD wavefunctions to {args.o}")
+            print(f"Wrote {count} MD frames to {args.o}")
             return
         if args.wavefunction:
             if not args.o.lower().endswith(".qvf") or args.i == "calculation.inp":

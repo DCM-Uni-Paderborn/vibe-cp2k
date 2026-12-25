@@ -104,6 +104,21 @@ def main():
             assert np.shape(analyze(r, "forces")["forces_Ha_bohr"]) == (5, 3, 3)
             assert analyze(r, "transport")["velocity_source"] == "saved"
             assert "temperature K" in lines(report, 2)
+        from vibe_cp2k.live import stage
+        from vibe_cp2k.restarts import join
+
+        continuation = root / "continuation"
+        stage(root / "fist", continuation, 3)
+        subprocess.run([CLI, "--omp", "1"], cwd=continuation, check=True, timeout=240)
+        dest = root / "full.qvf"
+        name = "calculation-pos-1.qvf"
+        assert join([root / "fist" / name, continuation / name], dest) == 8
+        with QVFReader(dest) as r:
+            assert read(r)["step"] == list(range(8))
+            assert len(read(r)["bond_kcal_mol"]) == 8
+            assert np.shape(analyze(r, "forces")["forces_Ha_bohr"]) == (8, 3, 3)
+            assert len(analyze(r, "transport")["D_vacf_m2_s"]) == 8
+
         pint = sketch(st, "pint", {"run": "PINT", "method": "FIST", "steps": 2, "beads": 4})
         with QVFReader(run(root, "pint", pint, "calculation-rings-1.qvf")) as r:
             rings = r.read_trajectory("trajectory").coords.reshape(3, 4, 3, 3)

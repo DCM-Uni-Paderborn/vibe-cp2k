@@ -31,6 +31,38 @@ class DynamicsTests(unittest.TestCase):
         )
         self.assertIsNone(transport(x[:100], np.arange(100), fit=(3, 24))["D_block_se_m2_s"])
 
+    def test_intermolecular_rdf_and_centers(self):
+        from vibe_cp2k.analysis import centers, groups
+        from vibe_cp2k.forcefield import check_bonds
+
+        xyz = np.zeros((1, 4, 3))
+        xyz[0, :, 0] = [9.9, 0.3, 4, 4.4]
+        box = np.eye(3) * 10
+        ids = groups("1 2 | 3-4", 4)
+        np.testing.assert_array_equal(ids, groups("size 2", 4))
+        flag = [True, False, True, False]
+        partner = np.logical_not(flag)
+        hist = rdf(xyz, [box], flag, partner, 5, 5, ids)
+        self.assertEqual(hist["coordination"][0], 0)
+        self.assertEqual(hist["coordination"][-1], 1)
+        com, v = centers(xyz, np.ones_like(xyz), [box], [True] * 3, ids, np.array([3, 1, 3, 1]))
+        np.testing.assert_allclose(com[0, :, 0], [10, 4.1])
+        np.testing.assert_allclose(v, 1)
+        check_bonds([(0, 1)], xyz[0], box, "XYZ")
+        with self.assertRaises(ValueError):
+            check_bonds([(0, 1)], xyz[0], box, "NONE")
+        with self.assertRaises(ValueError):
+            groups("1 2 | 2-4", 4)
+
+    def test_vacf_integral(self):
+        from vibe_cp2k.dynamics import transport
+
+        x = np.zeros((6, 2, 3))
+        t = np.arange(6) * 0.5
+        r = transport(x, t, np.ones_like(x))
+        np.testing.assert_allclose(r["D_vacf_m2_s"], t * 1.0e-5)
+        self.assertNotIn("D_vacf_m2_s", transport(x, t))
+
     def test_wrapping(self):
         box = np.array([[4.0, 0, 0], [3.6, 2.0, 0], [0, 0, 6.0]])
         delta = np.array([[3.7, 1.0, 1.1], [-5.7, 6.0, 2.0]])
