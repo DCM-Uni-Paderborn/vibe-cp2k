@@ -320,6 +320,11 @@ def main():
     action.add_argument("--ipi", nargs=2, type=Path, metavar=("SERVER_XML", "CLIENT_INP"))
     parser.add_argument("--clients", type=int, default=1)
     parser.add_argument("--ipi-timeout", type=float, default=300)
+    parser.add_argument(
+        "--ipi-extend",
+        type=int,
+        help="Use an i-PI checkpoint in place of server.xml and run this many additional steps",
+    )
     action.add_argument(
         "--delta-scf",
         nargs=2,
@@ -731,7 +736,14 @@ def main():
         if args.ipi:
             from .ipi import launch
 
-            launch(*args.ipi, Path(args.o), args.clients, args.ipi_timeout, int(args.omp or 1))
+            launch(
+                *args.ipi,
+                Path(args.o),
+                args.clients,
+                args.ipi_timeout,
+                int(args.omp or 1),
+                args.ipi_extend,
+            )
             return
         if args.elastic_fit or args.analyze:
             import json

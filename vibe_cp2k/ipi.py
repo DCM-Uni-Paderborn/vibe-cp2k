@@ -12,7 +12,41 @@ from pathlib import Path
 from .runtime import engine, limits
 
 
-def launch(server, client, out, count=1, timeout=300, threads=1):
+def resume_xml(xml, steps):
+    """Continue an i-PI checkpoint in a fresh directory, preserving beads and RNG."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise ValueError("Invalid i-PI checkpoint XML") from exc
+    if (
+        root.tag != "simulation"
+        or steps < 1
+        or any(
+            len(root.findall(key)) != 1
+            for key in (
+                "step",
+                "total_steps",
+                "system",
+                "system/beads",
+                "ffsocket",
+                "ffsocket/address",
+                "prng",
+            )
+        )
+        or root.find("ffsocket").get("mode") != "unix"
+    ):
+        raise ValueError("Expected one Unix driver and a complete one-system i-PI checkpoint")
+    last = int(root.findtext("step") or "-1")
+    if last < 0 or int(root.findtext("total_steps") or "-1") < last:
+        raise ValueError("Invalid i-PI checkpoint step")
+    root.find("total_steps").text = str(last + steps)
+    root.find("ffsocket/address").text = "{{SOCKET}}"
+    return ET.tostring(root, encoding="unicode")
+
+
+def launch(server, client, out, count=1, timeout=300, threads=1, more=None):
     if min(count, threads) < 1 or count * threads > limits()[0] or not 0 < timeout < float("inf"):
         raise ValueError("Check client count, thread limit and timeout")
     binary = shutil.which("i-pi")
@@ -25,6 +59,8 @@ def launch(server, client, out, count=1, timeout=300, threads=1):
     if socket.exists() or socket.is_symlink():
         raise FileExistsError(socket)
     xml, inp = server.read_text(), client.read_text()
+    if more is not None:
+        xml = resume_xml(xml, more)
     if (
         "{{SOCKET}}" not in xml
         or "{{SOCKET}}" not in inp
@@ -95,7 +131,7 @@ def import_beads(properties, files, dest):
     from .core import SYMBOL_TO_Z
     from .dynamics import array, image
     from .observables import attach
-    from .pint import aligned
+    from .pint import aligned, normal_modes
 
     if dest.exists() or dest.is_symlink():
         raise FileExistsError(dest)
@@ -104,6 +140,36 @@ def import_beads(properties, files, dest):
         for line in properties.read_text().splitlines()
         if line.startswith("# column") and "-->" in line
     ]
+    if not header:
+        # i-PI resumes without headers. Only trust the matching checkpoint,
+        # including its expected output name, bead count, stride, and step range.
+        import xml.etree.ElementTree as ET
+
+        xml = properties.parent / "server.xml"
+        if not xml.is_file():
+            raise ValueError("Missing header and checkpoint")
+        try:
+            root = ET.fromstring(xml.read_text())
+        except ET.ParseError as exc:
+            raise ValueError("Invalid i-PI XML") from exc
+        if any(
+            len(root.findall(key)) != 1
+            for key in ("output", "output/properties", "system/beads", "step", "total_steps")
+        ):
+            raise ValueError("Missing i-PI checkpoint properties")
+        node = root.find("output/properties")
+        name = root.find("output").get("prefix", "ipi") + "." + node.get("filename", "properties")
+        if properties.name != name or len(files) != int(
+            root.find("system/beads").get("nbeads", "0")
+        ):
+            raise ValueError("Output name or bead count differs from checkpoint")
+        header = [s.strip() for s in (node.text or "").strip().strip("[]").split(",")]
+        stride = int(node.get("stride", "1"))
+        if stride != 1 or not np.array_equal(
+            np.loadtxt(properties, ndmin=2)[:, 0],
+            np.arange(int(root.findtext("step")) + 1, int(root.findtext("total_steps")) + 1),
+        ):
+            raise ValueError("Use a complete, unit-stride continuation")
     if header != ["step", "time{femtosecond}", "potential", "kinetic_cv", "temperature{kelvin}"]:
         raise ValueError("Check i-PI property order and units")
     rows = array(np.loadtxt(properties, ndmin=2))
@@ -186,6 +252,12 @@ def import_beads(properties, files, dest):
         b,
         {
             "method": "i-PI",
+            **{
+                f"mode_{j}_rms_A": v.tolist()
+                for j, v in enumerate(np.array([normal_modes(d) for d in delta]).T)
+                if j
+            },
+            "virial_total_Ha": (rows[:, 2] + rows[:, 3]).tolist(),
             "representation": "rings",
             "beads": len(files),
             "step": steps,

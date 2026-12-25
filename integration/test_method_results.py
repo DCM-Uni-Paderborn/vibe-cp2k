@@ -18,6 +18,22 @@ from vibe_cp2k.subsystems import links
 
 
 class MethodResults(unittest.TestCase):
+    def test_checkpoint(self):
+        from vibe_cp2k.ipi import resume_xml
+        from vibe_cp2k.pint import normal_modes
+
+        xml = "<simulation><step>4</step><total_steps>4</total_steps><prng/><ffsocket mode='unix'><address>old</address></ffsocket><system><beads/></system></simulation>"
+        result = resume_xml(xml, 4)
+        self.assertIn("<total_steps>8</total_steps>", result)
+        self.assertIn("{{SOCKET}}", result)
+        for bad in [xml.replace("unix", "inet"), xml.replace("<prng/>", ""), ""]:
+            with self.assertRaises(ValueError):
+                resume_xml(bad, 5)
+        for n in (2, 3, 4, 5):
+            x = np.arange(n * 6).reshape(n, 2, 3)
+            x = x - x.mean(axis=0)
+            self.assertAlmostEqual((normal_modes(x)[1:] ** 2).sum(), np.mean((x**2).sum(axis=-1)))
+
     def test_driver_bounds(self):
         for count, timeout in ((0, 1), (1, np.inf), (1, -1)):
             with self.assertRaises(ValueError):

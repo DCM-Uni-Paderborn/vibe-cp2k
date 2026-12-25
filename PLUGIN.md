@@ -286,11 +286,15 @@ the printed virial kinetic and potential energy estimators.
 For trusted local inputs, install the optional ipi package and put i-pi
 on PATH. Set the Unix socket address and CP2K DRIVER HOST to the literal
 {{SOCKET}}, with PREFIX ipi and UNIX. Supply absolute data paths and a
-new output directory. Restart from an i-PI checkpoint with a fresh socket
-placeholder. The coupled output remains available after either process exits.
+new output directory. For a single-system Unix checkpoint use
+`--ipi-extend` with the number of additional steps. The driver creates a new
+socket and leaves the original checkpoint untouched. For headerless unit-stride
+continuations keep the matching server.xml next to the property file. The
+importer verifies step numbers, units and the bead count.
 
 ```sh
 vibe-cp2k --ipi server.xml driver.inp --clients 2 --omp 1 -o run
+vibe-cp2k --ipi run/RESTART driver.inp --ipi-extend 20 --clients 2 --omp 1 -o continued
 vibe-cp2k --ipi-beads run/water.properties run/water.positions_0.xyz run/water.positions_1.xyz -o rings.qvf
 ```
 

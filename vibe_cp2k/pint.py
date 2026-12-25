@@ -13,6 +13,20 @@ from .trajectory import _xyz_frames, import_positions
 from .volumes import builder_for
 
 
+def normal_modes(delta):
+    n = len(delta)
+    powers = (np.abs(np.fft.rfft(delta, axis=0) / n) ** 2).sum(axis=-1)
+    powers[1 : (n + 1) // 2] *= 2
+    if not np.allclose(
+        powers.sum(axis=0),
+        np.mean((delta**2).sum(axis=-1), axis=0),
+        rtol=1.0e-10,
+        atol=1.0e-14,
+    ):
+        raise ValueError("PINT normal modes do not recover the variance")
+    return np.sqrt(powers.mean(axis=1))
+
+
 def aligned(path, steps, columns):
     v = np.loadtxt(path, ndmin=2)
     if (
@@ -101,16 +115,7 @@ def polymer(log, project, body):
                         )
                     if np.max(abs(delta.mean(axis=0))) > 1e-6:
                         raise ValueError(f"PINT centroid differs from bead average at step {step}")
-                    powers = (np.abs(np.fft.rfft(delta, axis=0) / n) ** 2).sum(axis=-1)
-                    powers[1 : (n + 1) // 2] *= 2
-                    if not np.allclose(
-                        powers.sum(axis=0),
-                        np.mean((delta**2).sum(axis=-1), axis=0),
-                        rtol=1.0e-10,
-                        atol=1.0e-14,
-                    ):
-                        raise ValueError("PINT normal modes do not recover the variance")
-                    modes.append(np.sqrt(powers.mean(axis=1)))
+                    modes.append(normal_modes(delta))
                     coords[i] = origin + delta
                     radii.append(np.sqrt(np.mean(np.sum(delta**2, axis=-1), axis=0)))
                     steps.append(step)
