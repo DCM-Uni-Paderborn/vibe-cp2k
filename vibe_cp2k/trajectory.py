@@ -181,8 +181,22 @@ def _prepare(log, xyz, work, reported, cell_name, *, optimization=None):
         raise ValueError("MD step numbers differ from the CP2K output")
     if optimization:
         observed = [int(i) for i in re.findall(r"OPT\| Step number\s+(\d+)", log.read_text())]
+        repeated = False
         if observed != steps and observed != [0, *steps]:
-            raise ValueError("Optimization steps differ from the CP2K output")
+            repeated = (
+                len(steps) > 1
+                and observed in (steps[:-1], [0, *steps[:-1]])
+                and steps[-1] == steps[-2] + 1
+                and "GEOMETRY OPTIMIZATION COMPLETED" in log.read_text()
+                and energies[-1] == energies[-2]
+            )
+            if not repeated:
+                raise ValueError("Optimization steps differ from the CP2K output")
+            with (work / "coords.bin").open("rb") as f:
+                size = len(initial[3]) * 3 * 8
+                f.seek(-2 * size, 2)
+                if f.read(size) != f.read(size):
+                    raise ValueError("Repeated optimization geometry differs")
     elif len(steps) < 2:
         raise ValueError("A trajectory requires at least two frames")
     # Use the QVF converter for the endpoint structure and periodicity. The
@@ -229,6 +243,8 @@ def _prepare(log, xyz, work, reported, cell_name, *, optimization=None):
                 raise ValueError(f"Missing cell for MD step {steps[cursor]}")
     base = work / "positions.qvf"
     if optimization:
+        if repeated and cells is not None and not np.array_equal(cells[-1], cells[-2]):
+            raise ValueError("Repeated optimization cell differs")
         # Optimization .cell files identify steps, with no physical time.
         periodic = re.search(r"CELL\| Periodicity\s+(\S+)", log.read_text())
         if optimization == "CELL_OPT" and cells is None:
@@ -280,6 +296,7 @@ def _md_summary(log, target):
     keep = (
         "MD| Step number",
         "OPT| Step number",
+        "GEOMETRY OPTIMIZATION COMPLETED",
         "SCF run",
         "[ABORT]",
         "PROGRAM ENDED AT",
@@ -358,6 +375,10 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
             info = None if native or positions_only else orbital_info(text, geometry(0), len(steps))
             del text
             ext = "qvf" if native else "mokp" if info and info.nk else "molden"
+            if body:
+                from .history import history
+
+                history(builder, body, xyz, steps, log, cells, optimization)
             if len(steps) == 1:
                 if not positions_only:
                     source = xyz.with_name(f"{prefix}.{ext}")
@@ -370,10 +391,6 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
                 validate_archive(dest)
                 output.hardlink_to(dest)
                 return 1
-            if body and not optimization:
-                from .observables import dynamics
-
-                dynamics(builder, body, xyz, steps)
             index = []
             manifest = builder.manifest
             manifest["viewer_defaults"] = {"auto_open": ["trajectory"]}

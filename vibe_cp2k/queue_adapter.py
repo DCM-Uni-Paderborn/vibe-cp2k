@@ -106,7 +106,9 @@ def collect(inp, log, *, density=False):
         if not os.path.lexists(primary):
             with tempfile.TemporaryDirectory(dir=folder, prefix=".result-") as work:
                 tmp = Path(work) / "result.qvf"
-                import_cp2k_out(log, tmp)
+                from .forcefield import atomic_log
+
+                import_cp2k_out(atomic_log(log, body, work), tmp)
                 if run in ("ENERGY", "ENERGY_FORCE", "VIBRATIONAL_ANALYSIS"):
                     source = orbital_source(folder, project, body, density)
                     pack(
@@ -126,12 +128,9 @@ def collect(inp, log, *, density=False):
             continue
         if run in ("MD", "GEO_OPT", "CELL_OPT"):
             electronic = bool(re.search(r"(?im)^\s*FILENAME\s+orbitals\b", body))
-            if run == "MD" or electronic or run == "CELL_OPT":
-                pack_trajectory(
-                    log, xyz, target, density=density, positions_only=not electronic, body=body
-                )
-            else:
-                import_positions(log, xyz, target)
+            pack_trajectory(
+                log, xyz, target, density=density, positions_only=not electronic, body=body
+            )
         else:
             import_positions(log, xyz, target)
 

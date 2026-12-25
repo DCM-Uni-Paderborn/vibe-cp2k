@@ -119,57 +119,17 @@ def single(builder, base, body, folder, text, project="calculation"):
             attach(builder, {"method": "Quickstep", **values})
             return True
     if report:
+        if report["method"] == "FIST" and "&DERIVATIVES" in body.upper():
+            from .history import contributions
+
+            rows = list(contributions(iter(text.splitlines(keepends=True))))
+            if len(rows) == 1:
+                report.update(rows[0])
         if base.has_section("forces"):
             report.update(force_metrics(-base.read_forces("forces").gradient, groups))
         attach(builder, report)
         return True
     return False
-
-
-def dynamics(builder, body, xyz, steps):
-    from .trajectory import _xyz_frames
-    from .volumes import built_structure
-
-    report, groups = model(builder, body, xyz.parent)
-    if not report:
-        return
-    report["step"] = steps
-    table = xyz.with_name(re.sub(r"-pos-(\d+)\.xyz$", r"-\1.ener", xyz.name))
-    if table.is_file() and not table.is_symlink():
-        data = np.loadtxt(table, ndmin=2)
-        if data.shape[1] == 7 and np.all(np.isfinite(data)) and np.all(np.diff(data[:, 0]) > 0):
-            ids = np.searchsorted(data[:, 0], steps)
-            valid = ids < len(data)
-            valid[valid] = data[ids[valid], 0] == np.array(steps)[valid]
-            for j, label in enumerate(
-                ("time_fs", "kinetic_Ha", "temperature_K", "potential_Ha", "conserved_Ha"), 1
-            ):
-                report[label] = [
-                    float(data[i, j]) if ok else None for i, ok in zip(ids, valid, strict=True)
-                ]
-    forces = xyz.with_name(xyz.name.replace("-pos-", "-frc-"))
-    if (
-        forces.is_file()
-        and not forces.is_symlink()
-        and re.search(r"(?im)^\s*&FORCES\b", body)
-        and not re.search(r"(?ims)^\s*&FORCES\b(?:(?!&END).)*?^\s*UNIT\b", body)
-    ):
-        names = [a["symbol"] for a in built_structure(builder, "structure")["atoms"]]
-        values = {}
-        for i, t, _, symbols, f, _ in _xyz_frames(forces):
-            if symbols != names or i in values:
-                raise ValueError("MD force steps or atoms differ")
-            values[i] = (t, force_metrics(f, groups))
-        for idx, i in enumerate(steps):
-            if i not in values:
-                continue
-            t, metrics = values[i]
-            actual = report["time_fs"][idx] if "time_fs" in report else None
-            if t is not None and actual is not None and abs(t - actual) > 5e-4:
-                raise ValueError("MD forces differ in time")
-            for key, v in metrics.items():
-                report.setdefault(key, [None] * len(steps))[idx] = v
-    attach(builder, report)
 
 
 def lines(report, frame=0):

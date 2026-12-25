@@ -1,10 +1,10 @@
-# vibe-cp2k 0.16.0
+# vibe-cp2k 0.17.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.16.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.17.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -202,3 +202,75 @@ Inspect the last verified step, include competing orbitals or refine the path.
 The method follows a fixed-size subspace. Changes in spin or active dimension
 require a separate selection. Per-step files remain available. On success
 open `scan/active.qvf` or inspect `scan/tracking.json`.
+
+## Force fields and trajectories
+
+Select **FIST** on the current structure. The Lennard-Jones editor in Sketcher
+and Viewer adds or replaces a row by element. Each row specifies the element,
+ε in K, σ in Å and partial charge in units of e. The generator assigns the
+element labels, checks total charge and uses Lorentz–Berthelot mixing.
+Flexible water checks the O–H groups. For other named atom types choose
+**CHARMM PSF**, supply absolute paths to a text PSF (free format or PSF EXT)
+and a CHARMM parameter file, and preserve the PSF atom order in the current
+structure. The plugin obtains types and connectivity from the PSF. Check
+the mapping, especially for custom masses and same-element permutations.
+Keep both files available to CP2K. Other force fields can use Custom MM.
+
+**Record FIST energy terms** requests verbose native force diagnostics.
+For single points and MD the analysis retains printed terms in kcal/mol
+and the available Ewald diagnostics in Hartree. The printed terms have
+limited precision and need not sum to the total. Use **Save force vectors**
+for optimization and MD, **Save MD velocities for VACF** for MD, and full
+analytical or numerical stress for periodic runs. A variable-cell run with
+automatic stress uses the analytical tensor. QVF carries complete arrays in
+`x_cp2k.analysis`. Forces are in Hartree/bohr, velocities in Å/fs. Stress is
+positive in tension, in GPa. Pressure is minus one third of the trace.
+The MD stress stream can include a kinetic contribution. A repeated final
+optimization geometry does not create a new convergence measurement.
+
+Open the trajectory and expand **Trajectory and convergence**. Select a
+quantity and press **Plot**. Frame numbers here start at one. Use the
+trajectory control to move the history cursor or update the projected
+force arrows. A, B and C lengths, angles and volumes use the cell at each
+frame. The MD summary suggests a discard count by maximizing effective
+samples over candidate starts in the first half of the interval. Its
+standard error uses a paired positive-sequence autocorrelation estimate.
+Inspect stationarity and sampling length before using these estimates.
+
+For RDF, select two elements or * for all atoms. Self pairs are excluded.
+The RDF uses the volume of each 3D periodic cell and a common radius within
+half the smallest cell height. Coordination numbers count neighbors inside
+the outer bin edge. MSD and VACF average over atoms and time origins.
+Save often enough to resolve boundary crossings and velocity changes.
+Unwrapping assumes the nearest image between samples. Without stored
+velocities the VACF uses forward differences. Select an independently
+verified diffusive lag interval in fs for the 3D Einstein estimate D.
+A fit to a short or ballistic trajectory has no predictive meaning.
+The fit requires fixed cells and does not model anisotropic diffusion.
+
+The CLI prints JSON. The optional settings file uses a zero-based start
+and an exclusive stop. The following example assumes a water trajectory.
+
+```sh
+vibe-cp2k --analyze calculation-pos-1.qvf
+echo '{"kind":"rdf","species":"O","pair":"H","bins":80}' > rdf.json
+vibe-cp2k --analyze calculation-pos-1.qvf --settings rdf.json
+echo '{"kind":"transport","species":"O","start":10}' > transport.json
+vibe-cp2k --analyze calculation-pos-1.qvf --settings transport.json
+```
+
+Other settings include `{"kind":"forces"}`, `{"kind":"series","auto":true}`,
+and, for transport, `fit` as a pair of lag times and `drift` to remove the
+unweighted mean motion of the selected atoms. Analysis reads trajectories
+into memory. Use the Python functions in `vibe_cp2k.dynamics` directly for
+arrays from other sources.
+
+For elastic response, run matched small homogeneous strains of both signs
+about the same reference structure. Keep the treatment of internal coordinates
+consistent. Provide a whitespace-separated table with six dimensionless
+engineering strains (doubled tensor shear) followed by six tensile stresses
+in GPa, each in xx yy zz yz xz xy order. `vibe-cp2k --elastic-fit strain.dat`
+fits all 36 coefficients and a residual stress intercept. It reports the
+residual and asymmetry without imposing crystal symmetry. Check strain
+convergence and reference equilibrium independently. NPT fluctuations do
+not supply this controlled strain series.

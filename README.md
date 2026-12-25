@@ -9,13 +9,13 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## Install 0.16.0
+## Install 0.17.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.16.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.17.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.16.0/vibe_cp2k-0.16.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.17.0/vibe_cp2k-0.17.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -23,8 +23,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.16.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.16.0/vibe_cp2k-0.16.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.17.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.17.0/vibe_cp2k-0.17.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -57,6 +57,12 @@ Set `CP2K_EXECUTABLE`, `CP2K_DATA_DIR` and `CP2K_MPIEXEC` to override automatic 
 The launcher scans a configured suite, `CP2K_ROOT/bin`, absolute PATH entries and
 standard installation directories. It never downloads CP2K or model weights.
 Check the revision before running a calculation. The input check verifies syntax.
+
+## Classical dynamics and optimization
+
+The [force field and trajectory guide](PLUGIN.md#force-fields-and-trajectories)
+covers CHARMM topology import, Lennard-Jones parameters, convergence plots,
+projected force vectors, stress, RDF, MSD, VACF and elastic fits.
 
 ## Electronic structure
 

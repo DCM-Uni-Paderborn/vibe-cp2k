@@ -474,6 +474,12 @@ def water_checks(signs, xyz, cell, axes, qm):
 def classical(o, signs, xyz, cell, axes, qm, charge):
     elements = list(dict.fromkeys(signs))
     types = signs
+    if o.potential == "CHARMM PSF":
+        from .forcefield import charmm
+
+        if qm:
+            raise ValueError("Select a dedicated QM/MM template for PSF link atoms")
+        return charmm(o, signs, axes, charge)
     if o.potential == "Custom MM":
         if not o.mm:
             raise ValueError("Supply the contents of &MM")
@@ -708,8 +714,23 @@ def motion(o, ranks, locked, axes, blocks):
             section(
                 "PRINT",
                 section("TRAJECTORY", "FORMAT XYZ", section("EACH", o.run + " 1")),
-                section("FORCES", "FORMAT XYZ", section("EACH", "MD 1"))
-                if o.run == "MD" and o.force_history == "On"
+                section("VELOCITIES", "FORMAT XYZ", "UNIT bohr*au_t^-1", section("EACH", "MD 1"))
+                if o.run == "MD" and o.vel_history == "On"
+                else "",
+                section("STRESS ON", section("EACH", o.run + " 1"))
+                if axes != "NONE"
+                and (
+                    o.stress in ("ANALYTICAL", "NUMERICAL")
+                    or (
+                        o.stress == "Auto"
+                        and (
+                            o.run == "CELL_OPT" or (o.run == "MD" and o.ensemble.startswith("NPT"))
+                        )
+                    )
+                )
+                else "",
+                section("FORCES", "FORMAT XYZ", section("EACH", o.run + " 1"))
+                if o.force_history == "On"
                 else "",
                 section("CELL ON", section("EACH", o.run + " 1")) if axes != "NONE" else "",
             )
@@ -805,6 +826,16 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_referen
         )
     if o.method in ("FIST", "QMMM"):
         mm, top, types = classical(o, signs, xyz, cell, axes, qm, integer(charge))
+        if o.components == "On":
+            if re.search(r"(?im)^\s*&PRINT\b", mm):
+                raise ValueError(
+                    "Configure DERIVATIVES and EWALD_INFO in the existing MM print section"
+                )
+            mm = (
+                mm.removesuffix("&END MM")
+                + section("PRINT", section("DERIVATIVES ON"), section("EWALD_INFO ON"))
+                + "\n&END MM"
+            )
         assigned = {}
         for label, el in zip(types, signs, strict=True):
             if assigned.setdefault(label, el) != el:

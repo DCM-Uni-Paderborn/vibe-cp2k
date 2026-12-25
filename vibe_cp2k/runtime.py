@@ -361,6 +361,18 @@ def main():
         help="Compare solver results for the same CP2K input and active space",
     )
     action.add_argument(
+        "--analyze",
+        type=Path,
+        metavar="QVF",
+        help="Trajectory analysis, optionally with --settings JSON",
+    )
+    action.add_argument(
+        "--elastic-fit",
+        type=Path,
+        metavar="TABLE",
+        help="Six engineering strains and six tensile stresses (GPa) per row",
+    )
+    action.add_argument(
         "--observables", type=Path, metavar="QVF", help="Print the CP2K numerical analysis as JSON"
     )
     action.add_argument(
@@ -588,6 +600,29 @@ def main():
             if len(items) < 2:
                 raise ValueError("Select at least two active-space QVF results")
             print(compare(items))
+            return
+        if args.elastic_fit or args.analyze:
+            import json
+
+            if args.elastic_fit:
+                import numpy as np
+
+                from .dynamics import stiffness
+
+                table = np.loadtxt(args.elastic_fit, ndmin=2)
+                data = stiffness(table[:, :6], table[:, 6:])
+            else:
+                from vibeviewer.qvf import QVFReader
+
+                from .analysis import analyze
+
+                opts = json.loads(Path(args.settings).read_text()) if args.settings else {}
+                with QVFReader(args.analyze) as reader:
+                    try:
+                        data = analyze(reader, **opts)
+                    except (KeyError, TypeError) as exc:
+                        raise ValueError("Invalid analysis settings or QVF data") from exc
+            print(json.dumps(data, indent=2, allow_nan=False))
             return
         if args.observables:
             import json

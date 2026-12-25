@@ -1,0 +1,223 @@
+"""Interactive trajectory plots rendered locally without external JavaScript."""
+
+from base64 import b64encode
+from html import escape
+
+import numpy as np
+
+from .analysis import analyze, curves
+from .dynamics import statistics
+
+MODES = ["History", "RDF", "Coordination", "MSD", "VACF", "Force projection"]
+DEFAULTS = {
+    "mode": "History",
+    "series": "potential_Ha",
+    "element": "*",
+    "other": "*",
+    "first": 1,
+    "last": "",
+    "fit": "",
+    "plane": "XY",
+    "message": "",
+    "image": "",
+    "choices": [],
+}
+
+
+def controls(v, html, ctrl):
+    with html.Details(classes="mb-3"):
+        html.Summary("Trajectory and convergence", style="cursor:pointer;font-weight:600")
+        v.VSelect(
+            label="Analysis",
+            items=("cp_plot_modes", MODES),
+            v_model=("cp_plot_mode",),
+            density="compact",
+        )
+        v.VSelect(
+            label="Observable",
+            items=("cp_plot_choices",),
+            v_model=("cp_plot_series",),
+            v_if="cp_plot_mode === 'History'",
+            density="compact",
+        )
+        with html.Div(classes="d-flex ga-2"):
+            for name, label in (("first", "First frame (1-based)"), ("last", "Last (blank = end)")):
+                v.VTextField(
+                    label=label, v_model=("cp_plot_" + name,), type="number", density="compact"
+                )
+        with html.Div(classes="d-flex ga-2", v_if="cp_plot_mode !== 'History'"):
+            v.VTextField(label="Element or *", v_model=("cp_plot_element",), density="compact")
+            v.VTextField(
+                label="Partner or *",
+                v_model=("cp_plot_other",),
+                v_if="['RDF','Coordination'].includes(cp_plot_mode)",
+                density="compact",
+            )
+        v.VTextField(
+            label="Optional MSD fit interval in fs · start end",
+            v_model=("cp_plot_fit",),
+            v_if="cp_plot_mode === 'MSD'",
+            density="compact",
+        )
+        v.VSelect(
+            label="Plane",
+            items=("cp_plot_planes", ["XY", "XZ", "YZ"]),
+            v_model=("cp_plot_plane",),
+            v_if="cp_plot_mode === 'Force projection'",
+            density="compact",
+        )
+        v.VBtn("Plot", size="small", click=ctrl.cp_plot_run)
+        html.Img(
+            src=("cp_plot_image",),
+            v_if="cp_plot_image",
+            alt="Trajectory analysis",
+            style="width:100%;margin-top:8px",
+        )
+        html.Div("{{ cp_plot_message }}", classes="text-caption", style="white-space:pre-wrap")
+
+
+def picture(title, body):
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 430 226"><rect width="430" height="226" rx="8" fill="#102636"/><g font-family="sans-serif" fill="#e1f4fa" font-size="12"><text x="12" y="21" font-weight="bold">{escape(title)}</text>{body}</g></svg>'
+    return "data:image/svg+xml;base64," + b64encode(svg.encode()).decode()
+
+
+def curve(x, y, title, cursor=None):
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    if not np.isfinite(y).any():
+        raise ValueError("No matching values")
+    lo, hi = np.nanmin(y), np.nanmax(y)
+    px = 86 + 322 * (x - x.min()) / (np.ptp(x) or 1)
+    py = 188 - 145 * (y - lo) / (hi - lo or 1)
+    out = ""
+    for v in (0, 0.5, 1):
+        h = 188 - v * 145
+        out += f'<path d="M86 {h}h322" stroke="#345366"/><text x="80" y="{h + 4}" text-anchor="end">{lo + (hi - lo) * v:.5g}</text>'
+        out += f'<text x="{86 + 322 * v}" y="210" text-anchor="middle">{x.min() + v * np.ptp(x):.5g}</text>'
+    path = ""
+    for i, (a, b) in enumerate(zip(px, py)):
+        if not np.isfinite(b):
+            continue
+        move = i == 0 or not np.isfinite(py[i - 1])
+        path += f"{'M' if move else 'L'}{a:.2f} {b:.2f}"
+        if move:
+            out += f'<circle cx="{a}" cy="{b}" r="2" fill="#42ddc7"/>'
+    if cursor is not None and 0 <= cursor < len(px):
+        out += f'<path d="M{px[cursor]} 36v158" stroke="#ffb24c" stroke-dasharray="4 2"/>'
+    return picture(title, out + f'<path d="{path}" stroke="#42ddc7" stroke-width="2" fill="none"/>')
+
+
+def arrows(data, plane, frame):
+    cols = ["XYZ".index(s) for s in plane]
+    x = np.array(data["position_A"][0])[:, cols] * [1, -1]
+    f = np.array(data["forces_Ha_bohr"][0])[:, cols] * [1, -1]
+    scale = np.linalg.norm(f, axis=1).max()
+    xy = (x - (x.max(axis=0) + x.min(axis=0)) / 2) * np.min(
+        [310, 100] / np.maximum(np.ptp(x, axis=0), 1e-8)
+    ) + [215, 124]
+    out = '<defs><marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#ffb24c"/></marker></defs>'
+    for index, (a, b), (u, v) in zip(data["indices_1based"], xy, f * 37 / (scale or 1)):
+        out += f'<circle r="4" cx="{a}" cy="{b}" fill="#42ddc7"/>'
+        if len(x) < 50:
+            out += f'<text x="{a + 5}" y="{b - 5}">{index}</text>'
+        if abs(u) + abs(v) > 0.001:
+            out += f'<path d="M{a} {b} l{u} {v}" stroke="#ffb24c" stroke-width="1.6" marker-end="url(#tip)"/>'
+    return picture(
+        f"Frame {frame + 1} · {plane} · forces", out
+    ), f"Longest projected force {scale:.5g} Ha/bohr · scaled per frame"
+
+
+def bind(viewer):
+    from . import host
+
+    state = viewer.server.state
+    for k, value in DEFAULTS.items():
+        setattr(state, "cp_plot_" + k, value)
+    session = {}
+
+    @host.watch(viewer, "section_list", "selected_section")
+    def reset(**kwargs):
+        reader = getattr(viewer, "reader", None)
+        if reader is session.get("reader"):
+            return
+        session.clear()
+        state.cp_plot_image = state.cp_plot_message = ""
+        state.cp_plot_choices = []
+        if reader and getattr(reader, "has_section", lambda _: False)("trajectory"):
+            try:
+                data = curves(reader)
+                session.update(reader=reader, series=data)
+                state.cp_plot_choices = list(data)
+                if state.cp_plot_series not in data:
+                    state.cp_plot_series = next(iter(data), "")
+            except (TypeError, KeyError, AttributeError, ValueError, OSError) as exc:
+                state.cp_plot_message = str(exc)
+
+    def plot(**kwargs):
+        state.cp_plot_image = ""
+        try:
+            reset()
+            reader = session.get("reader")
+            if not reader:
+                raise ValueError("Open a QVF trajectory")
+            mode = state.cp_plot_mode
+            first = int(state.cp_plot_first) - 1
+            n = reader.read_json_member("trajectory", "metadata")["n_frames"]
+            last = int(state.cp_plot_last or n)
+            if not 0 <= first < last <= n:
+                raise ValueError("Check first and last frame")
+            frame = int(state.trajectory_frame or 0)
+            session["follow"] = mode
+            msg = ""
+            if mode == "History":
+                key = state.cp_plot_series
+                y = session["series"][key][first:last]
+                image = curve(np.arange(first + 1, last + 1), y, key + " · frame", frame - first)
+                if (
+                    "times" in reader.get_section("trajectory").members
+                    and len(y) > 1
+                    and None not in y
+                ):
+                    stats = statistics(y, auto=True)
+                    msg = f"Mean {stats['mean']:.6g} ± {stats['standard_error']:.3g} (SE) · suggested start {first + 1 + stats['discard']} · effective n {stats['effective_samples']:.1f}"
+                    if stats["limited_sampling"]:
+                        msg += " · short series"
+            elif mode == "Force projection":
+                data = analyze(reader, "forces", state.cp_plot_element, start=frame, stop=frame + 1)
+                image, msg = arrows(data, state.cp_plot_plane, frame)
+            elif mode in ("RDF", "Coordination"):
+                result = analyze(
+                    reader, "rdf", state.cp_plot_element, state.cp_plot_other, first, last
+                )
+                a, b = ("r_A", "g_r") if mode == "RDF" else ("outer_radius_A", "coordination")
+                image = curve(result[a], result[b], mode + " · r (Å)")
+            else:
+                fit = (
+                    list(map(float, state.cp_plot_fit.split()))
+                    if mode == "MSD" and state.cp_plot_fit
+                    else None
+                )
+                result = analyze(
+                    reader, "transport", state.cp_plot_element, start=first, stop=last, fit=fit
+                )
+                a, b = ("lag_fs", "msd_A2") if mode == "MSD" else ("vacf_lag_fs", "vacf_A2_fs2")
+                image = curve(result[a], result[b], b + " · lag (fs)")
+                if mode == "VACF":
+                    msg = "Velocities · " + result["velocity_source"]
+                if fit:
+                    msg = f"3D slope estimate D = {result['D_3d_m2_s']:.5g} m²/s · R² {result['r_squared']:.4f}. Check diffusive regime."
+            state.cp_plot_image = image
+            state.cp_plot_message = msg
+        except (TypeError, KeyError, ValueError, AttributeError, IndexError, OSError) as exc:
+            state.cp_plot_message = str(exc)
+
+    @host.watch(viewer, "trajectory_frame")
+    def moved(**kwargs):
+        if session.get("follow") == state.cp_plot_mode and state.cp_plot_mode in (
+            "Force projection",
+            "History",
+        ):
+            plot()
+
+    viewer.ctrl.set("cp_plot_run")(plot)
+    reset()

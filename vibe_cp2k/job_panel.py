@@ -17,6 +17,9 @@ def controls(v, html, ctrl):
             style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;",
         )
 
+    from . import analysis_panel
+
+    analysis_panel.controls(v, html, ctrl)
     with html.Details(classes="mb-3"):
         html.Summary("Orbitals and active space", style="cursor:pointer;font-weight:600")
         html.Div(
@@ -94,6 +97,9 @@ def bind(viewer):
     from .observables import bind as bind_results
 
     bind_results(viewer)
+    from . import analysis_panel
+
+    analysis_panel.bind(viewer)
 
     state = viewer.server.state
     for key, value in {

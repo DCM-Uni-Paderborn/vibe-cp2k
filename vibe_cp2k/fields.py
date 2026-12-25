@@ -744,6 +744,7 @@ FIELDS = [
         (
             "Water · flexible",
             "Lennard-Jones",
+            "CHARMM PSF",
             "MACE",
             "DeepMD",
             "MACE · Cu test",
@@ -776,6 +777,21 @@ FIELDS = [
     ),
     field("types", "Optional MM atom types · one per atom", method=MM, potential="Custom MM"),
     field("topology", "Contents of &TOPOLOGY", kind="area", method=MM, potential="Custom MM"),
+    field(
+        "psf_path", "PSF path · named types in structure order", method=MM, potential="CHARMM PSF"
+    ),
+    field("prm_path", "CHARMM parameter path", method=MM, potential="CHARMM PSF"),
+    field(
+        "components",
+        "Record FIST energy terms (verbose)",
+        "Off",
+        ("Off", "On"),
+        method="FIST",
+        run="MD|ENERGY|ENERGY_FORCE",
+    ),
+    field(
+        "vel_history", "Save MD velocities for VACF", "Off", ("Off", "On"), method=DIRECT, run="MD"
+    ),
     field("qm_atoms", "QM atoms · 1-based indices or ranges", method="QMMM"),
     field("qm_charge", "QM charge", 0, kind="number", method="QMMM"),
     field("qm_mult", "QM multiplicity", 1, kind="number", method="QMMM"),
@@ -834,7 +850,12 @@ FIELDS = [
         ensemble="NVT|NPT_I|NPT_F",
     ),
     field(
-        "force_history", "Save MD forces for analysis", "Off", ("Off", "On"), method=MM, run="MD"
+        "force_history",
+        "Save force vectors",
+        "Off",
+        ("Off", "On"),
+        method=DIRECT,
+        run="MD|GEO_OPT|CELL_OPT",
     ),
     field("steps", "Steps", 10, kind="number", method=DIRECT, run="MD|PINT"),
     field("temp", "Temperature (K)", 300, kind="number", method=DIRECT, run="MD|PINT"),

@@ -501,6 +501,34 @@ export function mount(context) {
                 control.addEventListener("input", () => changeValue(control.value));
                 input = control;
             }
+            if (key === "lj") {
+                const form = document.createElement("div");
+                form.style.cssText = "display:grid;grid-template-columns:repeat(4,1fr);gap:4px;grid-column:1/-1";
+                const controls = ["Ar", "119.8", "3.405", "0"].map((item,i) => {
+                    const el = document.createElement("input");
+                    if (i) { el.type="number"; el.step="any"; }
+                    el.value=item;
+                    el.style.width="100%";
+                    form.append(labelled(["Element","ε (K)","σ (Å)","q (e)"][i],el));
+                    return el;
+                });
+                const add=document.createElement("button");
+                add.type="button";
+                add.textContent="Add or update atom type";
+                add.style.gridColumn="1/-1";
+                add.onclick=() => {
+                    const fields=controls.map(el=>el.value.trim());
+                    if(!/^[A-Z][a-z]?$/.test(fields[0]) || !fields.every(Boolean) || +fields[1]<0 || +fields[2]<=0) {
+                        controls.find(el=>!el.value)?.focus();
+                        return;
+                    }
+                    const rows=input.value.split("\n").filter(row=>row.trim() && row.trim().split(/\s+/)[0]!==fields[0]);
+                    input.value=[...rows,fields.join(" ")].join("\n");
+                    changeValue(input.value);
+                };
+                form.append(add);
+                generated.append(form);
+            }
             if (field.suggestions) {
                 const list = document.createElement("datalist");
                 list.id = "cp2k-choices-" + key;

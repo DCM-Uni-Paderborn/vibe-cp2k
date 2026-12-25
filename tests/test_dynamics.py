@@ -1,0 +1,92 @@
+"""Reference calculations that do not depend on a CP2K installation."""
+
+import unittest
+from itertools import product
+
+import numpy as np
+
+from vibe_cp2k.dynamics import image, rdf, statistics, stiffness, transport, unwrap
+from vibe_cp2k.forcefield import lj_row
+from vibe_cp2k.history import contributions
+
+
+class DynamicsTests(unittest.TestCase):
+    def test_wrapping(self):
+        box = np.array([[4.0, 0, 0], [3.6, 2.0, 0], [0, 0, 6.0]])
+        delta = np.array([[3.7, 1.0, 1.1], [-5.7, 6.0, 2.0]])
+        for flags in [(True, True, True), (True, False, True)]:
+            nearest = image(delta, box, flags)
+            exact = np.min(
+                [
+                    np.linalg.norm(delta - (np.array(d) * flags) @ box, axis=1)
+                    for d in product(range(-7, 8), repeat=3)
+                ],
+                axis=0,
+            )
+            np.testing.assert_allclose(np.linalg.norm(nearest, axis=1), exact)
+        x = np.zeros((3, 1, 3))
+        x[:, 0, 0] = [9, 1, 3]
+        cells = np.tile(np.eye(3) * 10, (3, 1, 1))
+        np.testing.assert_allclose(unwrap(x, cells, [True] * 3)[:, 0, 0], [9, 11, 13])
+        x[2, 0, 0] = 6
+        with self.assertRaises(ValueError):
+            unwrap(x, cells, [True] * 3)
+
+    def test_rdf(self):
+        x = [[[0, 0, 0], [9, 0, 0], [4, 0, 0]]]
+        cell = [np.eye(3) * 10]
+        for a, b, norm, count in [([1, 1, 0], [1, 1, 0], 1, 1), ([1, 0, 0], [0, 1, 1], 0.5, 1)]:
+            data = rdf(x, cell, a, b, 2, 4)
+            self.assertAlmostEqual(data["coordination"][0], count)
+            self.assertAlmostEqual(data["g_r"][0], norm * 1000 / (4 * np.pi * 8 / 3))
+        with self.assertRaises(ValueError):
+            rdf(x, cell, [1, 1, 0], [1, 1, 0], 5, 5.1)
+
+    def test_all_origins(self):
+        rng = np.random.default_rng(42)
+        x = rng.normal(size=(27, 5, 3)).cumsum(axis=0)
+        v = rng.normal(size=x.shape)
+        times = np.arange(len(x)) * 0.25
+        data = transport(x, times, v)
+        for i in range(len(x)):
+            dx = x[i:] - x[: len(x) - i]
+            self.assertAlmostEqual(data["msd_A2"][i], (dx**2).sum(axis=-1).mean())
+            self.assertAlmostEqual(
+                data["vacf_A2_fs2"][i], (v[i:] * v[: len(x) - i]).sum(axis=-1).mean()
+            )
+        with self.assertRaises(ValueError):
+            transport(x, times**2)
+        with self.assertRaises(ValueError):
+            transport(x, times, fit=(0, 0.2))
+
+    def test_diffusion_units(self):
+        # Orthogonal consecutive increments give exactly linear MSD at every lag.
+        x = np.concatenate((np.zeros((1, 1, 3)), np.eye(3).cumsum(axis=0)[:, None, :]))
+        data = transport(x, [0, 1, 2, 3], fit=(0, 3))
+        self.assertAlmostEqual(data["D_3d_m2_s"], 1e-5 / 6, places=14)
+        self.assertEqual(statistics(np.ones(80), True)["discard"], 0)
+        self.assertLess(statistics(np.repeat([0, 1], 50))["effective_samples"], 10)
+
+    def test_elastic(self):
+        c = np.arange(36).reshape(6, 6)
+        eps = np.vstack([np.eye(6), -np.eye(6)]) * 0.001
+        stress = eps @ c.T + 4
+        np.testing.assert_allclose(stiffness(eps, stress)["stiffness_GPa"], c, atol=1.0e-10)
+        with self.assertRaises(ValueError):
+            stiffness(eps[:6], stress[:6])
+
+    def test_force_field(self):
+        self.assertEqual(lj_row("Ar", 119.8, 3.405, 0), "Ar 119.8 3.405 0.0")
+        with self.assertRaises(ValueError):
+            lj_row("Ar", 1, 0, 1)
+        with self.assertRaises(ValueError):
+            lj_row("Ar", float("nan"), 1, 1)
+        lines = iter(
+            [
+                " FIST energy contributions in kcal/mol:\n",
+                " BOND = 1.2000 ANGLE = 0.5000\n",
+                " TORSION = 0.1000\n",
+                " ENERGY| Total FORCE_EVAL ( FIST ) energy [hartree] -0.5\n",
+            ]
+        )
+        self.assertEqual(next(contributions(lines))["bond_kcal_mol"], 1.2)

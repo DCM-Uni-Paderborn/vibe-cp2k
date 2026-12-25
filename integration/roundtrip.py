@@ -83,10 +83,26 @@ def main():
                 assert np.isfinite(at_nuclei).all() and np.min(at_nuclei) > 0
                 np.testing.assert_allclose(at_nuclei[1], at_nuclei[2], rtol=0.005)
         np.testing.assert_allclose(*energies, rtol=0, atol=1e-7)
-        md = sketch(st, "md", {"run": "MD", "method": "FIST", "steps": 2, "force_history": "On"})
+        md = sketch(
+            st,
+            "md",
+            {
+                "run": "MD",
+                "method": "FIST",
+                "steps": 4,
+                "force_history": "On",
+                "vel_history": "On",
+                "components": "On",
+            },
+        )
         with QVFReader(run(root, "fist", md, "calculation-pos-1.qvf")) as r:
             report = read(r)
-            assert report["step"] == [0, 1, 2] and len(report["all_max_Ha_per_bohr"]) == 3
+            from vibe_cp2k.analysis import analyze
+
+            assert report["step"] == list(range(5)) and len(report["all_max_Ha_per_bohr"]) == 5
+            assert len(report["bond_kcal_mol"]) == 5
+            assert np.shape(analyze(r, "forces")["forces_Ha_bohr"]) == (5, 3, 3)
+            assert analyze(r, "transport")["velocity_source"] == "saved"
             assert "temperature K" in lines(report, 2)
         pint = sketch(st, "pint", {"run": "PINT", "method": "FIST", "steps": 2, "beads": 4})
         with QVFReader(run(root, "pint", pint, "calculation-rings-1.qvf")) as r:

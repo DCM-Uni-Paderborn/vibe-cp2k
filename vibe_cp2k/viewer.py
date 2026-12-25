@@ -87,6 +87,24 @@ def form_field(v, html, ctrl, field):
         )
     if key == "xml_settings":
         xml_controls(v, html, ctrl)
+    if key == "lj":
+        with html.Div(v_if=(show_when(field),)):
+            with html.Div(classes="d-flex ga-1"):
+                for k, label, initial in (
+                    ("el", "Element", "Ar"),
+                    ("eps", "ε (K)", 119.8),
+                    ("sig", "σ (Å)", 3.405),
+                    ("q", "q (e)", 0),
+                ):
+                    v.VTextField(
+                        label=label,
+                        v_model=("cp_lj_" + k, initial),
+                        density="compact",
+                        type="text" if k == "el" else "number",
+                        step="any",
+                    )
+            v.VBtn("Add or update atom type", click=ctrl.cp_lj_set, size="small")
+            html.Div("{{ cp_lj_notice }}", classes="text-caption")
     if key == "electronic":
         for attr, label in [
             ("calc_charge", "Total charge"),
@@ -202,6 +220,24 @@ def bind(viewer):
     from . import job_panel
 
     job_panel.bind(viewer)
+
+    def update_lj():
+        from .forcefield import lj_row
+
+        try:
+            row = lj_row(state.cp_lj_el, state.cp_lj_eps, state.cp_lj_sig, state.cp_lj_q)
+            rows = [
+                s
+                for s in (state.cpgen_lj or "").splitlines()
+                if s.strip() and s.split()[0] != state.cp_lj_el
+            ]
+            state.cpgen_lj = "\n".join(rows + [row])
+            state.cp_lj_notice = "Pairs use Lorentz–Berthelot mixing."
+        except (ValueError, TypeError) as exc:
+            state.cp_lj_notice = str(exc)
+
+    viewer.ctrl.set("cp_lj_set")(update_lj)
+    viewer.server.state.cp_lj_notice = ""
     from . import schema
     from .edit import make_template
     from .runtime import check_text
