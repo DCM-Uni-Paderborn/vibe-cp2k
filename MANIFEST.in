@@ -7,3 +7,6 @@ include integration/test_models.py integration/test_cell_api.py integration/test
 include integration/quickstep_series.py
 include integration/roundtrip.py integration/test_method_results.py
 include integration/test_partial.py integration/test_active_path.py integration/response.py
+include integration/desktop_smoke.py integration/test_launchers.py integration/test_pint_stream.py
+include integration/model_references.py integration/test_model_validation.py integration/periodic_reference.py
+include integration/test_regions.py

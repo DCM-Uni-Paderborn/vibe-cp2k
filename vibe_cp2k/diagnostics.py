@@ -56,9 +56,7 @@ def applications():
                 present is not None and "engine_settings" in JobSpec.model_fields
             )
             if not support["sketcher_panel"]:
-                problems["sketcher"] = (
-                    "Use vibe-cp2k-sketcher for the writer. This host lacks the engine panel."
-                )
+                problems["sketcher"] = "No native engine panel. Use vibe-cp2k-sketcher studio."
         except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, OSError) as exc:
             problems["sketcher"] = str(exc)
     if versions["vibeviewer"]:
@@ -70,7 +68,9 @@ def applications():
             problems["viewer_input"] = str(exc)
         try:
             if find_spec("vibeviewer.engine_plugins") is None:
-                raise ImportError("Viewer lacks the optional engine, launcher and field APIs")
+                raise ImportError(
+                    "No native engine, launcher or field registry. Use vibe-cp2k-viewer FILE."
+                )
             from vibeviewer import engine_plugins
 
             hooks = host.public_hooks(engine_plugins)
@@ -103,6 +103,15 @@ def applications():
             problems["qvf"] = str(exc)
     return {
         "versions": versions,
+        "standalone_launchers": {
+            "vibe-cp2k-viewer": bool(
+                versions["vibeviewer"]
+                and find_spec("trame")
+                and find_spec("trame_vtk")
+                and find_spec("trame_vuetify")
+            ),
+            "vibe-cp2k-sketcher studio": bool(versions["vibesketcher"] and find_spec("uvicorn")),
+        },
         "md_packages": {name: version(name) for name in ("ijson", "openmm", "parmed", *PACKAGES)},
         "features": support,
         "viewer_public_hooks": hooks,
@@ -202,6 +211,7 @@ def installation():
     report["cp2k"] = cp2k
     report["desktop_ready"] = (
         all(report["features"].values())
+        and all(report["viewer_public_hooks"].values())
         and bool(routes["default"])
         and not cp2k["missing_data"]
         and "cp2k" not in report["problems"]

@@ -44,6 +44,13 @@ def routes(router, entry_or_404):
     def cp2k_editor(data: dict[str, Any]) -> dict[str, Any]:
         from vibe_cp2k.editor import request
 
+        if data.get("action") in ("regions", "apply_regions"):
+            from .regions import sketch
+
+            try:
+                return sketch(data, entry_or_404(data["identifier"]).document)
+            except (TypeError, ValueError, RuntimeError, OSError, KeyError) as exc:
+                return {"error": str(exc)}
         return request(data)
 
     @router.get("/cp2k-inputs", tags=["queue"])

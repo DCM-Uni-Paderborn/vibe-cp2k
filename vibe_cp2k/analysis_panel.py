@@ -1,5 +1,7 @@
 """Interactive trajectory plots rendered locally without external JavaScript."""
 
+import asyncio
+import threading
 from base64 import b64encode
 from functools import partial
 from html import escape
@@ -22,6 +24,10 @@ MODES = [
 ]
 DEFAULTS = {
     "stream": False,
+    "persist": True,
+    "busy": False,
+    "progress": "",
+    "space": "",
     "frame_info": "",
     "file": "",
     "observable": "potential_Ha",
@@ -77,7 +83,25 @@ def controls(v, html, ctrl):
                     ("forces", "Force XYZ · Ha/bohr"),
                 ):
                     v.VTextField(label=label, v_model=("cp_plot_" + key,), density="compact")
-            v.VBtn("Open for playback", size="small", click=ctrl.cp_plot_open)
+            v.VCheckbox(
+                label="Keep verified index for reopening",
+                v_model=("cp_plot_persist",),
+                density="compact",
+            )
+            v.VBtn(
+                "Open for playback",
+                size="small",
+                click=ctrl.cp_plot_open,
+                disabled=("cp_plot_busy",),
+            )
+            v.VBtn(
+                "Pause indexing",
+                size="small",
+                click=ctrl.cp_plot_pause,
+                v_if="cp_plot_busy && cp_plot_persist",
+            )
+            html.Div("{{ cp_plot_space }}", classes="text-caption", v_if="cp_plot_space")
+            html.Div("{{ cp_plot_progress }}", classes="text-caption", v_if="cp_plot_progress")
             html.Div("{{ cp_plot_frame_info }}", classes="text-caption", v_if="cp_plot_frame_info")
             with html.Div(classes="d-flex ga-2"):
                 v.VTextField(
@@ -107,7 +131,7 @@ def controls(v, html, ctrl):
             density="compact",
         )
         v.VTextField(
-            label="Series key · e.g. potential_Ha",
+            label="Series key · e.g. potential_Ha or mean_gyration_A",
             v_model=("cp_plot_observable",),
             v_if="cp_plot_stream && cp_plot_mode === 'History'",
             density="compact",
@@ -277,23 +301,78 @@ def bind(viewer):
             )
         return path, settings
 
-    def open_playback(**kwargs):
+    stop = threading.Event()
+    tasks = set()
+
+    async def open_async():
         from vibeviewer.qvf import QVFError
 
+        from .checkpoint import Cancelled
         from .playback import PlaybackReader
 
-        state.cp_plot_message = ""
+        loop = asyncio.get_running_loop()
+        latest = ["Starting", ""]
+
+        def progress(stage, done, total):
+            if stage.startswith("Geometry and time series"):
+                latest[1] = stage
+                return not stop.is_set()
+            latest[0] = f"{stage} · {done:,}" + (
+                f" / {total:,} ({100 * done / total:.0f}%)" if total else ""
+            )
+            return not stop.is_set()
+
+        def display():
+            if state.cp_plot_busy:
+                state.cp_plot_progress = latest[0]
+                state.cp_plot_space = latest[1]
+                state.flush()
+                timer[0] = loop.call_later(0.15, display)
+
+        timer = [None]
         try:
             path, settings = selection()
-            reader = PlaybackReader(path, block=int(state.cp_plot_block), **settings)
+            display()
+            reader = await asyncio.to_thread(
+                PlaybackReader,
+                path,
+                block=int(state.cp_plot_block),
+                persist=bool(state.cp_plot_persist),
+                progress=progress,
+                **settings,
+            )
             try:
+                if stop.is_set():
+                    raise Cancelled("Paused. Select Open for playback to resume.")
                 host.adopt(viewer, reader)
             except Exception:
                 reader.close()
                 raise
             reset()
+            state.cp_plot_progress = latest[0] if reader.persistent else "Temporary playback"
         except (ValueError, OSError, TypeError, QVFError, RuntimeError) as exc:
-            state.cp_plot_message = str(exc)
+            state.cp_plot_progress = str(exc)
+        finally:
+            if timer[0]:
+                timer[0].cancel()
+            state.cp_plot_busy = False
+            state.cp_plot_space = latest[1]
+            state.flush()
+
+    def open_playback(**kwargs):
+        if state.cp_plot_busy:
+            return
+        stop.clear()
+        state.cp_plot_busy = True
+        state.cp_plot_message = ""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(open_async())
+        else:
+            task = loop.create_task(open_async())
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
 
     def plot(**kwargs):
         state.cp_plot_image = ""
@@ -310,8 +389,7 @@ def bind(viewer):
 
                 session.pop("follow", None)
                 path, settings = selection()
-                if mode == "Bead projection":
-                    raise ValueError("Open the ring trajectory for bead projection")
+
                 last = int(state.cp_plot_last) if state.cp_plot_last else None
                 frame = (
                     int(state.trajectory_frame or 0)
@@ -362,7 +440,13 @@ def bind(viewer):
             elif mode == "Bead projection":
                 from .observables import read
 
-                report = read(reader)
+                if streaming:
+                    if getattr(reader, "md_path", None) != path:
+                        raise ValueError("Open the ring trajectory for playback first")
+                    report = reader.pint
+                    session["follow"] = mode
+                else:
+                    report = read(reader)
                 idx = int(state.cp_plot_bead) - 1
                 n = report.get("beads", 0)
                 if report.get("representation") != "rings" or not 0 <= idx < n:
@@ -436,6 +520,8 @@ def bind(viewer):
             index = int(state.trajectory_frame or 0)
             if 0 <= index < len(reader.arrays["coords"]):
                 state.cp_plot_frame_info = reader.frame_label(index)
+                if session.get("follow") == state.cp_plot_mode == "Bead projection":
+                    plot()
             return
         if (
             not state.cp_plot_stream
@@ -450,5 +536,6 @@ def bind(viewer):
             plot()
 
     viewer.ctrl.set("cp_plot_open")(open_playback)
+    viewer.ctrl.set("cp_plot_pause")(stop.set)
     viewer.ctrl.set("cp_plot_run")(plot)
     reset()

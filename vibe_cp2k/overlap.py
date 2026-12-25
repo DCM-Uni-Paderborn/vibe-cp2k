@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from itertools import product
 
 import numpy as np
-from vibeviewer.units import BOHR_TO_ANGSTROM
 
 from .gaussians import angular_terms, primitive_norm
 
@@ -19,6 +18,8 @@ class Basis:
 
     @classmethod
     def from_structure(cls, shells, structure, k):
+        from vibeviewer.units import BOHR_TO_ANGSTROM
+
         lattice = None
         if any(structure.pbc):
             if structure.lattice_vectors is None:

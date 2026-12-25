@@ -12,7 +12,9 @@ from .runtime import check_text, limits
 
 
 def script():
-    return files("vibe_cp2k").joinpath("editor.js").read_text()
+    return "\n".join(
+        files("vibe_cp2k").joinpath(f).read_text() for f in ("regions.js", "editor.js")
+    )
 
 
 @lru_cache(maxsize=2)
@@ -156,29 +158,9 @@ def layout(text):
 
 
 def compatibility(text):
-    """Check explicit conflicts in a single, fully expanded force evaluation."""
-    if re.search(r"(?m)^\s*@|\$", text):
-        return
-    code = re.sub(r"(?m)[!#].*$", "", text.upper())
-    if len(re.findall(r"(?m)^\s*&FORCE_EVAL\b", code)) != 1:
-        return
+    from .physics import inspect
 
-    def enabled(key):
-        return re.search(r"(?m)^[ \t]*&" + key + r"[ \t]*(?:ON|TRUE|T|\.TRUE\.)?[ \t]*$", code)
-
-    if enabled("OT") and (enabled("SMEAR") or enabled("KPOINTS") or enabled("BAND_STRUCTURE")):
-        raise ValueError("For smearing or a k-point calculation use diagonalization instead of OT")
-    if enabled("KPOINTS") and enabled("MO_CUBES") and not enabled("SOC"):
-        raise ValueError("The orbital grid export needs a Γ-only calculation without &KPOINTS")
-    if re.search(r"(?m)^\s*METHOD\s+EIP\b", code) and re.search(
-        r"(?m)^\s*RUN_TYPE\s+ENERGY(_FORCE)?\b", code
-    ):
-        raise ValueError("EIP single points are unavailable. Use MD.")
-    for kind in re.split(r"(?m)^\s*&KIND\s+", code)[1:]:
-        block = re.split(r"(?m)^\s*&END\b", kind)[0]
-        q = re.findall(r"(?m)^\s*(?:BASIS_SET\s+(?:ORB\s+)?|POTENTIAL\s+)\S+-Q(\d+)\b", block)
-        if len(set(q)) > 1:
-            raise ValueError(f"{kind.split()[0]} has conflicting basis and potential valences")
+    return inspect(text)
 
 
 def commit(original, text, values):
@@ -292,7 +274,6 @@ def request(data):
         if action == "choices":
             return choices(data["element"], data["files"], data["pot"], data["basis"])
         if action == "check":
-            compatibility(data["text"])
             return {"message": check_text(data["text"])}
         if action == "commit":
             return commit(data["original"], data["text"], data["values"])

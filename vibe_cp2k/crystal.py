@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
-from vibeviewer.units import BOHR_TO_ANGSTROM
 
 from .gaussians import polynomials
 
@@ -21,6 +20,8 @@ class Reduction:
 
 def reductions(log, count, frames):
     """Use the last NEW symmetry table before each dump, not the initial MD geometry."""
+    from vibeviewer.units import BOHR_TO_ANGSTROM
+
     spatial = bool(
         re.search(r"BRILLOUIN\| K-Point point group symmetrization\s+ON", log, re.IGNORECASE)
     )
@@ -368,6 +369,7 @@ def expand(
 def image_shifts(centres, cell, points, spans, shells, coeff, periodic=(True, True, True)):
     """Recover CP2K's ANINT convention despite the six-decimal MO_KP geometry."""
     from vibeviewer.qvf import BasisShell
+    from vibeviewer.units import BOHR_TO_ANGSTROM
 
     from .overlap import Basis, cross_overlap
 

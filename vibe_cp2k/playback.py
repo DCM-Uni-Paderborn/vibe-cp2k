@@ -87,6 +87,8 @@ def _geometry(src, path, block):
         ],
         "viewer_defaults": {"auto_open": ["trajectory"]},
     }
+    if getattr(src, "pint", {}).get("representation") == "rings":
+        root["sections"][1]["label"] = "Ring polymers · replica links"
     size = src.n * 8 * (3 * len(src.symbols) + 9 * int(cells) + 2)
     if shutil.disk_usage(path.parent).free < size:
         raise ValueError(f"Playback needs about {size / 2**30:.2f} GiB of free scratch space")
@@ -136,11 +138,27 @@ def _geometry(src, path, block):
                 "format": "json",
                 "sha256": hashlib.sha256(raw).hexdigest(),
             }
+        if (
+            getattr(src, "pint", {}).get("representation") == "rings"
+            and "bonds" in src.sections["structure"]
+        ):
+            m = src.sections["structure"]["bonds"]
+            with src.open(m) as f:
+                raw = f.read(1024 + 256 * len(src.symbols))
+                if f.read(1):
+                    raise ValueError("Unexpected PINT bond table size")
+                json.loads(raw)
+                archive.writestr("sections/structure/bonds.json", raw)
+                root["sections"][0]["members"]["bonds"] = {
+                    "path": "sections/structure/bonds.json",
+                    "format": "json",
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                }
         archive.writestr("manifest.json", json.dumps(root, allow_nan=False))
     return offsets
 
 
-def _index(src, folder, xyz):
+def _index(src, folder, xyz, progress=None):
     """Optional frame times and potential energies, one float64 per value."""
     for name in ("time_fs", "energy"):
         if name == "time_fs" and "times" not in src.members:
@@ -153,6 +171,10 @@ def _index(src, folder, xyz):
                     raise ValueError(f"Invalid {key} value")
                 f.write(struct.pack("<d", np.nan if value is None else value))
                 count += 1
+                if count % 512 == 0 and progress:
+                    from .checkpoint import notify
+
+                    notify(progress, "Index " + name, count, src.n)
         if not count:
             (folder / name).unlink()
         elif count != src.n:
@@ -162,7 +184,7 @@ def _index(src, folder, xyz):
 class PlaybackReader(QVFReader):
     """Indexed geometry and on-demand electronic frames from the original archive."""
 
-    def __init__(self, path, *, block=64, **files):
+    def __init__(self, path, *, block=64, persist=None, progress=None, **files):
         from .schema import CACHE
 
         if type(block) != int or block < 1:
@@ -182,19 +204,32 @@ class PlaybackReader(QVFReader):
         folder = Path(self._work.name)
         geometry = folder / (self.md_path.stem + "-playback.qvf")
         try:
-            src = self._resources.enter_context(source(self.md_path, scratch=folder, **files))
-            offsets = _geometry(src, geometry, block)
-            _index(src, folder, self.md_path.suffix.lower() == ".xyz")
-            n = src.n
-            if "orbitals" in getattr(src, "flags", ()):
-                from .orbital_index import Links, index
+            if persist is not None and type(persist) != bool:
+                raise ValueError("Use true or false for persist")
+            self.persistent = (
+                self.md_path.stat().st_size >= 8 * 1024**2 if persist is None else persist
+            )
+            self.reused = False
+            if self.persistent:
+                from .mdcache import prepare
 
-                root, _, count = index(src.archive, contiguous=False)
-                if count != n:
-                    raise ValueError("Inconsistent orbital and trajectory lengths")
-                self.links = Links(src.archive, root, n)
+                geometry, n, offsets = prepare(self, progress)
+                folder = geometry.parent
             else:
-                self._resources.close()
+                src = self._resources.enter_context(source(self.md_path, scratch=folder, **files))
+                offsets = _geometry(src, geometry, block)
+                _index(src, folder, self.md_path.suffix.lower() == ".xyz")
+                n = src.n
+                self.pint = getattr(src, "pint", {})
+                if "orbitals" in getattr(src, "flags", ()):
+                    from .orbital_index import Links, index
+
+                    root, _, count = index(src.archive, contiguous=False)
+                    if count != n:
+                        raise ValueError("Inconsistent orbital and trajectory lengths")
+                    self.links = Links(src.archive, root, n)
+                else:
+                    self._resources.close()
             self._opened = True
             super().__init__(geometry)
             if self.links:
@@ -204,7 +239,7 @@ class PlaybackReader(QVFReader):
             for key, (offset, shape) in offsets.items():
                 handle = geometry.open("rb")
                 self._handles.append(handle)
-                self.arrays[key] = Frames(handle, offset, shape)
+                self.arrays[key] = Frames(handle, offset, tuple(shape))
             for name in ("time_fs", "energy"):
                 if (folder / name).is_file():
                     handle = (folder / name).open("rb")
@@ -276,6 +311,8 @@ class PlaybackReader(QVFReader):
         )
 
     def frame_label(self, i):
+        if i < 0:
+            i += len(self.arrays["coords"])
         parts = [f"{self.md_path.name} · frame {i + 1}/{len(self.arrays['coords'])}"]
         for key, unit in (("time_fs", "fs"), ("energy", "Ha")):
             if key in self.arrays:

@@ -1,0 +1,154 @@
+"""Opt-in real Chrome check with a fresh wheel, or after uninstalling it."""
+
+import argparse
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def exercise(browser, folder, bin_path, sketch, plugin):
+    from playwright.sync_api import Error as BrowserError
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    site = f"http://127.0.0.1:{port}"
+    if sketch:
+        args = (
+            ["vibe-cp2k-sketcher", "studio", "water.vsk", "--no-browser"]
+            if plugin
+            else ["vibe-sketcher", "serve", "water.vsk", "--preferences", "browser"]
+        )
+    else:
+        args = ["vibe-cp2k-viewer", "water.xyz"] if plugin else ["vibe-viewer", "open", "water.xyz"]
+        args.append("--no-browser")
+    args[0] = str(bin_path / args[0])
+    args += ["--port", str(port)]
+    # The host prints its private launch link. Never echo the server log or URL.
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
+    env.pop("PYTHONPATH", None)
+    env.pop("VIBEVIEWER_ACCESS_TOKEN", None)
+    log = folder / "server.log"
+    with (
+        log.open("wb") as stream,
+        subprocess.Popen(
+            args,
+            env=env,
+            cwd=folder,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        ) as proc,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 920})
+        try:
+            url = site if sketch and not plugin else None
+            for _ in range(300):
+                if proc.poll() is not None:
+                    raise RuntimeError(f"Failed to start {args[0]} (exit {proc.returncode})")
+                if not url:
+                    for part in log.read_text(errors="replace").split():
+                        if part.startswith(site + "/") and ("?" in part or "#" in part):
+                            url = part
+                            break
+                if url:
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), 0.5):
+                            break
+                    except OSError:
+                        pass
+                time.sleep(0.2)
+            else:
+                raise TimeoutError("Desktop application did not start")
+            if urlsplit(url).netloc != f"127.0.0.1:{port}":
+                raise ValueError("Unexpected local server")
+            try:
+                page.goto(url, wait_until="domcontentloaded")
+            except BrowserError:
+                raise RuntimeError("Could not open application") from None
+            page.set_default_timeout(45000)
+            if sketch:
+                target = page.frame_locator('iframe[title="Sketcher"]') if plugin else page
+                target.locator("button").first.wait_for(state="attached")
+            else:
+                page.locator('[title="Open a file from disk"]').first.wait_for()
+            launch = page.locator("#cp-workbench-open")
+            if plugin:
+                launch.click()
+                panel = page.locator("#cp-workbench")
+                panel.locator('[data-key="method"]').select_option("FIST")
+                panel.get_by_role("button", name="Check input", exact=True).click()
+                panel.get_by_text("CP2K syntax check passed", exact=False).first.wait_for()
+                panel.get_by_role("button", name="Subsystems", exact=True).click()
+                page.locator("dialog.cpRegions[open]").wait_for()
+                page.keyboard.press("Escape")
+                panel.get_by_role("button", name="Expert editor", exact=True).click()
+                page.locator("dialog.cpstudio[open]").wait_for()
+            elif launch.count():
+                raise AssertionError("Unexpected plugin after uninstall")
+            print(
+                "Sketcher" if sketch else "Viewer",
+                "with plugin" if plugin else "without plugin",
+                "OK",
+                flush=True,
+            )
+        finally:
+            page.close()
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGINT)
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(10)
+
+
+def main():
+    from playwright.sync_api import sync_playwright
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--without-plugin", action="store_true")
+    parser.add_argument("--bin", type=Path, default=Path(sys.executable).parent)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
+        folder = Path(work)
+        (folder / "water.xyz").write_text("3\nwater\nO 0 0 0\nH .757 0 .586\nH -.757 0 .586\n")
+        subprocess.run(
+            [
+                args.bin / "python",
+                "-I",
+                "-c",
+                """
+from pathlib import Path
+from importlib.util import find_spec
+from importlib.metadata import entry_points
+from vibesketcher.document import new_document, Species, Conformer
+import sys
+installed=sys.argv[1]=="True"
+assert (find_spec("vibe_cp2k") is not None)==installed
+assert bool(entry_points(group="vibeview.input_generators",name="vibe-cp2k"))==installed
+doc=new_document()
+doc.species.append(Species(id="water",conformers=[Conformer(method="input",symbols=list("OHH"),xyz_angstrom=[[0.,0.,0.],[.757,0,.586],[-.757,0,.586]])]))
+Path("water.vsk").write_text(doc.model_dump_json(by_alias=True))
+""",
+                str(not args.without_plugin),
+            ],
+            cwd=folder,
+            check=True,
+        )
+        browser = pw.chromium.launch(channel="chrome", headless=True)
+        try:
+            for sketch in (True, False):
+                exercise(browser, folder, args.bin, sketch, not args.without_plugin)
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

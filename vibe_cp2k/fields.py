@@ -843,10 +843,19 @@ FIELDS = [
     field(
         "vel_history", "Save MD velocities for VACF", "Off", ("Off", "On"), method=DIRECT, run="MD"
     ),
-    field("qm_links", "IMOMM cuts · atom atom alpha per line", kind="area", method="QMMM"),
+    field(
+        "qm_links",
+        "IMOMM cuts · QM MM alpha [cap [FIST scale and QM/MM scale]] per line",
+        kind="area",
+        method="QMMM",
+    ),
     field("mix_first", "First component settings · JSON", kind="area", method="MIXED"),
     field("mix_second", "Second component settings · JSON", kind="area", method="MIXED"),
     field("mix_fraction", "First component weight", "0.5", method="MIXED"),
+    field("embed_map", "EMBED mapping", "Native", ("Native", "Rebuild"), method="EMBED"),
+    field(
+        "embed_charges", "DFT charges in component order · JSON, null keeps native", method="EMBED"
+    ),
     field("embed_source", "Native EMBED input", kind="area", method="EMBED"),
     field("embed_indices", "Ordered subsystem atom lists · JSON", kind="area", method="EMBED"),
     field(

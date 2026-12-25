@@ -9,29 +9,87 @@ from .edit import Block, parse
 from .quickstep import section
 
 
-def links(text, qm, n):
-    seen = set()
+def cuts(text, qm, n):
+    """Orient each covalent boundary and include the actual capping element."""
+    from .core import SYMBOL_TO_Z
+
+    used = set()
     out = []
     for row in text.splitlines():
         if not row.strip():
             continue
         fields = row.split()
-        if len(fields) != 3:
-            raise ValueError("Supply atom1 atom2 alpha for each covalent boundary bond")
+        if len(fields) not in (3, 4, 6):
+            raise ValueError(
+                "Supply atom1 atom2 alpha [element [FIST_scale QMMM_scale]] per boundary"
+            )
         i, j = map(int, fields[:2])
         alpha = float(fields[2])
+        cap = fields[3] if len(fields) > 3 else "H"
+        scale = list(map(float, fields[4:]))
         if i not in qm:
             i, j = j, i
         if (
             not (i in qm and j not in qm and 1 <= j <= n and np.isfinite(alpha) and alpha > 0)
-            or (i, j) in seen
+            or j in used
         ):
-            raise ValueError("Each unique IMOMM boundary bond must connect QM and MM atoms")
-        seen.add((i, j))
-        out.append(
-            section("LINK", "LINK_TYPE IMOMM", f"QM_INDEX {i}", f"MM_INDEX {j}", f"ALPHA {alpha:g}")
-        )
+            raise ValueError(
+                "Each unique IMOMM boundary bond must connect QM and MM atoms, with a distinct MM site"
+            )
+        if cap not in SYMBOL_TO_Z or not np.isfinite(scale).all():
+            raise ValueError("Invalid capping element or charge factor")
+        used.add(j)
+        out.append((i, j, alpha, cap, scale))
     return out
+
+
+def links(text, qm, n):
+    return [
+        section(
+            "LINK",
+            "LINK_TYPE IMOMM",
+            f"QM_INDEX {i}",
+            f"MM_INDEX {j}",
+            f"ALPHA {alpha:.15g}",
+            f"QM_KIND {cap}",
+            *(f"{key}_SCALE_FACTOR {v:.15g}" for key, v in zip(("FIST", "QMMM"), scale)),
+        )
+        for i, j, alpha, cap, scale in cuts(text, qm, n)
+    ]
+
+
+def mapping(groups, method):
+    """Factor ordered local-to-global maps into CP2K contiguous fragments."""
+    fragments = {}
+    entries = []
+    for number, ids in enumerate(groups, 1):
+        spans = []
+        for i in ids:
+            if spans and i == spans[-1][1] + 1:
+                spans[-1] = (spans[-1][0], i)
+            else:
+                spans.append((i, i))
+        refs = [str(fragments.setdefault(span, len(fragments) + 1)) for span in spans]
+        entries.append(section(f"FORCE_EVAL {number}", "DEFINE_FRAGMENTS " + " ".join(refs)))
+    return section(
+        "MAPPING",
+        *entries,
+        section(
+            "FORCE_EVAL_" + method,
+            *(section(f"FRAGMENT {i}", f"{a} {b}") for (a, b), i in fragments.items()),
+        ),
+    )
+
+
+def valid_group(ids, n):
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or any(type(i) != int or not 1 <= i <= n for i in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ValueError("Use unique, ordered 1-based subsystem atom lists")
+    return ids
 
 
 def _blocks(parent, key):
@@ -39,16 +97,20 @@ def _blocks(parent, key):
 
 
 def mixed(structure, o, charge, mult, ranks):
-    from .generator import build
+    from .core import Atom, Structure
+    from .generator import build, cell_section, geometry, integer, line
 
     if o.run not in ("ENERGY", "ENERGY_FORCE") or o.extra or o.multi:
         raise ValueError("Use component settings only for MIXED single points")
     weight = float(o.mix_fraction)
     if not 0 <= weight <= 1:
         raise ValueError("First weight must be between zero and one")
+    labels, xyz, cell, axes, _ = geometry(structure, o)
+    all_ids = list(range(1, len(labels) + 1))
+    groups = []
     coord = []
     blocks = []
-    for text in (o.mix_first, o.mix_second):
+    for text in (o.mix_first or "{}", o.mix_second or "{}"):
         settings = json.loads(text)
         if (
             not isinstance(settings, dict)
@@ -57,23 +119,38 @@ def mixed(structure, o, charge, mult, ranks):
             or settings.get("xml_settings")
         ):
             raise ValueError("Choose one component per input")
+        ids = valid_group(settings.pop("atoms", all_ids), len(labels))
+        groups.append(ids)
+        if settings.get("solvent", "Off") == "Water":
+            raise ValueError("Solvate the complete structure before partitioning")
+        component = Structure(
+            [Atom(labels[i - 1], xyz[i - 1]) for i in ids], tuple(k in axes for k in "XYZ"), cell
+        )
+        q = integer(settings.pop("charge", charge))
+        spin = integer(settings.pop("multiplicity", mult))
         raw = build(
-            structure,
+            component,
             {**settings, "run": o.run, "boundary": o.boundary, "box": o.box},
-            charge,
-            mult,
+            q,
+            spin,
             ranks=ranks,
         )
         (env,) = _blocks(parse(raw), "FORCE_EVAL")
         (sys,) = _blocks(env, "SUBSYS")
         shape = [list(b.lines()) for name in ("CELL", "COORD") for b in _blocks(sys, name)]
-        if blocks and coord != shape:
-            raise ValueError("MIXED requires matching coordinates and cells")
+        if blocks and coord[0] != shape[0]:
+            raise ValueError("MIXED requires matching cells")
+        if len(shape) != 2 or len(_blocks(sys, "COORD")[0].children) != len(ids):
+            raise ValueError("MIXED requires a fixed atom map")
         coord = shape
         blocks.append("\n".join(env.lines()))
+    mapped = any(ids != all_ids for ids in groups)
+    if set().union(*groups) != set(all_ids):
+        raise ValueError("Every atom must belong to at least one MIXED component")
     coupling = section(
         "MIXED",
         "MIXING_TYPE GENMIX",
+        mapping(groups, "MIXED") if mapped else "",
         section(
             "GENERIC",
             "MIXING_FUNCTION w*X+(1-w)*Y",
@@ -82,12 +159,24 @@ def mixed(structure, o, charge, mult, ranks):
             f"VALUES {weight:.15g}",
         ),
     )
-    common = section("SUBSYS", *("\n".join(lines) for lines in coord))
+    common = (
+        section(
+            "SUBSYS",
+            cell_section(cell, axes),
+            section("COORD", *(el + "  " + line(pos) for el, pos in zip(labels, xyz, strict=True))),
+        )
+        if mapped
+        else section("SUBSYS", *("\n".join(lines) for lines in coord))
+    )
     return (
         "\n\n".join(
             [
                 section("GLOBAL", "PROJECT calculation", "RUN_TYPE " + o.run, "PRINT_LEVEL MEDIUM"),
-                section("MULTIPLE_FORCE_EVALS", "FORCE_EVAL_ORDER 2 3", "MULTIPLE_SUBSYS F"),
+                section(
+                    "MULTIPLE_FORCE_EVALS",
+                    "FORCE_EVAL_ORDER 2 3",
+                    "MULTIPLE_SUBSYS T" if mapped else "MULTIPLE_SUBSYS F",
+                ),
                 section(
                     "FORCE_EVAL",
                     "METHOD MIXED",
@@ -102,12 +191,35 @@ def mixed(structure, o, charge, mult, ranks):
     )
 
 
-def remap(body, groups, symbols, xyz, cell):
+def remap(body, groups, symbols, xyz, cell, *, rebuild=False, charges=None):
     """Reuse a native EMBED mapping. Require explicit atom maps for every component."""
     root = parse(body)
     main, *parts = _blocks(root, "FORCE_EVAL")
     if len(parts) != len(groups) or not parts or not _blocks(main, "EMBED"):
         raise ValueError("Use one atom-index list per embedded FORCE_EVAL")
+    if rebuild:
+        for ids in groups:
+            valid_group(ids, len(symbols))
+        (embed,) = _blocks(main, "EMBED")
+        embed.children = [
+            v for v in embed.children if not (isinstance(v, Block) and v.name.upper() == "MAPPING")
+        ]
+        embed.children.extend(parse(mapping(groups, "EMBED")).children)
+    if charges is not None:
+        if not isinstance(charges, list) or len(charges) != len(parts):
+            raise ValueError("Specify one charge per EMBED component")
+        for part, q in zip(parts, charges, strict=True):
+            if q is None:
+                continue
+            if type(q) != int or len(_blocks(part, "DFT")) != 1:
+                raise ValueError("A charge override requires an integer and a single DFT section")
+            dft = _blocks(part, "DFT")[0]
+            dft.children = [
+                v
+                for v in dft.children
+                if not (isinstance(v, str) and re.match(r"^CHARGE\s", v, re.IGNORECASE))
+            ]
+            dft.children.insert(0, f"CHARGE {q}")
     for block, ids in zip([main, *parts], [list(range(1, len(symbols) + 1)), *groups], strict=True):
         if (
             not ids

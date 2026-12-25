@@ -816,6 +816,14 @@ def motion(o, ranks, locked, axes, blocks):
 
 
 def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_reference=False):
+    from .physics import inspect
+
+    text = _build(structure, values, charge, mult, frozen, ranks, hf_reference=hf_reference)
+    inspect(text)
+    return text
+
+
+def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_reference=False):
     o = options(values)
     o.hf_reference = hf_reference
     if hf_reference and (o.method != "Quickstep" or o.run != "ENERGY" or o.active == "Off"):
@@ -855,7 +863,15 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_referen
         ):
             raise ValueError("Match EMBED template run type and geometry")
         return apply(
-            remap(o.embed_source, json.loads(o.embed_indices), signs, xyz, cellblock),
+            remap(
+                o.embed_source,
+                json.loads(o.embed_indices),
+                signs,
+                xyz,
+                cellblock,
+                rebuild=o.embed_map == "Rebuild",
+                charges=json.loads(o.embed_charges) if o.embed_charges else None,
+            ),
             o.xml_settings,
         )
     if o.method == "Template":
@@ -891,12 +907,15 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_referen
     qm = indices(o.qm_atoms, n) if o.method == "QMMM" else []
     if o.method == "QMMM" and not 0 < len(qm) < n:
         raise ValueError("Choose a nonempty QM region and leave atoms in the MM region")
+    from .subsystems import cuts
+
+    caps = [r[3] for r in cuts(o.qm_links, qm, n)] if qm else []
     kinds = electrons = mm = top = qmmm = ""
     types = signs
     if o.method in ("Quickstep", "QMMM"):
         electrons, kinds = electronic(
             o,
-            [signs[i - 1] for i in qm] if qm else signs,
+            [signs[i - 1] for i in qm] + caps if qm else signs,
             "NONE" if qm else axes,
             o.qm_charge if qm else integer(charge),
             o.qm_mult if qm else integer(mult),

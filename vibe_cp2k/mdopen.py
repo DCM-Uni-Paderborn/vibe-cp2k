@@ -137,7 +137,13 @@ def summary(path):
                 and val.startswith("sections/trajectory/")
             ):
                 meta = val
-            if key == "sections.item.x_cp2k_run_type" and val == "MD":
+            if key == "sections.item.x_cp2k_run_type" and val in ("MD", "PINT", "i-PI"):
+                cp2k = True
+            if key == "sections.item.label" and val in (
+                "PINT centroid",
+                "Ring polymers · replica links",
+                "i-PI rings",
+            ):
                 cp2k = True
             if key == "sections.item.kind" and val in ("edits", "structure.edits"):
                 return None
@@ -155,7 +161,7 @@ def load(path, work=None):
     if settings is not None:
         from .playback import PlaybackReader
 
-        reader = PlaybackReader(path, **settings)
+        reader = PlaybackReader(path, persist=False if work else None, **settings)
         reader.source_path = path.resolve()
         if work:
             reader.upload = work
@@ -216,6 +222,13 @@ class Transfer:
             raise ValueError("Choose a nonempty file")
         self.cancel()
         CACHE.mkdir(parents=True, exist_ok=True)
+        import shutil
+
+        free = shutil.disk_usage(CACHE).free
+        if size > free:
+            raise ValueError(
+                f"Upload requires {size / 2**20:.1f} MiB, only {free / 2**20:.1f} MiB free"
+            )
         self.work = tempfile.TemporaryDirectory(dir=CACHE, prefix="import-")
         self.path = Path(self.work.name) / name
         self.path.touch(exist_ok=False)
@@ -303,6 +316,9 @@ def bind(viewer):
                 return transfer.start(data["name"], data["size"])
             if action == "append":
                 return transfer.append(data["offset"], data["data"])
+            if action == "pause":
+                transfer.wait()
+                return {"offset": transfer.offset}
             if action == "finish":
                 adopt(transfer.finish(), transfer.path.name)
             else:

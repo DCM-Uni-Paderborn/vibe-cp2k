@@ -1,4 +1,4 @@
-"""Public and transitional Viewer hooks, with no GUI installation required."""
+"""Public Viewer hooks, with no GUI installation required."""
 
 import unittest
 from types import SimpleNamespace
@@ -28,18 +28,19 @@ class ViewerContracts(unittest.TestCase):
             [call(plotter, provider="CP2K"), call(plotter, bloch=True)],
         )
 
-    def test_transition_uses_only_the_hooks_already_available(self):
+    def test_incomplete_host_fails_at_missing_operation(self):
         api = SimpleNamespace(watch_state=Mock(), adopt_reader=Mock())
         view = object()
-        with (
-            patch.object(host, "plugins", return_value=api),
-            patch.object(host.legacy, "refresh") as legacy,
-        ):
+        with patch.object(host, "plugins", return_value=api):
             host.watch(view, "frame")
-            host.refresh(view)
-            self.assertEqual(host.surface_name("1"), "traj_volume_wf_1")
             api.watch_state.assert_called_once_with(view, "frame")
-            legacy.assert_called_once_with(view)
+            for name, operation in (
+                ("refresh_view", host.refresh),
+                ("fields", host.surface_name),
+                ("clear_field_surfaces", host.clear_surfaces),
+            ):
+                with self.assertRaisesRegex(RuntimeError, name):
+                    operation(view)
         self.assertEqual(
             {name for name, ready in host.public_hooks(api).items() if ready},
             {"watch_state", "adopt_reader"},
@@ -47,13 +48,9 @@ class ViewerContracts(unittest.TestCase):
 
     def test_failed_public_operation_is_never_retried(self):
         api = SimpleNamespace(adopt_reader=Mock(side_effect=AttributeError("result failed")))
-        with (
-            patch.object(host, "plugins", return_value=api),
-            patch.object(host.legacy, "adopt") as legacy,
-        ):
+        with patch.object(host, "plugins", return_value=api):
             with self.assertRaisesRegex(AttributeError, "result failed"):
                 host.adopt(object(), object())
-            legacy.assert_not_called()
             api.adopt_reader.assert_called_once()
 
     def test_missing_optional_api_and_broken_installation_differ(self):
@@ -67,15 +64,3 @@ class ViewerContracts(unittest.TestCase):
                         host.plugins()
                 else:
                     self.assertIsNone(host.plugins())
-
-    def test_older_v1_registration(self):
-        view = SimpleNamespace(
-            lifecycle=SimpleNamespace(_watch_state=Mock()),
-            files=SimpleNamespace(_adopt_reader=Mock()),
-        )
-        reader = object()
-        with patch.object(host, "plugins", return_value=SimpleNamespace()):
-            host.watch(view, "frame")
-            host.adopt(view, reader)
-        view.lifecycle._watch_state.assert_called_once_with("frame")
-        view.files._adopt_reader.assert_called_once_with(reader)

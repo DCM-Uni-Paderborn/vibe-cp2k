@@ -819,6 +819,7 @@
     const t = window.trame,
       request = (data) => t.trigger("cp_studio", [data]);
     try {
+      if (mode === "Subsystems") return await window.cp2kRegions(request);
       const session = await request({ action: "current" });
       if (!session || session.error)
         throw Error(session?.error || "Cannot load the current input");

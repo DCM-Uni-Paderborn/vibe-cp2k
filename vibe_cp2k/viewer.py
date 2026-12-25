@@ -40,7 +40,7 @@ def controls(v, html, ctrl):
             classes="text-caption mb-2",
         )
         with html.Div(classes="d-flex flex-wrap ga-1 mb-2"):
-            for mode in ("Basic", "Advanced", "Expert"):
+            for mode in ("Basic", "Advanced", "Expert", "Subsystems"):
                 v.VBtn(
                     mode + " editor",
                     classes="cp-studio-launch",
@@ -302,6 +302,30 @@ def bind(viewer):
 
     @viewer.ctrl.trigger("cp_studio")
     def studio(data):
+        if data.get("action") in ("regions", "apply_regions"):
+            from .regions import edit
+
+            try:
+                values = {
+                    f["key"]: getattr(state, "cpgen_" + f["key"], f["default"]) for f in FIELDS
+                }
+                reply = edit(
+                    data,
+                    current(viewer),
+                    values,
+                    integer(state.calc_charge),
+                    integer(state.calc_multiplicity),
+                    integer(state.cp2k_mpi),
+                    tuple(state.frozen_atoms or ()),
+                )
+                if data["action"] == "apply_regions":
+                    for key, value in reply["values"].items():
+                        setattr(state, "cpgen_" + key, value)
+                    state.calc_writer_preview = ""
+                    state.cp_check_result = reply["message"]
+                return reply
+            except (TypeError, ValueError, RuntimeError, OSError, KeyError) as exc:
+                return {"error": str(exc)}
         if data.get("action") not in ("current", "save"):
             return request(data)
         try:

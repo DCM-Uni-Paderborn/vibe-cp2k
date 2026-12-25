@@ -45,9 +45,12 @@ def _sizes(extra, size, compressed, offset):
 
 
 class _Directory:
-    def __init__(self, db):
+    def __init__(self, db, cached=False):
         self.db = db
         self.end = None
+        if cached:
+            self.count = db.execute("SELECT COUNT(*) FROM entry").fetchone()[0]
+            return
         db.execute(
             "CREATE TABLE entry(name TEXT UNIQUE, pos INTEGER UNIQUE, attrs TEXT, used INTEGER DEFAULT 0)"
         )
@@ -109,14 +112,23 @@ class _Directory:
 class IndexedZip(ZipFile):
     """Bounded directory storage. Only new output or read-only input."""
 
-    def __init__(self, path, mode="r", *, scratch=None, **kwargs):
+    def __init__(self, path, mode="r", *, scratch=None, cached=None, **kwargs):
         if mode not in ("r", "x"):
             raise ValueError("Expected read or exclusive create")
         self.work = TemporaryDirectory(dir=scratch, prefix="qvf-index-")
         self.fp = None
-        self.db = sqlite3.connect(Path(self.work.name) / "index.db", check_same_thread=False)
+        self.cached = cached is not None
+        if self.cached and mode != "r":
+            raise ValueError("A persisted ZIP index is read only")
+        self.db = sqlite3.connect(
+            cached.as_uri() + "?mode=ro&immutable=1"
+            if self.cached
+            else Path(self.work.name) / "index.db",
+            uri=self.cached,
+            check_same_thread=False,
+        )
         try:
-            # The index is private, disposable and never used for recovery.
+            # A reusable index is opened read-only after verifying its checksum.
             for option in (
                 "journal_mode=OFF",
                 "synchronous=OFF",
@@ -124,8 +136,9 @@ class IndexedZip(ZipFile):
                 "temp_store=FILE",
                 "mmap_size=0",
             ):
-                self.db.execute("PRAGMA " + option)
-            self.directory = _Directory(self.db)
+                if not self.cached or not option.startswith(("journal_mode", "synchronous")):
+                    self.db.execute("PRAGMA " + option)
+            self.directory = _Directory(self.db, self.cached)
             super().__init__(path, mode, **kwargs)
             self.filelist = self.NameToInfo = self.directory
         except BaseException:
@@ -146,6 +159,10 @@ class IndexedZip(ZipFile):
         self.start_dir = self.directory.end = start
         if start + size > f.seek(0, 2):
             raise BadZipFile("Invalid ZIP directory extent")
+        if self.cached:
+            if len(self.directory) != total:
+                raise BadZipFile("Stale directory index")
+            return
         f.seek(start)
         for _ in range(total):
             raw = f.read(_CENTRAL.size)

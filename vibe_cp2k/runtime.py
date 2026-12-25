@@ -104,6 +104,14 @@ def engine(inp):
     if re.search(r"(?im)^\s*&(DEEPMD|MACE|NEQUIP|ALLEGRO|SKALA)\b", text):
         if not os.access(TORCH, os.X_OK):
             raise ValueError("The CP2K build with LibTorch is missing")
+        flags = subprocess.check_output([str(TORCH), "--version"], text=True, timeout=30)
+        for section, feature in (("DEEPMD", "deepmd"), ("MACE", "libtorch")):
+            if re.search(r"(?im)^\s*&" + section + r"\b", text) and not re.search(
+                r"(?im)^\s*cp2kflags:.*\b" + feature + r"\b", flags
+            ):
+                raise ValueError(
+                    f"{section} requires a CP2K build with {feature}. Check CP2K_TORCH_EXECUTABLE."
+                )
         for model in re.findall(r"(?im)^\s*POT_FILE_NAME[ \t]+([^\s#!]+)", text):
             if "$" not in model and not any(
                 (d / model).is_file() for d in (Path(inp).parent, DATA)
@@ -115,10 +123,10 @@ def engine(inp):
 
 def preflight(directory, filename="calculation.inp"):
     from .active import selected
-    from .editor import compatibility
+    from .physics import inspect
 
     text = (Path(directory) / filename).read_text()
-    compatibility(text)
+    notes = inspect(text)
     selected(text)
     exe = engine(Path(directory) / filename)
     try:
@@ -142,6 +150,7 @@ def preflight(directory, filename="calculation.inp"):
         abort = next((i for i, v in enumerate(lines) if "[ABORT]" in v), 0)
         detail = " ".join(v.strip(" *") for v in lines[abort : abort + 10])
         raise ValueError("CP2K input check failed: " + detail[:600])
+    return notes
 
 
 @dataclass(frozen=True)
@@ -326,6 +335,12 @@ def main():
         help="Append noncovalent SDF/MOL ligand(s) to --parameterize host.pdb",
     )
     action.add_argument("--model-info", type=Path)
+    action.add_argument(
+        "--validate-models",
+        type=Path,
+        metavar="REFERENCE_JSON",
+        help="Check energy, every force and stress component against external references",
+    )
     action.add_argument("--compare-models", type=Path, nargs="+")
     action.add_argument("--ipi-beads", nargs="+", type=Path, metavar="PROPERTIES_AND_XYZ")
     action.add_argument("--ipi", nargs=2, type=Path, metavar=("SERVER_XML", "CLIENT_INP"))
@@ -429,6 +444,18 @@ def main():
         type=Path,
         metavar="QVF",
         help="Compare solver results for the same CP2K input and active space",
+    )
+    action.add_argument(
+        "--index-md",
+        type=Path,
+        metavar="QVF_OR_XYZ",
+        help="Create, resume or verify the reusable trajectory index",
+    )
+    action.add_argument(
+        "--import-pint",
+        type=Path,
+        metavar="OUTPUT",
+        help="Convert a finished PINT output and its bead files. Supply the matching input with -i",
     )
     action.add_argument(
         "--view-md",
@@ -740,6 +767,16 @@ def main():
 
             parameterize(args.parameterize, Path(args.o), args.ligand)
             return
+        if args.validate_models:
+            import json
+
+            from .model_validation import validate_models
+
+            result = validate_models(args.validate_models)
+            print(json.dumps(result, indent=2, allow_nan=False))
+            if not result["passed"]:
+                raise SystemExit(1)
+            return
         if args.model_info or args.compare_models:
             import json
 
@@ -755,12 +792,22 @@ def main():
                 )
             )
             return
+        if args.ipi_beads or args.import_pint or args.index_md or args.view_md:
+            from time import monotonic
+
+            updated = [0.0]
+
+            def progress(stage, done, total):
+                if monotonic() - updated[0] > 0.25 or done == total:
+                    updated[0] = monotonic()
+                    print(stage, f"{done}/{total}" if total else done, file=sys.stderr, flush=True)
+
         if args.ipi_beads:
             from .ipi import import_beads
 
             if len(args.ipi_beads) < 2 or Path(args.o).suffix != ".qvf":
                 raise ValueError("Supply the properties, XYZ bead files and -o rings.qvf")
-            import_beads(args.ipi_beads[0], args.ipi_beads[1:], Path(args.o))
+            import_beads(args.ipi_beads[0], args.ipi_beads[1:], Path(args.o), progress=progress)
             return
         if args.ipi:
             from .ipi import launch
@@ -774,7 +821,32 @@ def main():
                 args.ipi_extend,
             )
             return
-        if args.view_md:
+        if args.import_pint:
+            from .pint import polymer
+
+            log = args.import_pint.resolve()
+            inp = Path(args.i) if args.i != "calculation.inp" else log.with_suffix(".inp")
+            body = inp.read_text()
+            project = None
+            complete = 0
+            with log.open(errors="replace") as f:
+                for line in f:
+                    if match := re.search(r"GLOBAL\| Project name\s+(\S+)", line):
+                        project = match[1]
+                    complete += int("PROGRAM ENDED AT" in line)
+                    if "[ABORT]" in line or "SCF run NOT converged" in line:
+                        raise ValueError("Unsuccessful PINT calculation")
+            if complete != 1 or not project or not re.search(r"(?im)^\s*RUN_TYPE\s+PINT\b", body):
+                raise ValueError("Provide matching PINT input and completed output")
+            outputs = polymer(log, project, body, progress=progress)
+            if not outputs:
+                raise ValueError(
+                    "No new centroid. Check the original bead files and existing archives."
+                )
+            for name in outputs:
+                print(name)
+            return
+        if args.view_md or args.index_md:
             import json
 
             try:
@@ -785,16 +857,25 @@ def main():
             settings = json.loads(Path(args.settings).read_text()) if args.settings else {}
             if not isinstance(settings, dict) or not set(settings) <= {
                 "block",
+                "persist",
                 "cell",
                 "velocities",
                 "forces",
                 "nonperiodic",
             }:
                 raise ValueError(
-                    "Specify only block, cell, velocities, forces and nonperiodic for playback"
+                    "Specify only block, persist, cell, velocities, forces and nonperiodic for playback"
                 )
             try:
-                view(args.view_md, settings, args.viewer_port)
+                settings["progress"] = progress
+                if args.index_md:
+                    from .playback import PlaybackReader
+
+                    settings["persist"] = True
+                    with PlaybackReader(args.index_md, **settings) as reader:
+                        print(reader.path)
+                else:
+                    view(args.view_md, settings, args.viewer_port)
             except QVFError as exc:
                 raise ValueError(str(exc)) from exc
             return
@@ -893,8 +974,9 @@ def main():
             raise ValueError("--settings requires --generate")
         elif args.check:
             path = Path(args.i).absolute()
-            preflight(path.parent, path.name)
-            print("CP2K syntax check passed")
+            from .physics import report
+
+            print(report(preflight(path.parent, path.name)))
         elif args.find is not None or args.describe:
             from .schema import details, search, summary
 
@@ -927,5 +1009,6 @@ def check_text(text):
     with TemporaryDirectory(prefix="vibe-check-") as work:
         path = Path(work) / "calculation.inp"
         path.write_text(text)
-        preflight(work)
-    return "CP2K syntax check passed. Verify the physics and numerical convergence separately."
+        from .physics import report
+
+        return report(preflight(work))

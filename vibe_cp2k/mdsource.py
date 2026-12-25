@@ -47,6 +47,12 @@ def manifest(stream, flags=None):
             and event == "start_array"
         ):
             flags.add("orbitals")
+        if (
+            flags is not None
+            and path == "sections.item.label"
+            and val in ("PINT centroid", "Ring polymers · replica links", "i-PI rings")
+        ):
+            flags.add("pint")
         if path == "qvf_version":
             version = val
         elif path == "byte_order":
@@ -75,6 +81,10 @@ def manifest(stream, flags=None):
                 "lattice",
                 "times",
                 *VECTORS.values(),
+                "x_pint_values",
+                "x_pint_gyration",
+                "x_pint_energy",
+                "bonds",
             ):
                 continue
             member = members.setdefault(name, {})
@@ -133,6 +143,46 @@ class QVFSource:
         self.members = {name: traj[name] for name in ("coords", "times", "lattice") if name in traj}
         report = self.sections.get("cp2k_results", {})
         self.members.update({key: report[name] for key, name in VECTORS.items() if name in report})
+        self.pint = {}
+        if "metadata" in report and ("x_pint_values" in report or "pint" in self.flags):
+            with self.open(report["metadata"]) as f:
+                columns = []
+                for key, event, val in ijson.parse(f):
+                    if key in ("method", "beads", "representation") and event in (
+                        "string",
+                        "number",
+                    ):
+                        self.pint[key] = val
+                    if key == "columns.item":
+                        columns.append(val)
+                self.pint["columns"] = columns
+            beads = self.pint.get("beads")
+            if (
+                self.pint.get("method") not in ("PINT", "i-PI")
+                or type(beads) != int
+                or beads < 1
+                or (self.pint.get("representation") == "rings" and len(self.symbols) % beads)
+            ):
+                raise ValueError("Invalid PINT metadata")
+            if "x_pint_values" in report:
+                if not columns or len(set(columns)) != len(columns):
+                    raise ValueError("Invalid PINT observable columns")
+                atoms = len(self.symbols) // (
+                    beads if self.pint["representation"] == "rings" else 1
+                )
+                for role, tail in (
+                    ("x_pint_values", [len(columns)]),
+                    ("x_pint_energy", []),
+                    ("x_pint_gyration", [atoms]),
+                ):
+                    m = report[role]
+                    if (
+                        m["dtype"] != "float64"
+                        or m["format"] != "binary"
+                        or m["shape"] != [self.n, *tail]
+                        or self.archive.getinfo(m["path"]).file_size != 8 * self.n * math.prod(tail)
+                    ):
+                        raise ValueError("Invalid PINT column layout")
 
     @contextmanager
     def open(self, member):
@@ -189,6 +239,47 @@ class QVFSource:
                 yield from batch["times"]
             return
         report = self.sections.get("cp2k_results", {})
+        if "x_pint_values" in report:
+            role = "x_pint_values"
+            if key == "energy" or (key == "potential_Ha" and key not in self.pint["columns"]):
+                role, j = "x_pint_energy", 0
+            elif key.startswith("gyration_A:"):
+                role, j = "x_pint_gyration", int(key.partition(":")[2]) - 1
+            elif key in self.pint["columns"]:
+                j = self.pint["columns"].index(key)
+            else:
+                raise ValueError(
+                    "Unknown PINT series. Choose energy, gyration_A:1 or "
+                    + ", ".join(self.pint["columns"])
+                )
+            m = report[role]
+            width = math.prod(m["shape"][1:])
+            if not 0 <= j < width:
+                raise ValueError("Invalid PINT atom index")
+            with self.open(m) as f:
+                block = max(1, 65536 // (8 * width))
+                for i in range(0, self.n, block):
+                    data = np.frombuffer(
+                        f.read(8 * width * min(block, self.n - i)), dtype="<f8"
+                    ).reshape(-1, width)
+                    yield from map(float, data[:, j])
+            return
+        if self.pint and (key == "mean_gyration_A" or key.startswith("gyration_A:")):
+            # Legacy CP2K and i-PI archives store an array per frame in JSON.
+            # Decode only the current frame and apply the same one-based indexing.
+            atoms = len(self.symbols)
+            if self.pint.get("representation") == "rings":
+                atoms //= self.pint["beads"]
+            index = None if key == "mean_gyration_A" else int(key.partition(":")[2]) - 1
+            if index is not None and not 0 <= index < atoms:
+                raise ValueError("Invalid PINT atom index")
+            with self.open(report["metadata"]) as f:
+                for values in ijson.items(f, "gyration_A.item", use_float=True):
+                    radii = array(values)
+                    if radii.shape != (atoms,) or np.any(radii < 0):
+                        raise ValueError("Invalid per-atom gyration radii")
+                    yield float(radii.mean() if index is None else radii[index])
+            return
         if "metadata" in report and key != "energy":
             member = report["metadata"]
         elif key in ("energy", "potential_Ha"):

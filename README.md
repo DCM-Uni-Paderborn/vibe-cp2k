@@ -9,7 +9,24 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.22.0
+## New in 0.23.0
+
+After [installation](#install-0230), start the workbench with the public apps.
+
+```sh
+vibe-cp2k-viewer structure.qvf
+vibe-cp2k-sketcher studio
+```
+
+* [Open the CP2K workbench](PLUGIN.md#using-unmodified-applications) in a public
+  Viewer or Sketcher. Generate from a paused frame or a Sketcher conformer, edit
+  the XML-backed input, select subsystems and run local MPI/OpenMP jobs.
+* [Index and resume trajectories](PLUGIN.md#large-md-trajectories) or import
+  [PINT and i-PI rings](PLUGIN.md#pint-and-i-pi) with bounded memory per frame.
+* [Check reference models](PLUGIN.md#model-checks) against external energies,
+  forces and tensile-positive stresses.
+
+## Opening trajectories in compatible Viewers
 
 * On a Viewer with the optional `vibeview.trajectories` registry, open CP2K
   MD archives and timed position XYZ files directly at startup, from a
@@ -47,13 +64,13 @@ and active-space diagnostics. These records are also available with
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.22.0
+## Install 0.23.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.22.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.23.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.22.0/vibe_cp2k-0.22.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.23.0/vibe_cp2k-0.23.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -61,8 +78,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.22.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.22.0/vibe_cp2k-0.22.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.23.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.23.0/vibe_cp2k-0.23.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -71,17 +88,16 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.22.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.23.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 0.8.14 and Viewer 4.1.9 support input generation. Use
-`vibe-cp2k-sketcher writers` to check the Sketcher CLI registration. Full panels,
-hybrid job submission and interactive fields need the corresponding host APIs.
+`vibe-cp2k-sketcher writers` to check the Sketcher CLI registration. The built-in engine menu, queue and live field layers require the host APIs. On these public releases, use the workbench launch commands above.
 The diagnostic lists detected versions, actual plugin registrations, the MPI launcher,
 missing basis or potential files, CP2K builds and the method and run-type choices in the
 local XML catalogue. A value of `false` for `desktop_ready` can mean a missing host API.
 The `viewer_public_hooks` section shows which of the four Viewer operations use
-the public API. Older v1 builds retain a compatibility path. On updated hosts,
+the public API. All four are required for integrated desktop mode. On supported hosts,
 replacing CP2K isosurfaces leaves other providers' plots intact.
 See [desktop setup](PLUGIN.md) for individual features and job configuration.
 
@@ -249,6 +265,17 @@ to require the desktop registries. Set `VIBE_CP2K_REQUIRE_PUBLIC_HOOKS=1`
 to require all four public Viewer hooks as well. The complete development suite
 (`python -m unittest discover -s integration`) also requires local reference archives
 under `$VIBE_CP2K_PROJECT/examples/vibyverse`.
+
+For an extra full/reduced 3 × 1 × 2 mesh comparison, periodic density checks
+and SOC time reversal of the occupied subspace, run
+`python integration/periodic_reference.py` with the spinor-capable build.
+The standard-library tests include analytic spin-orbit multiplets, magnetic
+operations and transport through exact and avoided band crossings.
+
+With Playwright and Google Chrome installed, run
+`python integration/desktop_smoke.py` inside the application environment.
+In a disposable environment, uninstall the plugin and repeat with
+`--without-plugin` to check that both applications still open.
 
 ## License
 

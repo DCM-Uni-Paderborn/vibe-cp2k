@@ -64,6 +64,8 @@ def viewer_generator():
 
 def sketcher_main():
     """For releases that have register() but no entry point discovery."""
+    import sys
+
     from vibesketcher.cli import main
     from vibesketcher.inputs import register, writers
 
@@ -74,6 +76,10 @@ def sketcher_main():
         register(writer())
     elif type(existing).__module__ != writer.__module__:
         raise SystemExit("Another package has already registered the cp2k writer")
+    if sys.argv[1:2] == ["studio"]:
+        from .portable import sketch_main
+
+        return sketch_main(sys.argv[2:])
     main(prog_name="vibe-cp2k-sketcher")
 
 

@@ -122,156 +122,180 @@ def launch(server, client, out, count=1, timeout=300, threads=1, more=None):
                 socket.unlink()
 
 
-def import_beads(properties, files, dest):
-    """Match i-PI bead XYZ streams to step/time/potential/kinetic_cv/temperature tables."""
-    import numpy as np
-    from vibeviewer.qvf_writer import QVFArchiveBuilder, structure_payload
+def _columns(properties, beads):
+    """Use headers, or the exact unit-stride checkpoint for restarted i-PI data."""
+    import xml.etree.ElementTree as ET
 
-    from .archive import validate_archive
-    from .core import SYMBOL_TO_Z
-    from .dynamics import array, image
-    from .observables import attach
-    from .pint import aligned, normal_modes
-
-    if dest.exists() or dest.is_symlink():
-        raise FileExistsError(dest)
-    header = [
-        line.split("-->", 1)[1].split(":")[0].strip()
-        for line in properties.read_text().splitlines()
-        if line.startswith("# column") and "-->" in line
-    ]
-    if not header:
-        # i-PI resumes without headers. Only trust the matching checkpoint,
-        # including its expected output name, bead count, stride, and step range.
-        import xml.etree.ElementTree as ET
-
-        xml = properties.parent / "server.xml"
-        if not xml.is_file():
-            raise ValueError("Missing header and checkpoint")
+    header = []
+    with properties.open() as stream:
+        for line in stream:
+            if line.startswith("# column") and "-->" in line:
+                header.append(line.split("-->", 1)[1].split(":")[0].strip())
+            elif line.strip() and not line.startswith("#"):
+                break
+    xml = properties.parent / "server.xml"
+    expected = None
+    root = None
+    if xml.is_file():
         try:
             root = ET.fromstring(xml.read_text())
         except ET.ParseError as exc:
             raise ValueError("Invalid i-PI XML") from exc
-        if any(
+        for key in ("system/beads", "system/initialize"):
+            counts = root.findall(key)
+            if len(counts) == 1 and (count := counts[0].get("nbeads")) and int(count) != beads:
+                raise ValueError(f"Expected {count} i-PI beads, received {beads}")
+    if not header:
+        if root is None or any(
             len(root.findall(key)) != 1
             for key in ("output", "output/properties", "system/beads", "step", "total_steps")
         ):
-            raise ValueError("Missing i-PI checkpoint properties")
+            raise ValueError("Missing header or i-PI checkpoint properties")
         node = root.find("output/properties")
         name = root.find("output").get("prefix", "ipi") + "." + node.get("filename", "properties")
-        if properties.name != name or len(files) != int(
-            root.find("system/beads").get("nbeads", "0")
-        ):
+        if properties.name != name or int(root.find("system/beads").get("nbeads", "0")) != beads:
             raise ValueError("Output name or bead count differs from checkpoint")
         header = [s.strip() for s in (node.text or "").strip().strip("[]").split(",")]
-        stride = int(node.get("stride", "1"))
-        if stride != 1 or not np.array_equal(
-            np.loadtxt(properties, ndmin=2)[:, 0],
-            np.arange(int(root.findtext("step")) + 1, int(root.findtext("total_steps")) + 1),
-        ):
-            raise ValueError("Use a complete, unit-stride continuation")
+        if int(node.get("stride", "1")) != 1:
+            raise ValueError("Use a unit-stride continuation")
+        expected = range(int(root.findtext("step")) + 1, int(root.findtext("total_steps")) + 1)
     if header != ["step", "time{femtosecond}", "potential", "kinetic_cv", "temperature{kelvin}"]:
         raise ValueError("Check i-PI property order and units")
-    rows = array(np.loadtxt(properties, ndmin=2))
-    steps = rows[:, 0].astype(int).tolist()
-    aligned(properties, steps, 5)
-    if len(steps) < 2 or np.any(np.diff(steps) <= 0) or np.any(np.diff(rows[:, 1]) <= 0):
-        raise ValueError("Expected ordered i-PI samples")
-    cells = []
+    return expected
+
+
+def _frame(stream, step, index):
+    import numpy as np
+
+    from .core import SYMBOL_TO_Z
+    from .xmol import _numbers
+
+    label = f"i-PI bead {index}, step {step}"
+    count = stream.readline().strip()
+    if not count.isdecimal() or int(count) < 1:
+        raise ValueError(f"{label}: missing frame or invalid atom count")
+    m = re.search(
+        r"CELL\(abcABC\):(.+?)Step:\s*(\d+)\s+Bead:\s*(\d+)\s+positions\{angstrom\}\s+cell\{angstrom\}",
+        stream.readline(),
+    )
+    if not m or int(m[2]) != step or int(m[3]) != index:
+        raise ValueError(f"{label}: step, bead or unit mismatch")
+    a, b, c, alpha, beta, gamma = _numbers(m[1], 6)
+    if min(a, b, c) <= 0 or (alpha, beta, gamma) != (90, 90, 90):
+        raise ValueError(f"{label}: use orthogonal abcABC cells")
     symbols = []
-    beads = []
-    for i, path in enumerate(files):
-        xyz = []
-        with path.open() as stream:
-            for j, step in enumerate(steps):
-                count = int(stream.readline())
-                line = stream.readline()
-                m = re.search(
-                    r"CELL\(abcABC\):(.+?)Step:\s*(\d+)\s+Bead:\s*(\d+)\s+positions\{angstrom\}\s+cell\{angstrom\}",
-                    line,
-                )
-                if not m or int(m[2]) != step or int(m[3]) != i:
-                    raise ValueError("Step, bead or unit mismatch")
-                a, b, c, alpha, beta, gamma = array(m[1].split())
-                if min(a, b, c) <= 0 or (alpha, beta, gamma) != (90, 90, 90):
-                    raise ValueError("Use orthogonal abcABC cells")
-                box = np.diag([a, b, c])
-                if i == 0:
-                    cells.append(box)
-                elif not np.array_equal(box, cells[j]):
-                    raise ValueError("i-PI bead cells differ")
-                atoms = [stream.readline().split() for _ in range(count)]
-                names = [row[0] for row in atoms]
-                if not symbols:
-                    symbols = names
-                if names != symbols or any(s not in SYMBOL_TO_Z for s in names):
-                    raise ValueError("Bead atom order differs")
-                xyz.append(array([row[1:] for row in atoms]))
-            if stream.read().strip():
-                raise ValueError("Unexpected trailing frames")
-        beads.append(xyz)
-    x = array(beads).swapaxes(0, 1)
-    if x.shape != (len(steps), len(files), len(symbols), 3):
-        raise ValueError("Incomplete i-PI trajectory")
-    for frame, cell in zip(x, cells, strict=True):
-        frame[:] = frame[0] + image(frame - frame[0], cell, np.ones(3, bool))
-        if np.any(np.ptp(frame, axis=0) >= cell.diagonal() / 2):
-            raise ValueError("Ambiguous periodic ring")
-    delta = x - x.mean(axis=1, keepdims=True)
-    b = QVFArchiveBuilder(program="i-PI", calculation="PIMD")
-    positions = x.reshape(len(steps), -1, 3)
-    atoms = [
-        {"symbol": s, "atomic_number": SYMBOL_TO_Z[s], "position": p.tolist()}
-        for s, p in zip(symbols * len(files), positions[-1], strict=True)
-    ]
-    b.add_json(
-        "structure", "structure", "structure", structure_payload(atoms, [True] * 3, cells[-1])
-    )
-    pairs = [
-        {"i": i * len(symbols) + a, "j": ((i + 1) % len(files)) * len(symbols) + a, "order": 1}
-        for i in range(len(files) if len(files) > 2 else len(files) - 1)
-        for a in range(len(symbols))
-    ]
-    if pairs:
-        b.add_json("structure", "structure", "bonds", {"pairs": pairs})
-    b.add_json(
-        "trajectory",
-        "trajectory",
-        "metadata",
-        {
-            "symbols": symbols * len(files),
-            "n_frames": len(steps),
-            "pbc": [True] * 3,
-            "energies": rows[:, 2].tolist(),
-        },
-        section_extra={"label": "i-PI rings", "structure_ref": "structure", "x_cp2k_steps": steps},
-    )
-    for key, values in (("coords", positions), ("lattice", cells), ("times", rows[:, 1])):
-        b.add_binary("trajectory", "trajectory", key, np.asarray(values), "float64")
-    attach(
-        b,
-        {
-            "method": "i-PI",
-            **{
-                f"mode_{j}_rms_A": v.tolist()
-                for j, v in enumerate(np.array([normal_modes(d) for d in delta]).T)
-                if j
-            },
-            "virial_total_Ha": (rows[:, 2] + rows[:, 3]).tolist(),
-            "representation": "rings",
-            "beads": len(files),
-            "step": steps,
-            "time_fs": rows[:, 1].tolist(),
-            "potential_Ha": rows[:, 2].tolist(),
-            "virial_kinetic_Ha": rows[:, 3].tolist(),
-            "temperature_K": rows[:, 4].tolist(),
-            "gyration_A": np.sqrt((delta**2).sum(axis=-1).mean(axis=1)).tolist(),
-        },
-    )
+    coords = []
+    for _ in range(int(count)):
+        row = stream.readline().split(maxsplit=1)
+        if len(row) != 2 or row[0] not in SYMBOL_TO_Z:
+            raise ValueError(f"{label}: missing or invalid atom")
+        symbols.append(row[0])
+        coords.append(_numbers(row[1], 3))
+    return np.diag([a, b, c]), symbols, coords
+
+
+def import_beads(properties, files, dest, *, progress=None):
+    """Stream ordered bead files and properties to a lossless ring trajectory."""
     import tempfile
 
+    import numpy as np
+
+    from .checkpoint import notify, stamp
+    from .dynamics import image
+    from .pint import _table, normal_modes
+    from .pint_archive import write
+
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(dest)
+    if not files or len(set(files)) != len(files) or not all(f.is_file() for f in files):
+        raise ValueError("Missing or repeated i-PI bead files")
+    xml = properties.parent / "server.xml"
+    sources = [properties, *files] + ([xml] if xml.is_file() else [])
+    before = stamp(sources)
+    n = len(files)
+    expected = _columns(properties, n)
+    columns = [
+        "step",
+        "time_fs",
+        "potential_Ha",
+        "virial_kinetic_Ha",
+        "temperature_K",
+        "virial_total_Ha",
+        "mean_gyration_A",
+        *(f"mode_{j}_rms_A" for j in range(1, n // 2 + 1)),
+    ]
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-        f = Path(tmp) / "rings.qvf"
-        b.write(f)
-        validate_archive(f)
-        dest.hardlink_to(f)
+        folder = Path(tmp)
+        with contextlib.ExitStack() as stack:
+            output = {
+                key: stack.enter_context((folder / key).open("wb"))
+                for key in ("values", "gyration", "energy", "rings", "lattice", "times")
+            }
+            streams = [stack.enter_context(f.open()) for f in files]
+            names = None
+            previous = -1
+            prev_time = None
+            count = 0
+            samples = stack.enter_context(contextlib.closing(_table(properties, 5)))
+            for row in samples:
+                step = int(row[0])
+                t = row[1]
+                if (
+                    row[0] != step
+                    or step > 2**53
+                    or step <= previous
+                    or (prev_time is not None and t <= prev_time)
+                ):
+                    raise ValueError("Expected ordered i-PI steps and times")
+                if expected is not None and (count >= len(expected) or step != expected[count]):
+                    raise ValueError("Expected a complete i-PI continuation")
+                previous, prev_time = step, t
+                coordinates = []
+                for index, stream in enumerate(streams):
+                    cell, symbols, xyz = _frame(stream, step, index)
+                    if names is None:
+                        names = symbols
+                    if index == 0:
+                        box = cell
+                    if names != symbols or not np.array_equal(box, cell):
+                        raise ValueError(
+                            f"i-PI bead {index}, step {step}: cell or atom order differs"
+                        )
+                    coordinates.append(xyz)
+                x = np.array(coordinates)
+                x = x[0] + image(x - x[0], box, np.ones(3, bool))
+                if np.any(np.ptp(x, axis=0) >= box.diagonal() / 2):
+                    raise ValueError(f"Ambiguous periodic i-PI ring at step {step}")
+                delta = x - x.mean(axis=0)
+                gyr = np.sqrt((delta**2).sum(axis=-1).mean(axis=0))
+                series = [*row, row[2] + row[3], gyr.mean(), *normal_modes(delta)[1:]]
+                for key, value in (
+                    ("values", series),
+                    ("gyration", gyr),
+                    ("energy", row[2]),
+                    ("rings", x),
+                    ("lattice", box),
+                    ("times", t),
+                ):
+                    output[key].write(np.asarray(value, dtype="<f8").tobytes())
+                count += 1
+                if count % 128 == 0:
+                    notify(progress, "Read i-PI", count)
+            if count < 2 or (expected is not None and count != len(expected)):
+                raise ValueError("Incomplete i-PI trajectory")
+            for index, stream in enumerate(streams):
+                if any(line.strip() for line in stream):
+                    raise ValueError(f"i-PI bead {index}: unexpected trailing frames")
+        notify(progress, "Read i-PI", count, count)
+        layout = {
+            "method": "i-PI",
+            "beads": n,
+            "symbols": names,
+            "pbc": [True] * 3,
+            "columns": columns,
+        }
+        target = folder / "rings.qvf"
+        write(target, folder, layout, "rings", count, progress)
+        if stamp(sources) != before:
+            raise ValueError("i-PI input changed during import")
+        dest.hardlink_to(target)

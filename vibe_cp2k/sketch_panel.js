@@ -177,7 +177,7 @@ export function mount(context) {
         document.body.append(box);
         box.showModal();
     }
-    async function openStudio(text, mode) {
+    async function openStudio(text, mode, region) {
         const local = window;
         if (!local.cp2kStudio) {
             await new Promise((resolve, reject) => {
@@ -191,6 +191,21 @@ export function mount(context) {
         if (!local.cp2kStudio)
             throw new Error("Cannot initialize the CP2K editor");
         const { ranks, threads, memory, minutes } = cp2k;
+        if (region) {
+            return local.cp2kRegions(async (data) => {
+                const result = await cpEditorRequest({ ...region, ...data, values: { ...cp2k.values }, ranks: cp2k.ranks });
+                if (data.action === "apply_regions" && !result.error) {
+                    for (const [key,val] of Object.entries(result.values)) {
+                        cp2k.values[key] = val;
+                        const field = document.querySelector("#cp2k-" + key);
+                        if (field) field.value = String(val);
+                    }
+                    document.querySelector("#cp2k-method")?.dispatchEvent(new Event("change"));
+                    notify(result.message);
+                }
+                return result;
+            });
+        }
         await local.cp2kStudio.open({ text, mode, resources: { ranks, threads, memory, minutes, perCpu: true }, request: cpEditorRequest, values: { ...cp2k.values }, save: (result) => {
                 for (const key of ["ranks", "threads", "memory", "minutes"]) {
                     cp2k[key] = result.resources[key];
@@ -212,6 +227,15 @@ export function mount(context) {
         const spec = specification();
         try {
             let current = await settled();
+            if (mode === "Subsystems") {
+                const selected = current.document.species.filter(s => !settings.skipped.includes(s.id));
+                if (!cp2k.solid && selected.length !== 1) throw Error("Select exactly one molecule or crystal");
+                if (!cp2k.solid && !selected[0].conformers?.length) {
+                    const prior = current;
+                    current = await change(() => embedDocument(prior.id, prior.revision, {species: [selected[0].id]}));
+                }
+                return await openStudio("", mode, {identifier:current.id, document_revision:current.revision, solid:cp2k.solid, species:selected[0]?.id});
+            }
             if (settings.program === "cp2k" && cp2k.solid) {
                 const result = await periodicCP2K(current.id, { revision: current.revision, structure: cp2k.solid,
                     spec, minutes: cp2k.minutes, submit: false });
@@ -464,7 +488,7 @@ export function mount(context) {
     generated.append(note);
     const studio = document.createElement("div");
     studio.style.cssText = "display:flex;flex-wrap:wrap;gap:4px;margin:6px 0";
-    for (const mode of ["Basic", "Advanced", "Expert"]) {
+    for (const mode of ["Basic", "Advanced", "Expert", "Subsystems"]) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "inline-action";

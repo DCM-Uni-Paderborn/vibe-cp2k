@@ -126,7 +126,8 @@ def atomic_log(log, body, work):
     """The FIST table contains MM type names. Resolve explicit KIND/ELEMENT pairs only."""
     import re
 
-    if not re.search(r"(?im)^\s*METHOD\s+FIST\b", body):
+    qmmm = bool(re.search(r"(?im)^\s*METHOD\s+QMMM\b", body))
+    if not qmmm and not re.search(r"(?im)^\s*METHOD\s+FIST\b", body):
         return log
     mapping = {}
     for name, element in re.findall(
@@ -135,26 +136,56 @@ def atomic_log(log, body, work):
         if mapping.setdefault(name.upper(), element) != element:
             raise ValueError("Inconsistent MM kind mapping")
     ordered = []
-    if re.search(r"(?im)^\s*CONNECTIVITY\s+AMBER\s*$", body):
+    if qmmm or re.search(r"(?im)^\s*CONNECTIVITY\s+AMBER\s*$", body):
         coords = re.findall(r"(?ims)^\s*&COORD\s*\n(.*?)^\s*&END\b", body)
         if len(coords) == 1:
             from .core import SYMBOL_TO_Z
 
-            ordered = [v.split()[0] for v in coords[0].splitlines() if v.strip()]
+            ordered = [
+                mapping.get(v.split()[0].upper(), v.split()[0])
+                for v in coords[0].splitlines()
+                if v.strip() and not v.strip().startswith(("#", "!"))
+            ]
             if any(s not in SYMBOL_TO_Z for s in ordered):
                 ordered = []
-    if not mapping and not ordered:
+    # CP2K logs round vector components to three decimals. Carry the original
+    # Cartesian input through the converter only for an unambiguous single cell.
+    boxes = re.findall(r"(?ims)^\s*&CELL[ \t]*\n(.*?)^\s*&END\b", body)
+    exact = {}
+    if not qmmm and len(boxes) == 1:
+        for axis, a, b, c in re.findall(
+            r"(?im)^[ \t]*([ABC])[ \t]+([-+.0-9Ee]+)[ \t]+([-+.0-9Ee]+)[ \t]+([-+.0-9Ee]+)[ \t]*$",
+            boxes[0],
+        ):
+            exact[axis.lower()] = [float(a), float(b), float(c)]
+    if not mapping and not ordered and len(exact) != 3:
         return log
     copy = Path(work) / "elements.out"
     table = False
     with log.open(errors="replace") as src, copy.open("w") as dst:
         for line in src:
+            if len(exact) == 3 and (
+                match := re.match(
+                    r"(\s*CELL\| Vector ([abc]) \[angstrom\]:\s+)([^|]+)(\|.\|\s*=\s*(\S+)\s*)$",
+                    line,
+                )
+            ):
+                components = list(map(float, match[3].split()))
+                vector = exact[match[2]]
+                if (
+                    len(components) == 3
+                    and all(
+                        abs(x - y) <= 0.00050001 for x, y in zip(components, vector, strict=True)
+                    )
+                    and abs(math.hypot(*vector) - float(match[5])) <= 5.001e-7
+                ):
+                    line = match[1] + " ".join(f"{v:.12f}" for v in vector) + " " + match[4]
             if "MODULE FIST: ATOMIC COORDINATES IN ANGSTROM" in line:
                 table = True
             elif table and (m := re.match(r"(\s*\d+\s+\d+\s+)(\S+)(?=\s+[-+.\d])", line)):
                 index = int(m[1].split()[0]) - 1
                 if ordered and not 0 <= index < len(ordered):
-                    raise ValueError("Inconsistent AMBER atom count")
+                    raise ValueError("Inconsistent MM atom count")
                 sym = ordered[index] if ordered else mapping.get(m[2].upper(), m[2])
                 line = m[1] + sym + line[m.end() :]
             elif table and line.strip() and "Atom Kind Name" not in line:

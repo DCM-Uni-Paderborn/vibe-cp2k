@@ -1,10 +1,10 @@
-# vibe-cp2k 0.22.0
+# vibe-cp2k · desktop integration
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.22.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.23.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -22,8 +22,8 @@ upgrading. Use the JSON report from `--doctor` to check each feature individuall
 | `qvf_cp2k` and `qvf_spinors` | QVF CP2K converters and support for both `x_cp2k.spinors` and `x_vibyverse.spinors` |
 
 The `viewer_public_hooks` report lists each public Viewer operation separately.
-These hooks are additive to the v1 interfaces. A compatible v1 Viewer can report
-`desktop_ready` even if it still needs the compatibility code for an individual hook.
+The integrated desktop requires all four. An older host can still open ordinary
+archives and run standalone commands. The plugin never calls private controllers.
 
 | Hook in `vibeviewer.engine_plugins` | How the plugin uses it |
 | --- | --- |
@@ -32,10 +32,8 @@ These hooks are additive to the v1 interfaces. A compatible v1 Viewer can report
 | `refresh_view` | Render and push an updated scene once |
 | `clear_field_surfaces` | Remove CP2K surfaces and outlines or explicitly replace a built-in Bloch orbital |
 
-Each provider owns a separate group of surfaces on new hosts. The plugin checks
-each hook independently, so a Viewer with only the first two hooks can still work.
-An exception from a public hook is reported directly. Retrying it through the old
-interface could open the same result twice.
+Each provider owns a separate group of surfaces. Exceptions from the host
+are reported directly, so an operation always runs at most once.
 
 The public host releases pinned in [the installation instructions](README.md) lack the
 additional panels, launcher and field registry. Keep existing API-enabled host builds
@@ -69,6 +67,62 @@ CP2K.
 To remove the integration, run `python -m pip uninstall vibe-cp2k` after any running jobs have
 finished. The host applications and existing calculation data remain installed. Reinstall the wheel
 and restart to enable the extensions again.
+
+## Using unmodified applications
+
+Run these commands from the source checkout with Python 3.12. The
+pinned source archives include the Sketcher web bundle and the Viewer web extra.
+Use the normal installation of CP2K with its data and MPI launcher.
+
+~~~sh
+python -m pip install -r integration/requirements-ci.txt .
+python -m pip check
+vibe-cp2k-viewer examples/water.xyz --jobs .
+vibe-cp2k-sketcher studio --jobs .
+~~~
+
+Each command starts its own loopback session and opens Chrome. To use an
+existing Sketcher file add its path after `studio`. To start manually append
+`--no-browser` and open the private URL in Chrome. Keep it private. Only run
+trusted CP2K inputs and models. The launcher can start processes as your user.
+
+Choose **CP2K** in the lower right. In Sketcher select a molecule with a 3D
+conformer or a fully occupied periodic structure. After changing the document
+choose **Refresh structure**. In Viewer, pause a trajectory at the desired frame.
+The workbench is tied to its launch file. Open subsequent files in a separate
+session. For a reaction path, export the chosen geometry first. Use **Preview**
+and **Check input** before **Run CP2K**. The launch regenerates the input and
+rejects stale previews. The job runs directly in a fresh directory beneath
+`--jobs` (default current directory). Stop the job in the panel before exiting
+the server if you want to cancel it. Results open in a new Viewer. With saved
+orbitals the Fields section evaluates the selected frame into a Cube there.
+
+The unmodified releases use separate launch commands. The native engine menu,
+vq, field layers in the current scene and interception of arbitrary file opens
+require the host registries. `--doctor` reports these separately from
+`standalone_launchers`. Installing or removing the wheel leaves the host
+packages unchanged.
+
+### Subsystem selection and physical checks
+
+Choose **Subsystems**. Rotate the structure by dragging. Click an atom to
+toggle it or enter one-based indices in the desired order. Distances use the
+periodic cell. The suggested bonds are geometric estimates. Check all cuts
+against the molecular topology. In QMMM, select the QM region and assign
+charge, multiplicity, coupling, link pairs, cap species and scaling factors.
+MIXED accepts ordered atom lists with component settings and a mixing weight.
+EMBED needs a compatible native template. Assign atoms and charges to each
+component to rebuild the fragment map. Applying the selection verifies the
+geometry revision and regenerates the input.
+
+The generator, editor and preflight check for explicit conflicts in each
+FORCE_EVAL. Examples include conflicting basis and potential valences, ALL
+with a GTH orbital basis, and OT with k-points. The checker uses local alias
+tables. It leaves external libraries to CP2K. The editor and CLI check also
+report possible mismatches in XC, Poisson periodicity, k-point sampling and
+RI auxiliary settings. Inputs with macros or includes require separate
+review after preprocessing. Confirm the functional, valence, boundary
+conditions and numerical convergence for the actual calculation.
 
 ## Inspect CP2K results
 
@@ -334,7 +388,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.22.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.23.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -402,11 +456,21 @@ vibe-cp2k --view-md calculation-pos-1.xyz --settings playback.json
 
 Open the full printed loopback address in a browser. Keep it private as it
 contains the Viewer session token. The playback settings accept
-`block` and the XYZ options below. The initial sequential read builds a
-temporary geometry archive for direct frame access. Allow roughly
+`block`, `persist` and the XYZ options below. Run
+`vibe-cp2k --index-md joined.qvf` to prepare a persistent index.
+Local inputs of at least 8 MiB use it by default. Smaller files use a
+temporary copy unless requested explicitly. Reopening verifies the input
+and index by SHA-256. A successful check reuses the geometry and orbital
+index. Reading all bytes to verify integrity still takes time. In the
+large trajectory panel use **Pause indexing** and reopen the same input
+with the same settings. Incomplete spools resume at a verified block.
+Compressed streams may require reading the prefix again. Browser uploads
+can pause within the session. Cancellation discards their temporary copy.
+ Allow roughly
 `8 × frames × (3 × atoms + 2)` bytes on disk plus 72 bytes per frame for cells.
-Set `VIBE_CP2K_CACHE` to choose the scratch directory. The cache is released
-when its reader closes. Keep the original in place for streaming analysis.
+Set `VIBE_CP2K_CACHE` to choose the scratch directory. Temporary files are released when the reader closes. Persistent data
+remains in `frames/`. While indexing, allow for an additional copy of the
+geometry spool. Remove unused indexes only after the readers close. Keep the original in place for streaming analysis.
 An upload also needs space for a temporary copy of the input. Electronic
 archives require an on-disk index for ZIP entries, frame links and section
 descriptors. The displayed geometry is a temporary view. Keep the original
@@ -487,6 +551,23 @@ The XYZ reader also supports `step` and `time_fs`.
 
 ## PINT and i-PI
 
+For a completed CP2K calculation run
+`vibe-cp2k --import-pint calculation.out -i calculation.inp` beside the
+centroid and bead histories. The importer refuses inconsistent steps,
+atom order, cells and gyration data. It writes centroid, ring and
+individual bead archives and preserves existing outputs. Repeat after
+interruption to resume the PINT spool. i-PI reads the property table and
+beads in lockstep. Its importer starts over after cancellation.
+
+Use `vibe-cp2k --stream-md calculation-rings-1.qvf --settings history.json`
+with `{"observable":"mean_gyration_A"}` in history.json, or choose
+`gyration_A:1` or `mode_1_rms_A`. The two gyration queries also work on
+earlier archives with per-frame JSON arrays. Long runs store numeric series
+as typed binary members. The original manifest, lengths and digests are
+verified. Full QVF validation covers every frame in windows targeting
+1 MiB of binary data, with at least one frame per window. Short archives
+use a single full validation pass.
+
 PINT reports per-mode RMS displacements. Each nonzero Fourier mode
 combines its complex conjugate once. Their squared amplitudes sum to the
 atom-averaged squared gyration radius. Select **Bead projection** for the
@@ -514,6 +595,32 @@ files in index order starting at zero. Use orthogonal cells, angstrom
 position and cell units, and a 3D periodic system with compact rings.
 
 ## Model checks
+
+`vibe-cp2k --validate-models reference.json` reports component-wise RMSE,
+maximum absolute deviations and pass/fail for each archive. The command
+returns a nonzero status on failure. A reference file contains a
+`reference` description, `stress_sign` set to `tension-positive`, tolerances
+named `energy_Ha_per_atom`, `force_Ha_bohr` and `stress_Ha_bohr3` in
+`tolerance` and a list of `samples`. Each sample supplies `archive` (relative
+to the manifest), `method`, `model_sha256`, ordered `symbols`,
+`positions_A`, `cell_A` (row vectors), `energy_Ha`, `forces_Ha_bohr` and
+the full 3 × 3 Cauchy tensor `stress_Ha_bohr3`. Use matching periodic
+geometries. These comparisons test the interface and unit conventions.
+Assess the model's scientific accuracy on separate reference data.
+
+Generate example references using the two checksum-pinned CP2K test models
+and an appropriate `CP2K_TORCH_EXECUTABLE`. The MACE case requires ASE and a
+PyTorch version with TorchScript loading (tested with 2.13). DeepMD uses
+`DEEPMD_C_LIBRARY` or the library beside that executable. Both cases check
+derivatives by finite differences before comparing CP2K against direct
+model calls for three strained geometries.
+
+~~~sh
+python integration/model_references.py validation MACE
+python integration/model_references.py validation DeepMD
+vibe-cp2k --validate-models validation/MACE/reference.json
+~~~
+
 
 `vibe-cp2k --model-info MODEL` inspects TorchScript ZIP metadata without
 loading executable objects. Recognized MACE and DeepMD exports can supply

@@ -101,6 +101,8 @@ def collect(inp, log, *, density=False):
         centroids = polymer(log, project, body)
         if len(centroids) == 1 and not os.path.lexists(log.with_suffix(".qvf")):
             log.with_suffix(".qvf").hardlink_to(centroids[0])
+        if centroids or any(folder.glob(project + "-centroid-pos-*.qvf")):
+            return
     if (
         run in ("ENERGY", "ENERGY_FORCE")
         and not coords
