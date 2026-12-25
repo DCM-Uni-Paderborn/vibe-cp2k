@@ -233,8 +233,14 @@ def _prepare(log, xyz, work, reported, cell_name, *, optimization=None):
         periodic = re.search(r"CELL\| Periodicity\s+(\S+)", log.read_text())
         if optimization == "CELL_OPT" and cells is None:
             raise ValueError("CELL_OPT requires the per-step cell history")
+        if cells is not None and not periodic:
+            raise ValueError("Missing optimization cell periodicity")
+        # Never pass a variable-cell log as the source of a fixed lattice.
+        # The step-aligned cells have already been checked above.
         args = (
-            {"cell": log, "cell_format": "cp2k-out"} if periodic and periodic[1] != "NONE" else {}
+            {"cell": log, "cell_format": "cp2k-out"}
+            if cells is None and periodic and periodic[1] != "NONE"
+            else {}
         )
         import_cp2k_xyz(sample, base, **args)
     else:
@@ -242,15 +248,19 @@ def _prepare(log, xyz, work, reported, cell_name, *, optimization=None):
     with QVFReader(base) as reader:
         builder = builder_for(reader)
         structure = reader.read_structure()
-        if optimization and cells is not None and any(structure.pbc):
-            structure = replace(structure, lattice_vectors=cells[-1])
+        if optimization and cells is not None and periodic[1] != "NONE":
+            pbc = tuple(axis in periodic[1] for axis in "XYZ")
+            structure = replace(structure, pbc=pbc, dim=sum(pbc), lattice_vectors=cells[-1])
             payload = reader.read_json_member("structure", "structure")
+            payload["pbc"] = list(pbc)
             payload["lattice_vectors"] = cells[-1].tolist()
             builder.add_json("structure", "structure", "structure", payload)
         if len(steps) == 1:
             return steps, builder, structure, cells if any(structure.pbc) else None
         metadata = reader.read_json_member("trajectory", "metadata")
         metadata.update(n_frames=len(steps), energies=energies)
+        if any(structure.pbc):
+            metadata["pbc"] = list(structure.pbc)
         builder.add_json("trajectory", "trajectory", "metadata", metadata)
         if times[0] is not None:
             builder.add_binary("trajectory", "trajectory", "times", np.asarray(times), "float64")
