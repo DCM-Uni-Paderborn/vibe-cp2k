@@ -314,6 +314,10 @@ def main():
         release = "uninstalled"
     parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
+    action.add_argument("--ipi-beads", nargs="+", type=Path, metavar="PROPERTIES_AND_XYZ")
+    action.add_argument("--ipi", nargs=2, type=Path, metavar=("SERVER_XML", "CLIENT_INP"))
+    parser.add_argument("--clients", type=int, default=1)
+    parser.add_argument("--ipi-timeout", type=float, default=300)
     action.add_argument(
         "--delta-scf",
         nargs=2,
@@ -601,6 +605,18 @@ def main():
                 raise ValueError("Select at least two active-space QVF results")
             print(compare(items))
             return
+        if args.ipi_beads:
+            from .ipi import import_beads
+
+            if len(args.ipi_beads) < 2 or Path(args.o).suffix != ".qvf":
+                raise ValueError("Supply the properties, XYZ bead files and -o rings.qvf")
+            import_beads(args.ipi_beads[0], args.ipi_beads[1:], Path(args.o))
+            return
+        if args.ipi:
+            from .ipi import launch
+
+            launch(*args.ipi, Path(args.o), args.clients, args.ipi_timeout, int(args.omp or 1))
+            return
         if args.elastic_fit or args.analyze:
             import json
 
@@ -709,7 +725,7 @@ def main():
             Plan(args.mpi, args.omp).launch(
                 args.i, args.o, convert=not args.no_qvf, density=args.density_matrix
             )
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 
 

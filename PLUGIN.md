@@ -274,3 +274,27 @@ fits all 36 coefficients and a residual stress intercept. It reports the
 residual and asymmetry without imposing crystal symmetry. Check strain
 convergence and reference equilibrium independently. NPT fluctuations do
 not supply this controlled strain series.
+
+## PINT and i-PI
+
+PINT reports per-mode RMS displacements. Each nonzero Fourier mode
+combines its complex conjugate once. Their squared amplitudes sum to the
+atom-averaged squared gyration radius. Select **Bead projection** for the
+displacement from the centroid at a frame. The virial total combines
+the printed virial kinetic and potential energy estimators.
+
+For trusted local inputs, install the optional ipi package and put i-pi
+on PATH. Set the Unix socket address and CP2K DRIVER HOST to the literal
+{{SOCKET}}, with PREFIX ipi and UNIX. Supply absolute data paths and a
+new output directory. Restart from an i-PI checkpoint with a fresh socket
+placeholder. The coupled output remains available after either process exits.
+
+```sh
+vibe-cp2k --ipi server.xml driver.inp --clients 2 --omp 1 -o run
+vibe-cp2k --ipi-beads run/water.properties run/water.positions_0.xyz run/water.positions_1.xyz -o rings.qvf
+```
+
+The importer needs equally sampled step, time{femtosecond}, potential,
+kinetic_cv and temperature{kelvin} columns in this order and all bead XYZ
+files in index order starting at zero. Use orthogonal cells, angstrom
+position and cell units, and a 3D periodic system with compact rings.

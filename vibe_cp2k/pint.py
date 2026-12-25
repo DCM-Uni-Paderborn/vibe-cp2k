@@ -45,7 +45,21 @@ def polymer(log, project, body):
             raise ValueError("Incomplete PINT bead set")
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             work = Path(tmp)
-            import_positions(log, xyz, work / "base.qvf")
+            from .dynamics import image
+
+            history = folder / f"{project}-{run}.cell"
+            if (
+                history.is_file()
+                and not history.is_symlink()
+                and not xyz.with_name(f"{project}-centroid-{run}.cell").exists()
+            ):
+                import shutil
+
+                shutil.copyfile(xyz, work / xyz.name)
+                shutil.copyfile(history, work / f"{project}-centroid-{run}.cell")
+                import_positions(log, work / xyz.name, work / "base.qvf")
+            else:
+                import_positions(log, xyz, work / "base.qvf")
             with QVFReader(work / "base.qvf") as reader:
                 base = reader.read_json_member("structure", "structure")
                 meta = reader.read_json_member("trajectory", "metadata")
@@ -60,21 +74,43 @@ def polymer(log, project, body):
                 steps = []
                 radii = []
                 cell = np.asarray(base.get("lattice_vectors")) if any(base["pbc"]) else None
-                inv = np.linalg.inv(cell) if cell is not None else None
+                varying = (
+                    reader.read_binary_member("trajectory", "lattice")
+                    if "lattice" in reader.get_section("trajectory").members
+                    else None
+                )
+                modes = []
                 streams = map(_xyz_frames, [xyz, *bead_files])
                 for i, (center, *group) in enumerate(zip(*streams, strict=True)):
                     step, _, _, names, origin, _ = center
                     if (
                         names != symbols
-                        or any(row[0] != step or row[3] != names for row in group)
+                        or any(
+                            row[0] != step or row[1] != center[1] or row[3] != names
+                            for row in group
+                        )
                         or (steps and step <= steps[-1])
                     ):
                         raise ValueError("PINT step or atom order mismatch")
                     delta = np.stack([r[4] for r in group]) - origin
                     if cell is not None:
-                        delta -= (np.rint(delta @ inv) * base["pbc"]) @ cell
+                        delta = image(
+                            delta,
+                            varying[i] if varying is not None else cell,
+                            np.array(base["pbc"], bool),
+                        )
                     if np.max(abs(delta.mean(axis=0))) > 1e-6:
                         raise ValueError(f"PINT centroid differs from bead average at step {step}")
+                    powers = (np.abs(np.fft.rfft(delta, axis=0) / n) ** 2).sum(axis=-1)
+                    powers[1 : (n + 1) // 2] *= 2
+                    if not np.allclose(
+                        powers.sum(axis=0),
+                        np.mean((delta**2).sum(axis=-1), axis=0),
+                        rtol=1.0e-10,
+                        atol=1.0e-14,
+                    ):
+                        raise ValueError("PINT normal modes do not recover the variance")
+                    modes.append(np.sqrt(powers.mean(axis=1)))
                     coords[i] = origin + delta
                     radii.append(np.sqrt(np.mean(np.sum(delta**2, axis=-1), axis=0)))
                     steps.append(step)
@@ -107,6 +143,13 @@ def polymer(log, project, body):
                             if label in report and v != report[label]:
                                 raise ValueError("PINT time axes disagree")
                             report[label] = v
+                for j, series in enumerate(np.array(modes).T):
+                    if j:
+                        report[f"mode_{j}_rms_A"] = series.tolist()
+                if "virial_kinetic_Ha" in report and "potential_Ha" in report:
+                    report["virial_total_Ha"] = (
+                        np.asarray(report["virial_kinetic_Ha"]) + report["potential_Ha"]
+                    ).tolist()
                 for rings in (False, True):
                     dest = (
                         xyz.with_suffix(".qvf")

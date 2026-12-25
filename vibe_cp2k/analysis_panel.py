@@ -8,7 +8,7 @@ import numpy as np
 from .analysis import analyze, curves
 from .dynamics import statistics
 
-MODES = ["History", "RDF", "Coordination", "MSD", "VACF", "Force projection"]
+MODES = ["History", "RDF", "Coordination", "MSD", "VACF", "Force projection", "Bead projection"]
 DEFAULTS = {
     "mode": "History",
     "series": "potential_Ha",
@@ -18,6 +18,7 @@ DEFAULTS = {
     "last": "",
     "fit": "",
     "plane": "XY",
+    "bead": 1,
     "message": "",
     "image": "",
     "choices": [],
@@ -63,8 +64,14 @@ def controls(v, html, ctrl):
             label="Plane",
             items=("cp_plot_planes", ["XY", "XZ", "YZ"]),
             v_model=("cp_plot_plane",),
-            v_if="cp_plot_mode === 'Force projection'",
+            v_if="['Force projection','Bead projection'].includes(cp_plot_mode)",
             density="compact",
+        )
+        v.VTextField(
+            label="Bead index (1-based)",
+            v_model=("cp_plot_bead",),
+            v_if="cp_plot_mode === 'Bead projection'",
+            type="number",
         )
         v.VBtn("Plot", size="small", click=ctrl.cp_plot_run)
         html.Img(
@@ -107,7 +114,7 @@ def curve(x, y, title, cursor=None):
     return picture(title, out + f'<path d="{path}" stroke="#42ddc7" stroke-width="2" fill="none"/>')
 
 
-def arrows(data, plane, frame):
+def arrows(data, plane, frame, quantity="forces"):
     cols = ["XYZ".index(s) for s in plane]
     x = np.array(data["position_A"][0])[:, cols] * [1, -1]
     f = np.array(data["forces_Ha_bohr"][0])[:, cols] * [1, -1]
@@ -123,7 +130,7 @@ def arrows(data, plane, frame):
         if abs(u) + abs(v) > 0.001:
             out += f'<path d="M{a} {b} l{u} {v}" stroke="#ffb24c" stroke-width="1.6" marker-end="url(#tip)"/>'
     return picture(
-        f"Frame {frame + 1} · {plane} · forces", out
+        f"Frame {frame + 1} · {plane} · {quantity}", out
     ), f"Longest projected force {scale:.5g} Ha/bohr · scaled per frame"
 
 
@@ -182,6 +189,25 @@ def bind(viewer):
                     msg = f"Mean {stats['mean']:.6g} ± {stats['standard_error']:.3g} (SE) · suggested start {first + 1 + stats['discard']} · effective n {stats['effective_samples']:.1f}"
                     if stats["limited_sampling"]:
                         msg += " · short series"
+            elif mode == "Bead projection":
+                from .observables import read
+
+                report = read(reader)
+                idx = int(state.cp_plot_bead) - 1
+                n = report.get("beads", 0)
+                if report.get("representation") != "rings" or not 0 <= idx < n:
+                    raise ValueError("Open the ring trajectory and select a valid bead")
+                xyz = reader.read_trajectory("trajectory").coords[frame].reshape(n, -1, 3)
+                disp = xyz[idx] - xyz.mean(axis=0)
+                data = {
+                    "position_A": [xyz[idx]],
+                    "forces_Ha_bohr": [disp],
+                    "indices_1based": list(range(1, len(disp) + 1)),
+                }
+                image, _ = arrows(
+                    data, state.cp_plot_plane, frame, quantity="bead displacement (Å)"
+                )
+                msg = f"Bead {idx + 1}/{n} · displacement from centroid · max {np.linalg.norm(disp, axis=1).max():.5g} Å"
             elif mode == "Force projection":
                 data = analyze(reader, "forces", state.cp_plot_element, start=frame, stop=frame + 1)
                 image, msg = arrows(data, state.cp_plot_plane, frame)
@@ -215,6 +241,7 @@ def bind(viewer):
     def moved(**kwargs):
         if session.get("follow") == state.cp_plot_mode and state.cp_plot_mode in (
             "Force projection",
+            "Bead projection",
             "History",
         ):
             plot()
