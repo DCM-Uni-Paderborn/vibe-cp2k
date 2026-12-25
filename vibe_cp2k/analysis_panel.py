@@ -1,7 +1,9 @@
 """Interactive trajectory plots rendered locally without external JavaScript."""
 
 from base64 import b64encode
+from functools import partial
 from html import escape
+from pathlib import Path
 
 import numpy as np
 
@@ -19,6 +21,15 @@ MODES = [
     "Bead projection",
 ]
 DEFAULTS = {
+    "stream": False,
+    "file": "",
+    "observable": "potential_Ha",
+    "lag": 64,
+    "block": 64,
+    "cell": "",
+    "velocities": "",
+    "forces": "",
+    "isolated": False,
     "mode": "History",
     "series": "potential_Ha",
     "element": "*",
@@ -39,6 +50,46 @@ DEFAULTS = {
 def controls(v, html, ctrl):
     with html.Details(classes="mb-3"):
         html.Summary("Trajectory and convergence", style="cursor:pointer;font-weight:600")
+        v.VCheckbox(
+            label="Stream a file without opening it in Viewer",
+            v_model=("cp_plot_stream",),
+            density="compact",
+        )
+        with html.Div(v_if="cp_plot_stream"):
+            v.VTextField(
+                label="QVF or CP2K position XYZ · absolute path",
+                v_model=("cp_plot_file",),
+                density="compact",
+            )
+            with html.Div(v_if="(cp_plot_file || '').toLowerCase().endsWith('.xyz')"):
+                v.VCheckbox(
+                    label="Isolated XYZ system", v_model=("cp_plot_isolated",), density="compact"
+                )
+                v.VTextField(
+                    label="CP2K .cell file · absolute path",
+                    v_model=("cp_plot_cell",),
+                    v_if="!cp_plot_isolated",
+                    density="compact",
+                )
+                for key, label in (
+                    ("velocities", "Velocity XYZ · bohr per atomic time"),
+                    ("forces", "Force XYZ · Ha/bohr"),
+                ):
+                    v.VTextField(label=label, v_model=("cp_plot_" + key,), density="compact")
+            with html.Div(classes="d-flex ga-2"):
+                v.VTextField(
+                    label="Frames per block",
+                    type="number",
+                    v_model=("cp_plot_block",),
+                    density="compact",
+                )
+                v.VTextField(
+                    label="Max lag (steps)",
+                    type="number",
+                    v_model=("cp_plot_lag",),
+                    v_if="['MSD','VACF','Green–Kubo'].includes(cp_plot_mode)",
+                    density="compact",
+                )
         v.VSelect(
             label="Analysis",
             items=("cp_plot_modes", MODES),
@@ -49,7 +100,13 @@ def controls(v, html, ctrl):
             label="Observable",
             items=("cp_plot_choices",),
             v_model=("cp_plot_series",),
-            v_if="cp_plot_mode === 'History'",
+            v_if="cp_plot_mode === 'History' && !cp_plot_stream",
+            density="compact",
+        )
+        v.VTextField(
+            label="Series key · e.g. potential_Ha",
+            v_model=("cp_plot_observable",),
+            v_if="cp_plot_stream && cp_plot_mode === 'History'",
             density="compact",
         )
         with html.Div(classes="d-flex ga-2"):
@@ -190,21 +247,61 @@ def bind(viewer):
         try:
             reset()
             reader = session.get("reader")
-            if not reader:
-                raise ValueError("Open a QVF trajectory")
             mode = state.cp_plot_mode
             first = int(state.cp_plot_first) - 1
-            n = (
-                reader.read_json_member("trajectory", "metadata").get("n_frames")
-                or reader.get_section("trajectory").members["coords"].shape[0]
-            )
-            last = int(state.cp_plot_last or n)
-            if not 0 <= first < last <= n:
-                raise ValueError("Check first and last frame")
-            frame = int(state.trajectory_frame or 0)
-            session["follow"] = mode
+            streaming = state.cp_plot_stream
+            if streaming:
+                from .streaming import stream_md
+
+                session.pop("follow", None)
+                path = Path(state.cp_plot_file or "")
+                if (
+                    not path.is_absolute()
+                    or not path.is_file()
+                    or path.suffix.lower() not in (".qvf", ".xyz")
+                ):
+                    raise ValueError("Select an existing QVF or CP2K XYZ file by absolute path")
+                if mode == "Bead projection":
+                    raise ValueError("Open the ring trajectory for bead projection")
+                settings = {}
+                if path.suffix.lower() == ".xyz":
+                    settings.update(
+                        nonperiodic=bool(state.cp_plot_isolated),
+                        cell=None if state.cp_plot_isolated else state.cp_plot_cell or None,
+                        velocities=state.cp_plot_velocities or None,
+                        forces=state.cp_plot_forces or None,
+                    )
+                last = int(state.cp_plot_last) if state.cp_plot_last else None
+                frame = first
+                run = partial(
+                    stream_md,
+                    path,
+                    block=int(state.cp_plot_block),
+                    max_lag=int(state.cp_plot_lag or 64),
+                    **settings,
+                )
+            else:
+                if not reader:
+                    raise ValueError("Open a QVF trajectory")
+                n = (
+                    reader.read_json_member("trajectory", "metadata").get("n_frames")
+                    or reader.get_section("trajectory").members["coords"].shape[0]
+                )
+                last = int(state.cp_plot_last or n)
+                if not 0 <= first < last <= n:
+                    raise ValueError("Check first and last frame")
+                frame = int(state.trajectory_frame or 0)
+                session["follow"] = mode
+                run = partial(analyze, reader)
             msg = ""
-            if mode == "History":
+            if mode == "History" and streaming:
+                key = state.cp_plot_observable
+                result = run("series", observable=key, start=first, stop=last)
+                y = result["series"][key]
+                image = curve(result["frames_1based"], y, key + " · frame")
+                stats = result["statistics"][key]
+                msg = f"Mean {stats['mean']:.6g} over {stats['count']} samples · {stats['missing']} missing · {len(y)} plot points"
+            elif mode == "History":
                 key = state.cp_plot_series
                 y = session["series"][key][first:last]
                 image = curve(np.arange(first + 1, last + 1), y, key + " · frame", frame - first)
@@ -237,11 +334,10 @@ def bind(viewer):
                 )
                 msg = f"Bead {idx + 1}/{n} · displacement from centroid · max {np.linalg.norm(disp, axis=1).max():.5g} Å"
             elif mode == "Force projection":
-                data = analyze(reader, "forces", state.cp_plot_element, start=frame, stop=frame + 1)
+                data = run("forces", state.cp_plot_element, start=frame, stop=frame + 1)
                 image, msg = arrows(data, state.cp_plot_plane, frame)
             elif mode in ("RDF", "Coordination"):
-                result = analyze(
-                    reader,
+                result = run(
                     "rdf",
                     state.cp_plot_element,
                     state.cp_plot_other,
@@ -257,8 +353,7 @@ def bind(viewer):
                     if mode == "MSD" and state.cp_plot_fit
                     else None
                 )
-                result = analyze(
-                    reader,
+                result = run(
                     "transport",
                     state.cp_plot_element,
                     start=first,
@@ -291,10 +386,15 @@ def bind(viewer):
 
     @host.watch(viewer, "trajectory_frame")
     def moved(**kwargs):
-        if session.get("follow") == state.cp_plot_mode and state.cp_plot_mode in (
-            "Force projection",
-            "Bead projection",
-            "History",
+        if (
+            not state.cp_plot_stream
+            and session.get("follow") == state.cp_plot_mode
+            and state.cp_plot_mode
+            in (
+                "Force projection",
+                "Bead projection",
+                "History",
+            )
         ):
             plot()
 

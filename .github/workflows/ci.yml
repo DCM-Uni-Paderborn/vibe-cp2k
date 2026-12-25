@@ -93,7 +93,11 @@ jobs:
 
       - name: Install public Sketcher, Viewer and QVF sources
         run: |
-          python -m pip install -r integration/requirements-ci.txt "openmm>=8.2" "ParmEd>=4.3" "ipi>=3.3"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          fi
+          wheel=(dist/*.whl)
+          python -m pip install -r integration/requirements-ci.txt "${wheel[0]}[ligand,ipi]"
           python -m pip check
 
       - name: Test public plugin interfaces and portable conversion

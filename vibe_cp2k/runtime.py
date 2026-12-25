@@ -317,8 +317,13 @@ def main():
     action.add_argument(
         "--parameterize",
         type=Path,
-        metavar="PDB",
-        help="Assign Amber14/TIP3P templates and write a new topology with -o system.prmtop",
+        metavar="PDB_OR_SDF",
+        help="Assign Amber14/TIP3P to PDB or OpenFF to SDF/MOL and write -o system.prmtop",
+    )
+    parser.add_argument(
+        "--ligand",
+        type=Path,
+        help="Append noncovalent SDF/MOL ligand(s) to --parameterize host.pdb",
     )
     action.add_argument("--model-info", type=Path)
     action.add_argument("--compare-models", type=Path, nargs="+")
@@ -426,6 +431,12 @@ def main():
         help="Compare solver results for the same CP2K input and active space",
     )
     action.add_argument(
+        "--stream-md",
+        type=Path,
+        metavar="QVF_OR_XYZ",
+        help="Bounded-memory MD analysis using --settings JSON",
+    )
+    action.add_argument(
         "--analyze",
         type=Path,
         metavar="QVF",
@@ -448,9 +459,7 @@ def main():
     action.add_argument(
         "--generate", metavar="XYZ", help="Write CP2K input for a plain XYZ structure to stdout"
     )
-    parser.add_argument(
-        "--settings", metavar="JSON", help="JSON file of generator options for --generate"
-    )
+    parser.add_argument("--settings", metavar="JSON", help="JSON file of input or analysis options")
     action.add_argument(
         "--join-restarts",
         nargs="+",
@@ -537,6 +546,8 @@ def main():
     parser.add_argument("-i", default="calculation.inp")
     parser.add_argument("-o", default="calculation.out")
     args = parser.parse_args()
+    if args.ligand and not args.parameterize:
+        parser.error("--ligand requires --parameterize host.pdb")
     try:
         if args.no_qvf and (args.density_matrix or args.wavefunction):
             raise ValueError("--no-qvf conflicts with explicit QVF conversion")
@@ -720,7 +731,7 @@ def main():
         if args.parameterize:
             from .amber import parameterize
 
-            parameterize(args.parameterize, Path(args.o))
+            parameterize(args.parameterize, Path(args.o), args.ligand)
             return
         if args.model_info or args.compare_models:
             import json
@@ -756,10 +767,17 @@ def main():
                 args.ipi_extend,
             )
             return
-        if args.elastic_fit or args.analyze:
+        if args.elastic_fit or args.analyze or args.stream_md:
             import json
 
-            if args.elastic_fit:
+            if args.stream_md:
+                from .streaming import stream_md
+
+                opts = json.loads(Path(args.settings).read_text()) if args.settings else {}
+                if not isinstance(opts, dict) or "path" in opts:
+                    raise ValueError("Supply a JSON object of MD settings")
+                data = stream_md(args.stream_md, **opts)
+            elif args.elastic_fit:
                 import numpy as np
 
                 from .dynamics import stiffness

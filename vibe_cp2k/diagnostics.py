@@ -21,6 +21,8 @@ def version(package):
 
 def applications():
     """Probe real plugin registries. A version alone does not imply the optional APIs."""
+    from .ligand import PACKAGES
+
     names = ("vibe-cp2k", "vibesketcher", "vibeviewer", "qvf-writer")
     versions = {name: version(name) for name in names}
     problems = {}
@@ -98,6 +100,7 @@ def applications():
             problems["qvf"] = str(exc)
     return {
         "versions": versions,
+        "md_packages": {name: version(name) for name in ("ijson", "openmm", "parmed", *PACKAGES)},
         "features": support,
         "viewer_public_hooks": hooks,
         "problems": problems,

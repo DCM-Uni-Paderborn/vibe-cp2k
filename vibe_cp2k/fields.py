@@ -769,6 +769,8 @@ FIELDS = [
             "CHARMM PSF",
             "AMBER topology",
             "Amber14 from PDB",
+            "OpenFF ligand",
+            "Amber14 + OpenFF",
             "MACE",
             "DeepMD",
             "MACE · Cu test",
@@ -811,9 +813,15 @@ FIELDS = [
     ),
     field(
         "amber_path",
-        "Ordered PRMTOP or complete PDB with hydrogens · absolute path",
+        "PRMTOP, host PDB or ligand SDF/MOL · absolute path in structure order",
         method="FIST",
-        potential="AMBER topology|Amber14 from PDB",
+        potential="AMBER topology|Amber14 from PDB|OpenFF ligand|Amber14 + OpenFF",
+    ),
+    field(
+        "ligand_path",
+        "Ligand SDF/MOL after host · explicit hydrogens and bond orders",
+        method="FIST",
+        potential="Amber14 + OpenFF",
     ),
     field(
         "amber_cutoff",
@@ -821,7 +829,7 @@ FIELDS = [
         10.0,
         kind="number",
         method="FIST",
-        potential="AMBER topology|Amber14 from PDB",
+        potential="AMBER topology|Amber14 from PDB|OpenFF ligand|Amber14 + OpenFF",
     ),
     field("prm_path", "CHARMM parameter path", method=MM, potential="CHARMM PSF"),
     field(

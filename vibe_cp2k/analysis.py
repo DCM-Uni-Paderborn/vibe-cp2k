@@ -108,6 +108,17 @@ def centers(x, v, cell, pbc, labels, masses):
     return pos, vel
 
 
+def atom_mask(s, value):
+    if value and value[0].isdigit():
+        from .generator import indices
+
+        return np.isin(np.arange(1, len(s) + 1), indices(value, len(s)))
+    keep = np.ones(len(s), bool) if value == "*" else s == value
+    if not keep.any():
+        raise ValueError("No atoms of type " + value)
+    return keep
+
+
 def analyze(
     reader,
     kind="series",
@@ -156,21 +167,11 @@ def analyze(
 
     ids = groups(molecules, len(s)) if molecules.strip() else None
 
-    def mask(value):
-        if value and value[0].isdigit():
-            from .generator import indices
-
-            return np.isin(np.arange(1, len(s) + 1), indices(value, len(s)))
-        keep = np.ones(len(s), bool) if value == "*" else s == value
-        if not keep.any():
-            raise ValueError("No atoms of type " + value)
-        return keep
-
-    first = mask(species)
+    first = atom_mask(s, species)
     if kind == "rdf":
         if not all(pbc) or c is None:
             raise ValueError("RDF needs a 3D periodic volume")
-        return rdf(x, c, first, mask(pair), bins, radius, ids)
+        return rdf(x, c, first, atom_mask(s, pair), bins, radius, ids)
     if kind == "transport":
         if t is None:
             raise ValueError("No MD times for this trajectory")

@@ -10,6 +10,7 @@ import numpy as np
 
 from .core import SYMBOL_TO_Z
 from .forcefield import check_bonds
+from .ligand import FORMATS, MODEL, PACKAGES, write_ligands
 from .quickstep import quoted, section
 
 
@@ -23,15 +24,13 @@ def tools():
     return parmed
 
 
-def parameterize(source, dest):
+def _host(source, dest):
     """Match complete PDB residues to the bundled Amber14 and TIP3P templates."""
     p = tools()
     try:
         from openmm import app
     except ImportError as exc:
         raise ValueError("Install vibe-cp2k[amber] to type a PDB file") from exc
-    if dest.exists() or dest.is_symlink() or dest.suffix.lower() not in (".top", ".prmtop"):
-        raise ValueError("Specify a new .prmtop output file")
     pdb = app.PDBFile(str(source))
     if pdb.getNumFrames() != 1 or any(a.element is None for a in pdb.topology.atoms()):
         raise ValueError("Use one complete PDB model with explicit elements and hydrogens")
@@ -48,35 +47,98 @@ def parameterize(source, dest):
     ):
         raise ValueError("Virtual sites are not supported by this topology writer")
     structure = p.openmm.load_topology(pdb.topology, system, xyz=pdb.positions)
+    structure.save(str(dest))
+    check = p.amber.AmberParm(str(dest))
+    if len(check.atoms) != len(structure.atoms) or len(check.bonds) != len(structure.bonds):
+        raise ValueError("Incomplete Amber topology conversion")
+    return check
+
+
+def _rename_types(top):
+    """Keep distinct AMBER types, replacing collision suffixes like C1D for CP2K."""
+    names = {}
+    for atom in top.atoms:
+        symbol = atom.element_name
+        types = names.setdefault(symbol, {})
+        key = (atom.type, atom.nb_idx)
+        name = types.setdefault(key, symbol + str(len(types) + 1))
+        if not symbol or len(name) > 4:
+            raise ValueError("Too many distinct element types for four-character AMBER labels")
+        atom.type = name
+
+
+def parameterize(source, dest, ligand=None):
+    """Publish a complete topology only after all components have been validated."""
+    if dest.exists() or dest.is_symlink() or dest.suffix.lower() not in (".top", ".prmtop"):
+        raise ValueError("Specify a new .prmtop output file")
+    standalone = source.suffix.lower() in FORMATS
+    if ligand is not None and (standalone or ligand.suffix.lower() not in FORMATS):
+        raise ValueError("Use a host PDB followed by a ligand SDF or MOL file")
+    p = tools()
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         target = Path(tmp) / "system.prmtop"
-        structure.save(str(target))
-        check = p.amber.AmberParm(str(target))
-        if len(check.atoms) != len(structure.atoms) or len(check.bonds) != len(structure.bonds):
-            raise ValueError("Incomplete Amber topology conversion")
+        if standalone:
+            write_ligands(source, target, p)
+        elif ligand is None:
+            _host(source, target)
+        else:
+            host = _host(source, Path(tmp) / "host.prmtop")
+            guest = write_ligands(ligand, Path(tmp) / "guest.prmtop", p)
+            joined = host + guest
+            _rename_types(joined)
+            joined.save(str(target))
+            check = p.amber.AmberParm(str(target))
+            atoms = list(host.atoms) + list(guest.atoms)
+            for original, new in zip(atoms, check.atoms, strict=True):
+                if original.atomic_number != new.atomic_number or not np.allclose(
+                    [original.charge, original.epsilon, original.rmin],
+                    [new.charge, new.epsilon, new.rmin],
+                    rtol=1.0e-6,
+                    atol=1.0e-8,
+                ):
+                    raise ValueError("Host and ligand parameters changed when combining topologies")
+            for terms in ("bonds", "angles", "dihedrals"):
+                if len(getattr(check, terms)) != len(getattr(host, terms)) + len(
+                    getattr(guest, terms)
+                ):
+                    raise ValueError("Incomplete host–ligand topology")
         dest.hardlink_to(target)
 
 
-def cached(source):
+def cached(source, ligand=None):
     from .schema import CACHE
 
     tools()
+    sources = [source] if ligand is None else [source, ligand]
+    use_openff = ligand is not None or source.suffix.lower() in FORMATS
+    packages = ("openmm", "parmed") + (PACKAGES if use_openff else ())
     try:
-        key = version("openmm") + " " + version("parmed") + " amber14-tip3p-v1"
+        key = (
+            " ".join(version(pkg) for pkg in packages)
+            + " amber14-tip3p-v3 "
+            + (MODEL if use_openff else "")
+        )
     except ImportError as exc:
-        raise ValueError("Install vibe-cp2k[amber] to type a PDB file") from exc
+        extra = "ligand" if use_openff else "amber"
+        raise ValueError(f"Install vibe-cp2k[{extra}] to generate this topology") from exc
     folder = CACHE / "amber"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    data = source.read_bytes()
-    target = folder / (hashlib.sha256(key.encode() + data).hexdigest() + ".prmtop")
+    data = [p.read_bytes() for p in sources]
+    digest = hashlib.sha256(key.encode())
+    for path, blob in zip(sources, data, strict=True):
+        digest.update(path.suffix.lower().encode() + hashlib.sha256(blob).digest())
+    target = folder / (digest.hexdigest() + ".prmtop")
     if target.is_symlink():
         raise ValueError("Unexpected symbolic link for cached topology")
     if not target.is_file():
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
-            snapshot = Path(tmp) / "source.pdb"
-            snapshot.write_bytes(data)
+            snapshot = []
+            for i, blob in enumerate(data):
+                f = Path(tmp) / ("source" + str(i) + sources[i].suffix.lower())
+                f.write_bytes(blob)
+                snapshot.append(f)
             try:
-                parameterize(snapshot, target)
+                parameterize(snapshot[0], target, *snapshot[1:])
             except FileExistsError:
                 if not target.is_file() or target.is_symlink():
                     raise
@@ -88,9 +150,23 @@ def amber(o, symbols, xyz, cell, axes, charge):
         raise ValueError("Use Custom MM for partial periodicity")
     path = Path(o.amber_path)
     if not path.is_absolute() or not path.is_file() or any(c in str(path) for c in '"#!\n\r@$'):
-        raise ValueError("Select an absolute path to the ordered PDB or AMBER topology")
-    if o.potential == "Amber14 from PDB":
-        path = cached(path)
+        raise ValueError(
+            "Select an absolute path to the ordered PDB, ligand file or AMBER topology"
+        )
+    use_openff = o.potential in ("OpenFF ligand", "Amber14 + OpenFF")
+    if o.potential != "AMBER topology":
+        if (path.suffix.lower() in FORMATS) != (o.potential == "OpenFF ligand"):
+            raise ValueError("Use SDF/MOL for OpenFF ligand and PDB for the host")
+        ligand = None
+        if o.potential == "Amber14 + OpenFF":
+            ligand = Path(o.ligand_path)
+            if (
+                not ligand.is_absolute()
+                or not ligand.is_file()
+                or ligand.suffix.lower() not in FORMATS
+            ):
+                raise ValueError("Select the absolute SDF/MOL path for the appended ligand")
+        path = cached(path, ligand)
     p = tools()
     try:
         top = p.amber.AmberParm(str(path))
@@ -146,6 +222,8 @@ def amber(o, symbols, xyz, cell, axes, charge):
     )
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     info = f"# vibe-cp2k AMBER {digest} {len(top.bonds)}"
+    if use_openff:
+        info += f"\n# {o.potential} {MODEL} NAGL"
     return (
         section("MM", info, params, section("POISSON", electro)),
         "CONNECTIVITY AMBER\nCONN_FILE_NAME " + name,

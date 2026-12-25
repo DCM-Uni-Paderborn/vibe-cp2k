@@ -516,7 +516,7 @@ def water_checks(signs, xyz, cell, axes, qm):
 def classical(o, signs, xyz, cell, axes, qm, charge):
     elements = list(dict.fromkeys(signs))
     types = signs
-    if o.potential in ("AMBER topology", "Amber14 from PDB"):
+    if o.potential in ("AMBER topology", "Amber14 from PDB", "OpenFF ligand", "Amber14 + OpenFF"):
         if qm:
             raise ValueError("Choose a dedicated template for AMBER QM/MM")
         from .amber import amber

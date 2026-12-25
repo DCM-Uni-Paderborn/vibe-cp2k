@@ -20,6 +20,7 @@ from vibe_cp2k.archive import validate_archive
 from .extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
 from .volumes import builder_for
 from .wavefunction import _numbers, add_orbitals, orbital_info
+from .xmol import _xyz_frames
 
 
 def import_positions(log, xyz, output):
@@ -99,46 +100,6 @@ def native_frame(frame, sid, ref, st, source):
                         if key in value:
                             value[key]["section"] = sid + value[key]["section"][2:]
                     frame.add_json(target, sec["kind"], role, value, section_extra=props)
-
-
-def _xyz_frames(path):
-    """Read one CP2K XMOL geometry at a time. Never load the XYZ history."""
-
-    with path.open() as stream:
-        for line in stream:
-            if not line.strip():
-                continue
-            if not line.strip().isdigit() or int(line) < 1:
-                raise ValueError("Invalid CP2K XYZ atom count")
-            count = int(line)
-            comment = stream.readline()
-            match = re.fullmatch(
-                r"\s*i\s*=\s*(\d+)\s*,(?:\s*time\s*=\s*([^,]+),)?\s*E\s*=\s*(\S+)\s*", comment
-            )
-            if not match:
-                raise ValueError("Expected CP2K MD step number, optional time and energy")
-            step = int(match[1])
-            time = _numbers(match[2], 1)[0] if match[2] else None
-            energy = _numbers(match[3], 1)[0]
-            raw = [line, comment]
-            symbols = []
-            coords = []
-            for _ in range(count):
-                row = stream.readline()
-                tokens = row.split()
-                if len(tokens) != 4:
-                    raise ValueError(f"Truncated or inconsistent XYZ at step {step}")
-                symbols.append(tokens[0])
-                coords.append(_numbers(" ".join(tokens[1:]), 3))
-                raw.append(row)
-            yield (
-                step,
-                time,
-                energy,
-                symbols,
-                np.asarray(coords, dtype="<f8"),
-                "".join(raw).rstrip() + "\n",
-            )
 
 
 def _prepare(log, xyz, work, reported, cell_name, *, optimization=None):

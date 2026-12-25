@@ -1,10 +1,10 @@
-# vibe-cp2k 0.18.0
+# vibe-cp2k 0.19.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.18.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.19.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -325,6 +325,81 @@ fits all 36 coefficients and a residual stress intercept. It reports the
 residual and asymmetry without imposing crystal symmetry. Check strain
 convergence and reference equilibrium independently. NPT fluctuations do
 not supply this controlled strain series.
+
+### OpenFF ligands
+
+Install the extra in the Python environment running Sketcher and Viewer.
+It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
+NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
+
+~~~sh
+python -m pip install './vibe_cp2k-0.19.0-py3-none-any.whl[ligand]'
+vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
+vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
+~~~
+
+Under **FIST → MM potential**, choose **OpenFF ligand** for an ordered
+SDF or MOL file. Choose **Amber14 + OpenFF** for a complete host PDB
+followed by the ligand atoms. Use absolute paths and set the total system
+charge. The current structure supplies the coordinates. Each SDF record
+adds one distinct molecule in file order. Do not supply multiple conformers
+as separate records unless each represents another molecule in the system.
+
+Include bond orders, formal charges, explicit hydrogen atoms and defined
+stereochemistry. Verify protonation and the order of atoms of the same
+element. The generator uses openff_unconstrained-2.3.0.offxml and its
+charge model. Check the chemistry against the force field's domain of
+applicability. A successful assignment alone cannot establish accuracy.
+Missing parameters and unsupported charge assignments stop generation.
+For a metal center, radical, covalent link to the host or other unsupported
+chemistry, supply a separately validated complete AMBER topology or use
+Custom MM. A plain XYZ file lacks the required connection table.
+
+### Streaming MD analysis
+
+In Viewer open **Trajectory and convergence** and enable **Stream a file
+without opening it in Viewer**. Enter the absolute trajectory path there.
+Leave the large file out of the normal scene loader. For a force projection
+select the desired first frame. Ring projections still need the regular reader.
+
+~~~sh
+echo '{"kind":"series","observable":"temperature_K","points":512}' > history.json
+vibe-cp2k --stream-md calculation-pos-1.qvf --settings history.json
+echo '{"kind":"transport","species":"O","block":128,"max_lag":64}' > motion.json
+vibe-cp2k --stream-md calculation-pos-1.qvf --settings motion.json
+echo '{"kind":"rdf","species":"O","pair":"H","molecules":"size 3","cell":"calculation-1.cell"}' > water.json
+vibe-cp2k --stream-md calculation-pos-1.xyz --settings water.json
+~~~
+
+Use a regular single-trajectory QVF v1 archive or CP2K XMOL positions in
+angstrom with step, time in fs and energy in Ha. For XYZ supply a matching
+`cell` file or three row vectors in angstrom. For isolated transport set
+`nonperiodic` to true. Optional `velocities` and `forces` are paths to
+synchronized CP2K XYZ histories in atomic units. Check units before using
+these files. The XYZ comments do not specify units. Side files must have
+the same frames, steps and times. The default observable is `potential_Ha`.
+The XYZ reader also supports `step` and `time_fs`.
+
+* The JSON frame interval uses zero-based `start` and exclusive `stop`.
+  The Viewer uses one-based frame numbers. Scalar moments use every
+  nonmissing sample. At most `points` samples are displayed (default 512).
+  Use the regular reader for automatic equilibration and effective sample counts.
+* `rdf` includes coordination, using a common shell grid across all frames.
+  With variable cells and no explicit radius, the reader scans the cells
+  first. `forces` returns the RMS and maximum vector magnitude with frame
+  and atom indices, or the selected vectors for a single frame.
+* `transport` uses every time origin up to `max_lag` saved-frame intervals
+  (default 64). Set `fit` in fs within that window. Choose a lag long enough
+  for the physical process. Molecular centers use the Viewer mass table or
+  an explicit `masses` array. The fit, drift and sampling requirements above
+  still apply. The computational cost grows with the requested delay range.
+* At fixed atom count, `block` (default 64), delay range, plot points and
+  RDF bins, workspace is independent of trajectory length. The reader
+  checks the hashes of consumed QVF members, including data outside the
+  selected interval. ZIP indexing still scales with the number of archive
+  members. Use ordinary MD archives for this bound. Archives containing
+  separate orbital sections per step, full imports, validation of complete
+  archives, and restart joins can require additional memory.
 
 ## PINT and i-PI
 

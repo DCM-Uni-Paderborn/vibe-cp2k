@@ -74,6 +74,37 @@ END
             with self.assertRaises(ValueError):
                 parameterize(pdb, top)
 
+    def test_ligand_order_and_charge(self):
+        from importlib.util import find_spec
+
+        if not (find_spec("openff") and find_spec("openff.nagl") and find_spec("rdkit")):
+            self.skipTest("Install the ligand extra")
+        import parmed
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+
+        from vibe_cp2k.amber import parameterize
+
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "ligands.sdf"
+            out = source.with_suffix(".prmtop")
+            source.write_text(Chem.MolToMolBlock(Chem.MolFromSmiles("CCO")) + "$$$$\n")
+            with self.assertRaisesRegex(ValueError, "hydrogen"):
+                parameterize(source, out)
+            self.assertFalse(out.exists())
+            elements = []
+            with Chem.SDWriter(str(source)) as writer:
+                for smiles in ("CCO", "CC(=O)[O-]"):
+                    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+                    self.assertEqual(AllChem.EmbedMolecule(mol, randomSeed=121), 0)
+                    elements.extend(a.GetAtomicNum() for a in mol.GetAtoms())
+                    writer.write(mol)
+            parameterize(source, out)
+            top = parmed.amber.AmberParm(str(out))
+            self.assertEqual([a.atomic_number for a in top.atoms], elements)
+            self.assertEqual(len(top.bonds), len(elements) - 2)
+            self.assertAlmostEqual(sum(a.charge for a in top.atoms), -1, places=6)
+
     def test_driver_bounds(self):
         for count, timeout in ((0, 1), (1, np.inf), (1, -1)):
             with self.assertRaises(ValueError):

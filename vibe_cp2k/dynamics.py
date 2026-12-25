@@ -60,6 +60,19 @@ def unwrap(coords, cells, pbc):
         raise ValueError("Periodic trajectories need aligned cells")
     cell_metrics(cells)
     steps = np.diff(x, axis=0)
+    boxes = np.asarray(cells)[1:]
+    lengths = np.diagonal(boxes, axis1=1, axis2=2)
+    if np.array_equal(boxes, lengths[:, :, None] * np.eye(3)):
+        # Broadcast within a streaming block. Fractional displacements use
+        # the destination cell, just like the skew-cell implementation.
+        frac = steps / lengths[:, None, :]
+        shifts = np.rint(frac) * pbc
+        if np.any(
+            np.isclose(np.abs(frac - shifts)[:, :, np.asarray(pbc, bool)], 0.5, atol=1e-9, rtol=0)
+        ):
+            raise ValueError("Ambiguous crossing of a half-cell. Sample more frequently.")
+        steps -= shifts * lengths[:, None, :]
+        return np.concatenate([x[:1], x[0] + steps.cumsum(axis=0)])
     for i, d in enumerate(steps):
         c = cells[i + 1]
         delta = image(d, c, pbc)
