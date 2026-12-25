@@ -328,6 +328,27 @@ def main():
         help="Subtract a matching UKS reference from a converged MOM state",
     )
     action.add_argument(
+        "--vibrations", type=Path, metavar="QVF", help="Harmonic vibrational thermodynamics"
+    )
+    parser.add_argument("--temperature-k", type=float, default=298.15)
+    parser.add_argument(
+        "--exclude-nonpositive",
+        action="store_true",
+        help="Explicitly exclude zero and imaginary modes",
+    )
+    action.add_argument(
+        "--hills",
+        type=Path,
+        metavar="RESTART",
+        help="Reconstruct an ordinary 1D distance bias from CP2K hills",
+    )
+    action.add_argument(
+        "--response",
+        type=Path,
+        metavar="QVF",
+        help="Extract a NEB profile or a real-time dipole and spectrum",
+    )
+    action.add_argument(
         "--compare-correlation",
         nargs="+",
         type=Path,
@@ -515,13 +536,45 @@ def main():
                 raise ValueError("Specify a new QVF output with -o")
             difference(*args.delta_scf, Path(args.o))
             return
-        if args.compare_correlation or args.track_states or args.suggest_active:
+        if (
+            args.compare_correlation
+            or args.track_states
+            or args.suggest_active
+            or args.vibrations
+            or args.hills
+            or args.response
+        ):
             import json
 
             from .active_path import adapt
             from .studies import convergence, states
 
-            if args.track_states:
+            if args.vibrations or args.response:
+                from vibeviewer.qvf import QVFReader
+
+                from .observables import read
+                from .special import harmonic
+
+                with QVFReader(args.vibrations or args.response) as r:
+                    if r.has_edit_overlay:
+                        raise ValueError("Choose unedited CP2K data")
+                    if args.vibrations:
+                        if not r.has_section("modes"):
+                            raise ValueError("Missing vibrational modes")
+                        report = harmonic(
+                            r.read_json_member("modes", "metadata")["frequencies"],
+                            args.temperature_k,
+                            args.exclude_nonpositive,
+                        )
+                    else:
+                        report = read(r)
+                        if report.get("method") not in ("NEB", "RT_PROPAGATION"):
+                            raise ValueError("Missing CP2K response")
+            elif args.hills:
+                from .special import hills
+
+                report = hills(args.hills.read_text())
+            elif args.track_states:
                 report = states(args.track_states, args.min_overlap)
             elif args.suggest_active:
                 report = adapt(args.suggest_active, args.window_ev, args.min_overlap)

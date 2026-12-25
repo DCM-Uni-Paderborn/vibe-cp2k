@@ -54,6 +54,7 @@ GAMMA = {
 ADMM = {"method": "Quickstep", "electronic": "GPW|GAPW · GTH", "xc": "PBE0|B3LYP", "kmesh": ""}
 POST = dict(**GAMMA, correlation="RI-MP2|RI-RPA|G0W0")
 MD = {"method": "Quickstep|FIST|QMMM|NNP", "run": "MD"}
+RTP = {"method": "Quickstep", "electronic": "GPW", "run": "RT_PROPAGATION"}
 BAND = {"method": "Quickstep|FIST|QMMM|NNP", "run": "BAND"}
 SOLVERS = ("vibe-qc CASCI", "vibe-qc FCI", "vibe-qc SCI", "vibe-qc CISD", "Qiskit VQE", "PySCF FCI")
 CASCI = {
@@ -572,6 +573,10 @@ FIELDS = [
         method="Quickstep|QMMM|Template",
         solvent="Water",
     ),
+    field("kick", "Molecular delta pulse", "Off", ("Off", "X", "Y", "Z"), **RTP),
+    field("kick_scale", "Pulse scale (a.u.)", 0.001, kind="number", kick="X|Y|Z", **RTP),
+    field("rt_steps", "Propagation steps", 128, kind="number", kick="X|Y|Z", **RTP),
+    field("rt_time", "Time step (a.u.)", 0.25, kind="number", kick="X|Y|Z", **RTP),
     field("neb", "NEB method", "CI-NEB", ("CI-NEB", "IT-NEB", "B-NEB"), **BAND),
     field("endpoint", "End structure · element x y z per line (Å)", kind="area", **BAND),
     field("images", "Images including endpoints", 5, kind="number", **BAND),

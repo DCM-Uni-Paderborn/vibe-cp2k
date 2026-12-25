@@ -255,4 +255,21 @@ def final_path():
     with tempfile.TemporaryDirectory(dir=".", prefix=".path-") as work:
         xyz = Path(work) / "band.xyz"
         xyz.write_text("\n".join(rows) + "\n")
-        import_xyz(xyz, dest)
+        from vibeviewer.qvf import QVFReader
+
+        from .analysis import frame_data
+        from .archive import validate_archive
+        from .observables import attach
+        from .special import path_profile
+        from .volumes import builder_for
+
+        source = Path(work) / "replicas.qvf"
+        import_xyz(xyz, source)
+        with QVFReader(source) as reader:
+            coords, _, pbc, cells, _, meta = frame_data(reader)
+            b = builder_for(reader)
+            attach(b, path_profile(coords, meta["energies"], cells, pbc))
+            result = Path(work) / "profile.qvf"
+            b.write(result)
+            validate_archive(result)
+            dest.hardlink_to(result)

@@ -169,7 +169,10 @@ def bind(viewer):
                 raise ValueError("Open a QVF trajectory")
             mode = state.cp_plot_mode
             first = int(state.cp_plot_first) - 1
-            n = reader.read_json_member("trajectory", "metadata")["n_frames"]
+            n = (
+                reader.read_json_member("trajectory", "metadata").get("n_frames")
+                or reader.get_section("trajectory").members["coords"].shape[0]
+            )
             last = int(state.cp_plot_last or n)
             if not 0 <= first < last <= n:
                 raise ValueError("Check first and last frame")

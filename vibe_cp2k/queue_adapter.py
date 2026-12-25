@@ -122,6 +122,20 @@ def collect(inp, log, *, density=False):
                 from .forcefield import atomic_log
 
                 import_cp2k_out(atomic_log(log, body, work), tmp)
+                if run == "RT_PROPAGATION" and "# vibe-cp2k delta pulse" in body:
+                    from vibeviewer.qvf import QVFReader
+
+                    from .archive import validate_archive
+                    from .observables import attach
+                    from .special import realtime
+                    from .volumes import builder_for
+
+                    with QVFReader(tmp) as reader:
+                        builder = builder_for(reader)
+                        attach(builder, realtime(body, log.read_text(errors="replace")))
+                        tmp = Path(work) / "pulse.qvf"
+                        builder.write(tmp)
+                        validate_archive(tmp)
                 if run in ("ENERGY", "ENERGY_FORCE", "VIBRATIONAL_ANALYSIS"):
                     source = orbital_source(folder, project, body, density)
                     pack(

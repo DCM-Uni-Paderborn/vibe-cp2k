@@ -192,6 +192,36 @@ def electronic(o, symbols, axes, charge, mult):
         if not Path(o.wfn).expanduser().is_absolute():
             raise ValueError("Select an absolute WFN restart path for the new job directory")
         common.append("WFN_RESTART_FILE_NAME " + quoted(library(o.wfn)))
+    if o.kick != "Off":
+        if (
+            axes != "NONE"
+            or o.rt_steps < 4
+            or o.printing not in ("MEDIUM", "HIGH")
+            or o.extra_motion
+            or o.extra_dft
+        ):
+            raise ValueError(
+                "For a molecular pulse choose isolated boundaries, at least four steps, MEDIUM or HIGH print level and no extra DFT/MOTION blocks"
+            )
+        direction = " ".join("1" if k == o.kick else "0" for k in "XYZ")
+        common.extend(
+            [
+                "# vibe-cp2k delta pulse",
+                section("PRINT", section("MOMENTS", "PERIODIC F")),
+                section(
+                    "REAL_TIME_PROPAGATION",
+                    "APPLY_DELTA_PULSE T",
+                    "DELTA_PULSE_DIRECTION " + direction,
+                    f"DELTA_PULSE_SCALE {o.kick_scale:.12g}",
+                    "EPS_ITER 1.e-8",
+                    "MAX_ITER 30",
+                    "INITIAL_WFN SCF_WFN",
+                    "MAT_EXP PADE",
+                    "PERIODIC F",
+                    "PROPAGATOR ETRS",
+                ),
+            ]
+        )
     if o.infrared == "On":
         if axes != "NONE":
             raise ValueError("The molecular IR preset needs nonperiodic boundaries")
@@ -681,6 +711,8 @@ def force_model(o, signs, axes):
 
 def motion(o, ranks, locked, axes, blocks):
     parts = list(blocks)
+    if o.kick != "Off":
+        parts.append(section("MD", f"STEPS {o.rt_steps}", f"TIMESTEP [au_t] {o.rt_time:.12g}"))
     if o.run in ("GEO_OPT", "CELL_OPT"):
         parts.append(section(o.run, "OPTIMIZER " + o.optimizer, "MAX_ITER " + str(o.iterations)))
     if o.run == "MD":

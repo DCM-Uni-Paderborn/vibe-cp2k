@@ -12,6 +12,7 @@ def frame_data(reader):
     t = reader.get_section("trajectory")
     coords = array(reader.read_binary_member("trajectory", "coords"))
     symbols = np.array(meta["symbols"])
+    meta.setdefault("n_frames", len(coords))
     if coords.shape != (meta["n_frames"], len(symbols), 3):
         raise ValueError("Invalid coordinates")
     cells = None
@@ -26,7 +27,7 @@ def frame_data(reader):
 def curves(reader):
     report = read(reader) if reader.has_section("cp2k_results") else {}
     meta = reader.read_json_member("trajectory", "metadata")
-    count = meta["n_frames"]
+    count = meta.get("n_frames") or reader.get_section("trajectory").members["coords"].shape[0]
     if "lattice" in reader.get_section("trajectory").members:
         report.update(cell_metrics(reader.read_binary_member("trajectory", "lattice")))
     if "energies" in meta and "potential_Ha" not in report:

@@ -366,3 +366,23 @@ pairs using signed cosine similarities of unrelaxed difference densities and
 one-to-one assignment. Keep the coordinate frame and grid fixed. An ambiguous
 match stops tracking. This does not reconstruct phase-sensitive transition
 densities or nonadiabatic couplings.
+
+### Reaction paths and spectra
+
+* A converged CP2K BAND run produces a profile in the band QVF. History
+  shows energy relative to the first image and cumulative Cartesian distance.
+  `--response calculation-band.qvf` includes the forward and reverse energy
+  differences if there is a unique interior maximum. It does not certify a
+  stationary point.
+* `--hills calculation-1.restart` sums deposited Gaussians for one ordinary
+  distance coordinate. The shifted negative bias needs adequate sampling to
+  approximate a free-energy surface. Other bias protocols require separate
+  treatment.
+* `--vibrations calculation.qvf --temperature-k 298.15` computes harmonic
+  vibrational ZPE, U, F and S. Check stationary points, zero and imaginary modes
+  before using `--exclude-nonpositive`. No translation or rotation is added.
+* For isolated GPW molecules choose RT_PROPAGATION and a pulse direction.
+  `--response calculation.qvf` returns the dipole history and the squared
+  magnitude of each Hann-windowed, weighted-mean-subtracted transform. This
+  is not an absorption cross section. The time step limits the bandwidth and
+  the total duration limits the resolution.
