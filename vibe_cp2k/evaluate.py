@@ -135,6 +135,17 @@ def resolve(reader, section, frame=0):
     return wf
 
 
+def _plugin_gamma(meta):
+    if not meta.get("x_gamma_only"):
+        return False
+    from vibeviewer.qvf import WavefunctionGTOData
+
+    return (
+        bool(meta.get("x_cp2k_periodicity"))
+        or "gamma_only" not in WavefunctionGTOData.__annotations__
+    )
+
+
 def supported_fields(reader, section, frame=None):
     """Available quantities, using the wavefunction attached to the requested geometry.
 
@@ -178,7 +189,7 @@ def supported_fields(reader, section, frame=None):
             quantities.add("spin")
         if bloch and (soc or len(set(meta.get("n_mo_per_k") or [])) <= 1):
             quantities.update(("spinor", "mx", "my", "mz"))
-    if meta.get("x_cp2k_periodicity"):
+    if _plugin_gamma(meta):
         quantities.discard("nci")
     return tuple(key for key in FIELDS if key in quantities)
 
@@ -231,7 +242,7 @@ def evaluate(reader, section, req, tracked=None):
         raise ValueError("A collinear ELF cannot represent noncollinear SOC spinors")
     if req.field not in supported_fields(reader, section):
         raise ValueError(f"{req.field} unavailable for this wavefunction")
-    if not bloch and reader.read_json_member(section.id, "mo_metadata").get("x_cp2k_periodicity"):
+    if not bloch and _plugin_gamma(reader.read_json_member(section.id, "mo_metadata")):
         from .partial import sample
 
         return sample(reader, section, req, row)

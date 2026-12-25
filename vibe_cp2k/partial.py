@@ -96,7 +96,7 @@ def sample(reader, section, req, row=None):
     wf = reader.read_wavefunction_gto(section.id)
     st = reader.read_structure(wf.structure_ref)
     if (
-        not wf.gamma_only
+        not reader.read_json_member(section.id, "mo_metadata").get("x_gamma_only", False)
         or req.kpoint != 1
         or req.field not in ("mo", "density", "spin", "elf", "laplacian")
     ):
