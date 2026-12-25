@@ -10,10 +10,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 
 from vibe_cp2k.dynamics import rdf, transport, unwrap
+from vibe_cp2k.restarts import checkpoint_key, join
 from vibe_cp2k.streaming import stream_md
 
 
-def archive(path, x, cells, v, bad=False):
+def archive(path, x, cells, v, bad=False, start=None, predecessor=None, energy=0, step_error=0):
     n = len(x)
     symbols = ["H", "O", "H", "O"]
     pbc = [True] * 3
@@ -38,20 +39,42 @@ def archive(path, x, cells, v, bad=False):
                 z.writestr(target, raw)
                 members[name] = member
 
-        add("structure", structure={"atoms": [{"symbol": s} for s in symbols], "pbc": pbc})
+        add(
+            "structure",
+            structure={
+                "atoms": [
+                    {"symbol": s, "position": row.tolist()}
+                    for s, row in zip(symbols, x[-1], strict=True)
+                ],
+                "pbc": pbc,
+            },
+        )
+        steps = list(range(start or 0, (start or 0) + n))
+        md = {"kind": "md", "energies": [energy] + [0] * (n - 1)} if start is not None else {}
         add(
             "trajectory",
             coords=x,
-            times=np.arange(n) * 0.25,
+            times=np.array(steps) * 0.25,
             lattice=cells,
-            metadata={"symbols": symbols, "n_frames": n},
+            metadata={"symbols": symbols, "n_frames": n, **md},
         )
+        report = {"potential_Ha": [None, *range(1, n)]}
+        if start is not None:
+            sections[-1].update(structure_ref="structure", x_cp2k_run_type="MD", x_cp2k_steps=steps)
+            if predecessor:
+                sections[-1]["x_cp2k_previous"] = predecessor
+            report.update(
+                step=[k + step_error for k in steps],
+                stress_GPa=[None, *cells[1:].tolist()],
+                qm_atoms_1based=[1, 2],
+            )
         add(
             "cp2k_results",
-            metadata={"potential_Ha": [None, *range(1, n)]},
+            metadata=report,
             x_velocities_A_fs=v,
             x_forces_Ha_bohr=v * 2,
         )
+        sections[-1].update(kind="x_cp2k.analysis", structure_ref="structure")
         z.writestr(
             "manifest.json",
             json.dumps({"qvf_version": 1, "byte_order": "little", "sections": sections}),
@@ -59,6 +82,54 @@ def archive(path, x, cells, v, bad=False):
 
 
 class Streaming(unittest.TestCase):
+    def test_restart_join(self):
+        with tempfile.TemporaryDirectory() as work:
+            a, b, c, out = [Path(work) / (k + ".qvf") for k in ("a", "b", "c", "joined")]
+            x = np.arange(4102 * 12, dtype=float).reshape(-1, 4, 3)
+            cells = np.eye(3)[None] * np.arange(1, 4103)[:, None, None]
+            v = x / 5
+            archive(a, x[:4099], cells[:4099], v[:4099], start=0)
+            archive(b, x[4098:4100], cells[4098:4100], v[4098:4100], start=4098)
+            prev = checkpoint_key(4099, 4099 * 0.25, 0, x[4099], cells[4099])
+            archive(c, x[-2:], cells[-2:], v[-2:], start=4100, predecessor=prev)
+            self.assertEqual(join([a, b, c], out), len(x))
+            with ZipFile(out) as z:
+                m = json.loads(z.read("manifest.json"))
+                self.assertEqual(m["sections"][1]["x_cp2k_steps"], list(range(len(x))))
+                report = json.loads(z.read("sections/cp2k_results/metadata"))
+                self.assertEqual(report["step"], list(range(len(x))))
+                self.assertEqual(report["qm_atoms_1based"], [1, 2])
+                self.assertEqual(report["stress_GPa"][4098], cells[4098].tolist())
+                for key, expected in [
+                    ("trajectory/coords", x),
+                    ("trajectory/lattice", cells),
+                    ("cp2k_results/x_forces_Ha_bohr", 2 * v),
+                ]:
+                    self.assertEqual(z.read("sections/" + key), expected.astype("<f8").tobytes())
+            with self.assertRaises(FileExistsError):
+                join([a, b], out)
+            self.assertEqual(stream_md(out, points=4)["frames_1based"][-1], len(x))
+
+    def test_restart_rejections(self):
+        with tempfile.TemporaryDirectory() as work:
+            a, b, out = [Path(work) / (k + ".qvf") for k in ("a", "b", "joined")]
+            x = np.zeros((3, 4, 3))
+            cell = np.tile(np.eye(3), (3, 1, 1))
+            archive(a, x, cell, x, start=0)
+            for start, box, opts in [
+                (2, cell, {"bad": True}),
+                (2, cell, {"energy": 1}),
+                (2, cell * 2, {}),
+                (4, cell, {}),
+                (3, cell, {"predecessor": "bad"}),
+                (2, cell, {"step_error": 1}),
+            ]:
+                with self.subTest(start=start, opts=opts):
+                    archive(b, x, box, x, start=start, **opts)
+                    with self.assertRaises(ValueError):
+                        join([a, b], out)
+                    self.assertEqual(set(Path(work).iterdir()), {a, b})
+
     def test_compressed_boundaries(self):
         rng = np.random.default_rng(42)
         v = rng.normal(size=(207, 4, 3))

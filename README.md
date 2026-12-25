@@ -9,7 +9,17 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.19.0
+## New in 0.20.0
+
+* [Disk-backed playback](PLUGIN.md#large-md-trajectories) brings compressed
+  MD archives and CP2K position histories into the Viewer frame controls.
+  Run `vibe-cp2k --view-md joined.qvf` or select **Large trajectory · stream
+  from disk** under **Trajectory and convergence**.
+* `--join-restarts` checks and combines ordinary CP2K MD segments with
+  bounded memory. It retains forces, velocities, cells and observables,
+  including tensor histories. Only the base package is needed for this join.
+
+## Also available
 
 * [OpenFF ligands](PLUGIN.md#openff-ligands) can be parameterized from
   SDF or MOL files for FIST, alone or with a noncovalent Amber14 host.
@@ -33,13 +43,13 @@ and active-space diagnostics. These records are also available with
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.19.0
+## Install 0.20.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.19.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.20.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.19.0/vibe_cp2k-0.19.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.20.0/vibe_cp2k-0.20.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -47,8 +57,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.19.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.19.0/vibe_cp2k-0.19.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.20.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.20.0/vibe_cp2k-0.20.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -57,7 +67,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.19.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.20.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 0.8.14 and Viewer 4.1.9 support input generation. Use
@@ -142,10 +152,12 @@ after validation. It uses temporary disk space for the coordinates and the new a
 Step metadata, lattice histories, the manifest and symmetry tables scale with trajectory
 length. Disabling the optional density matrix saves space for long trajectories.
 
-For consecutive MD segments staged with the restart tool, join their QVF files in order.
-Each pair must share exactly one step with matching coordinates, cell and time.
-The earlier copy of the shared orbitals is retained. The merger streams electronic
-members and keeps the coordinate histories in memory.
+Join consecutive MD segments in chronological order. Ordinary segments may
+share a boundary frame or continue from a verified checkpoint. See the
+[restart checks](PLUGIN.md#large-md-trajectories). For separate electronic
+sections at every step, each pair must share exactly one frame with matching
+coordinates, cell and time. The electronic merger keeps the earlier orbitals
+and still needs memory for the coordinate histories and orbital index.
 
 ```sh
 vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf

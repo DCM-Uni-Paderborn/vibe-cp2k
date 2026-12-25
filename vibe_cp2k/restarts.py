@@ -1,4 +1,4 @@
-"""Join consecutive CP2K orbital trajectories, retaining the original boundary frame."""
+"""Join consecutive CP2K MD trajectories, retaining the original boundary frame."""
 
 import hashlib
 import json
@@ -10,9 +10,8 @@ from importlib.metadata import version
 from pathlib import Path
 from uuid import uuid4
 
+import ijson
 import numpy as np
-from vibeviewer.qvf import QVFReader
-from vibeviewer.qvf_writer import QVFArchiveBuilder
 
 from .archive import validate_archive
 
@@ -55,6 +54,24 @@ def join(sources, output):
         raise ValueError("Supply at least two MD archives and a new .qvf destination")
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
+    from .mdjoin import join_md
+
+    try:
+        with zipfile.ZipFile(sources[0]) as src, src.open("manifest.json") as stream:
+            electronic = any(
+                path == "sections.item.x_wavefunction_frames" for path, _, _ in ijson.parse(stream)
+            )
+    except (zipfile.BadZipFile, KeyError, ijson.JSONError) as exc:
+        raise ValueError("Invalid MD archive") from exc
+    if not electronic:
+        return join_md(sources, output)
+    return _join_electronic(sources, output)
+
+
+def _join_electronic(sources, output):
+    from vibeviewer.qvf import QVFReader
+    from vibeviewer.qvf_writer import QVFArchiveBuilder
+
     steps = []
     energies = []
     index = []
@@ -76,7 +93,9 @@ def join(sources, output):
                     t = by_id.get("trajectory", {})
                     meta = r.read_json_member("trajectory", "metadata")
                     frames = t.get("x_wavefunction_frames", [])
-                    ids = [f["step"] for f in frames] if frames else t.get("x_cp2k_steps", [])
+                    if not frames:
+                        raise ValueError("Cannot mix electronic and ordinary MD archives")
+                    ids = [f["step"] for f in frames]
                     if r.has_edit_overlay:
                         raise ValueError("Join original MD archives before editing")
                     if (
@@ -97,7 +116,7 @@ def join(sources, output):
                         meta["symbols"],
                         st["pbc"],
                         sorted(data),
-                        by_id[frames[0]["wavefunction"]]["kind"] if frames else None,
+                        by_id[frames[0]["wavefunction"]]["kind"],
                         sorted(by_id.get("cp2k_results", {}).get("members", {})),
                         root.get("extensions"),
                     )
@@ -111,23 +130,7 @@ def join(sources, output):
                             "Restart atoms, cells or wavefunction representation differ"
                         )
                     start = 0
-                    if steps and not frames and ids[0] == steps[-1] + 1:
-                        last = checkpoint_key(
-                            steps[-1],
-                            arrays["times"][-1][-1],
-                            energies[-1],
-                            arrays["coords"][-1][-1],
-                            arrays["lattice"][-1][-1] if "lattice" in arrays else None,
-                        )
-                        if t.get("x_cp2k_previous") != last:
-                            raise ValueError("Unverified restart geometry, time, energy or cell")
-                        delta = data["times"][0] - arrays["times"][-1][-1]
-                        if (
-                            delta <= 0
-                            or abs(delta - (data["times"][1] - data["times"][0])) > 1.1e-3
-                        ):
-                            raise ValueError("Inconsistent MD sampling across restart")
-                    elif steps:
+                    if steps:
                         if ids[0] != steps[-1]:
                             raise ValueError("Restart must repeat exactly one boundary step")
                         if any(
@@ -199,9 +202,9 @@ def join(sources, output):
                 section_extra={
                     "structure_ref": "structure",
                     "x_cp2k_steps": steps,
-                    **({"x_wavefunction_frames": index} if index else {}),
+                    "x_wavefunction_frames": index,
                     "x_cp2k_run_type": "MD",
-                    "label": f"CP2K MD · {len(steps)} " + ("wavefunctions" if index else "frames"),
+                    "label": f"CP2K MD · {len(steps)} wavefunctions",
                 },
             )
             for k, parts in arrays.items():

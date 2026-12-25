@@ -1,0 +1,245 @@
+"""Disk-backed CP2K geometry playback using the Viewer's regular frame controls."""
+
+import hashlib
+import json
+import operator
+import shutil
+import struct
+import tempfile
+from importlib.metadata import version
+from pathlib import Path
+from threading import Lock
+from zipfile import ZipFile
+
+import numpy as np
+from vibeviewer.qvf import QVFError, QVFReader, TrajectoryData
+from vibeviewer.qvf_writer import structure_payload
+
+from .core import SYMBOL_TO_Z
+from .dynamics import cell_metrics
+from .mdsource import source
+
+
+class Frames:
+    """Fixed-stride array on disk. A request returns just the indexed frame."""
+
+    def __init__(self, file, offset, shape):
+        self.file = file
+        self.offset = offset
+        self.shape = shape
+        self.stride = 8 * int(np.prod(shape[1:]))
+        self.lock = Lock()
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __array__(self, dtype=None, copy=None):
+        raise QVFError("Use streaming analysis or open the original for bulk operations")
+
+    def __getitem__(self, index):
+        if isinstance(index, tuple):
+            return self[index[0]][index[1:]]
+        if isinstance(index, slice):
+            raise QVFError("Select an individual frame for disk-backed playback")
+        i = operator.index(index)
+        if i < 0:
+            i += len(self)
+        if not 0 <= i < len(self):
+            raise IndexError(index)
+        with self.lock:
+            self.file.seek(self.offset + self.stride * i)
+            data = self.file.read(self.stride)
+        if len(data) != self.stride:
+            raise QVFError("Truncated playback cache")
+        return np.frombuffer(data, dtype="<f8").reshape(self.shape[1:])
+
+
+def _geometry(src, path, block):
+    """Build a compact manifest and contiguous ZIP_STORED geometry members.
+
+    Offsets are measured in the output file, after the local ZIP64 headers.
+    The host's plotter builds a list and caches PNGs for every energy. Keep
+    numbers in a separate index and let the CP2K panel plot bounded samples.
+    """
+    cells = "lattice" in src.members or any(src.pbc)
+    roles = ["coords"] + (["lattice"] if cells else [])
+    meta = {"symbols": src.symbols.tolist(), "n_frames": src.n, "kind": "md", "pbc": list(src.pbc)}
+    members = {}
+    offsets = {}
+    root = {
+        "qvf_version": 1,
+        "byte_order": "little",
+        "source": {
+            "program": "vibe-cp2k",
+            "version": version("vibe-cp2k"),
+            "calculation": "MD playback geometry",
+        },
+        "sections": [
+            {"id": "structure", "kind": "structure", "members": {}},
+            {
+                "id": "trajectory",
+                "kind": "trajectory",
+                "structure_ref": "structure",
+                "label": f"MD playback · {src.n} frames",
+                "members": members,
+            },
+        ],
+        "viewer_defaults": {"auto_open": ["trajectory"]},
+    }
+    size = src.n * 8 * (3 * len(src.symbols) + 9 * int(cells) + 2)
+    if shutil.disk_usage(path.parent).free < size:
+        raise ValueError(f"Playback needs about {size / 2**30:.2f} GiB of free scratch space")
+    with path.open("xb") as file, ZipFile(file, "w") as archive:
+        for role in roles:
+            name = f"sections/trajectory/{role}.bin"
+            shape = (src.n, len(src.symbols), 3) if role == "coords" else (src.n, 3, 3)
+            digest = hashlib.sha256()
+            count = 0
+            with archive.open(name, "w", force_zip64=True) as out:
+                offsets[role] = (file.tell(), shape)
+                for batch in src.batches([role], 0, src.n, block):
+                    data = np.ascontiguousarray(batch[role], dtype="<f8")
+                    if role == "lattice":
+                        cell_metrics(data)
+                    if count == 0:
+                        if role == "coords":
+                            first = data[0].copy()
+                        else:
+                            box = data[0].copy()
+                    count += len(data)
+                    raw = memoryview(data).cast("B")
+                    digest.update(raw)
+                    out.write(raw)
+            if count != src.n:
+                raise ValueError("Incomplete trajectory")
+            members[role] = {
+                "path": name,
+                "format": "binary",
+                "shape": shape,
+                "dtype": "float64",
+                "sha256": digest.hexdigest(),
+            }
+        atoms = [
+            {"symbol": symbol, "atomic_number": SYMBOL_TO_Z[symbol], "position": row.tolist()}
+            for symbol, row in zip(src.symbols, first, strict=True)
+        ]
+        structure = structure_payload(atoms, src.pbc, box if cells else None)
+        for sec, role, obj in zip(
+            root["sections"], ("structure", "metadata"), (structure, meta), strict=True
+        ):
+            name = f"sections/{sec['id']}/{role}.json"
+            raw = json.dumps(obj, allow_nan=False).encode()
+            archive.writestr(name, raw)
+            sec["members"][role] = {
+                "path": name,
+                "format": "json",
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            }
+        archive.writestr("manifest.json", json.dumps(root, allow_nan=False))
+    return offsets
+
+
+def _index(src, folder, xyz):
+    """Optional frame times and potential energies, one float64 per value."""
+    for name in ("time_fs", "energy"):
+        if name == "time_fs" and "times" not in src.members:
+            continue
+        key = "potential_Ha" if name == "energy" and xyz else name
+        count = 0
+        with (folder / name).open("xb") as f:
+            for value in src.scalars(key):
+                if value is not None and not np.isfinite(value):
+                    raise ValueError(f"Invalid {key} value")
+                f.write(struct.pack("<d", np.nan if value is None else value))
+                count += 1
+        if not count:
+            (folder / name).unlink()
+        elif count != src.n:
+            raise ValueError(f"Different number of {key} values and geometries")
+
+
+class PlaybackReader(QVFReader):
+    """Read-only geometry view. The original remains the analysis source."""
+
+    def __init__(self, path, *, block=64, **files):
+        from .schema import CACHE
+
+        if type(block) != int or block < 1:
+            raise ValueError("Frames per block must be positive")
+        self.md_path = Path(path).absolute()
+        self.md_files = files
+        self.md_block = block
+        self._handles = []
+        self._opened = False
+        CACHE.mkdir(parents=True, exist_ok=True)
+        self._work = tempfile.TemporaryDirectory(dir=CACHE, prefix="playback-")
+        folder = Path(self._work.name)
+        geometry = folder / (self.md_path.stem + "-playback.qvf")
+        try:
+            with source(self.md_path, **files) as src:
+                offsets = _geometry(src, geometry, block)
+                _index(src, folder, self.md_path.suffix.lower() == ".xyz")
+                n = src.n
+            self._opened = True
+            super().__init__(geometry)
+            self.arrays = {}
+            for key, (offset, shape) in offsets.items():
+                handle = geometry.open("rb")
+                self._handles.append(handle)
+                self.arrays[key] = Frames(handle, offset, shape)
+            for name in ("time_fs", "energy"):
+                if (folder / name).is_file():
+                    handle = (folder / name).open("rb")
+                    self._handles.append(handle)
+                    self.arrays[name] = Frames(handle, 0, (n,))
+        except BaseException:
+            self.close()
+            raise
+
+    def read_trajectory(self, section_id):
+        if section_id != "trajectory":
+            raise QVFError("Unknown trajectory")
+        return TrajectoryData(
+            atoms=self.read_structure().atoms, coords=self.arrays["coords"], energies=None
+        )
+
+    def read_binary_member(self, section_id, member_name):
+        if (
+            section_id == "trajectory"
+            and member_name in ("coords", "lattice")
+            and member_name in self.arrays
+        ):
+            return self.arrays[member_name]
+        return super().read_binary_member(section_id, member_name)
+
+    def frame_label(self, i):
+        parts = [f"{self.md_path.name} · frame {i + 1}/{len(self.arrays['coords'])}"]
+        for key, unit in (("time_fs", "fs"), ("energy", "Ha")):
+            if key in self.arrays:
+                value = float(self.arrays[key][i])
+                if np.isfinite(value):
+                    parts.append(f"{value:.10g} {unit}")
+        if "lattice" in self.arrays:
+            volume = np.linalg.det(self.arrays["lattice"][i])
+            parts.append(f"{volume:.8g} Å³")
+        return " · ".join(parts)
+
+    def close(self):
+        for handle in self._handles:
+            handle.close()
+        if self._opened:
+            self._opened = False
+            super().close()
+        self._work.cleanup()
+
+
+def view(path, settings, port):
+    from vibeviewer.access_token import viewer_url
+    from vibeviewer.app import create_app, serve
+
+    if not 1 <= port <= 65535:
+        raise ValueError("Invalid local port")
+    with PlaybackReader(path, **settings) as reader:
+        app = create_app([reader])
+        print("CP2K trajectory viewer at", viewer_url("127.0.0.1", port), flush=True)
+        serve(app, host="127.0.0.1", port=port)

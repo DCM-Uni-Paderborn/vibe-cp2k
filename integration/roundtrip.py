@@ -113,11 +113,27 @@ def main():
         dest = root / "full.qvf"
         name = "calculation-pos-1.qvf"
         assert join([root / "fist" / name, continuation / name], dest) == 8
-        with QVFReader(dest) as r:
+        from vibe_cp2k.playback import PlaybackReader
+
+        validate_archive(dest)
+        with QVFReader(dest) as r, PlaybackReader(dest, block=3) as disk:
+            cached = disk.path
+            validate_archive(cached)
+            frame = disk.read_trajectory("trajectory").coords
+            ref = r.read_trajectory("trajectory").coords
+            for i in (0, 7, 4, -1, 1):
+                np.testing.assert_array_equal(frame[i], ref[i])
+            assert "frame 8/8" in disk.frame_label(7)
             assert read(r)["step"] == list(range(8))
             assert len(read(r)["bond_kcal_mol"]) == 8
             assert np.shape(analyze(r, "forces")["forces_Ha_bohr"]) == (8, 3, 3)
             assert len(analyze(r, "transport")["D_vacf_m2_s"]) == 8
+
+        assert not cached.exists()
+        with PlaybackReader(
+            root / "fist" / "calculation-pos-1.xyz", nonperiodic=True, block=2
+        ) as raw:
+            np.testing.assert_allclose(raw.arrays["coords"][-1], ref[4], atol=1e-8, rtol=0)
 
         pint = sketch(st, "pint", {"run": "PINT", "method": "FIST", "steps": 2, "beads": 4})
         with QVFReader(run(root, "pint", pint, "calculation-rings-1.qvf")) as r:

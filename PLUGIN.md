@@ -1,10 +1,10 @@
-# vibe-cp2k 0.19.0
+# vibe-cp2k 0.20.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.19.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.20.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -268,8 +268,8 @@ vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf
 ~~~
 
 Position, force and velocity histories are spooled to disk during import.
-Allow scratch space for the raw vectors. Opening and analysing a complete QVF,
-validation and concatenating runs can still require trajectory-sized memory.
+Allow scratch space for the raw vectors. For long runs use the
+[large trajectory controls](#large-md-trajectories) below.
 
 For RDF select elements, atom numbers such as `1-3,7` or `*` for all
 atoms. Self pairs are excluded. Fill **Molecules** with `size 3` for repeated
@@ -333,7 +333,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.19.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.20.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -355,11 +355,54 @@ For a metal center, radical, covalent link to the host or other unsupported
 chemistry, supply a separately validated complete AMBER topology or use
 Custom MM. A plain XYZ file lacks the required connection table.
 
+### Large MD trajectories
+
+In Viewer open **Trajectory and convergence**, enable **Large trajectory ·
+stream from disk** and enter the absolute path to the QVF or CP2K position
+XYZ. For variable cells supply the matching CP2K `.cell` file with XYZ.
+Choose **Open for playback**. Use the regular slider and play controls.
+The panel shows the frame number, time, potential energy and cell volume
+when available. You can also launch a local Viewer directly.
+
+~~~sh
+vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf
+vibe-cp2k --view-md joined.qvf --viewer-port 8080
+echo '{"block":64,"cell":"calculation-1.cell"}' > playback.json
+vibe-cp2k --view-md calculation-pos-1.xyz --settings playback.json
+~~~
+
+Open the full printed loopback address in a browser. Keep it private as it
+contains the Viewer session token. The playback settings accept
+`block` and the XYZ options below. The initial sequential read builds a
+temporary geometry archive for direct frame access. Allow roughly
+`8 × frames × (3 × atoms + 2)` bytes on disk plus 72 bytes per frame for cells.
+Set `VIBE_CP2K_CACHE` to choose the scratch directory. The cache is released
+when its reader closes. Keep the original in place for streaming analysis.
+The regular File → Open command still uses the full reader. Use that reader
+for edits, electronic sections and operations on complete arrays. The
+playback cache contains geometry only.
+
+The join accepts two or more original CP2K MD QVF segments in order. At
+each boundary it keeps one copy of a repeated step after comparing time,
+energy, positions, cell and any saved vectors. For a first step immediately
+after the preceding run it checks the saved checkpoint digest and time
+interval. Gaps, mismatched models, changed atom order, incompatible saved
+columns, edited archives and failed checksums stop the join. A new
+destination is required.
+
+Ordinary MD joins scan the inputs in blocks and use temporary disk space
+beside the destination for JSON columns, a segment list and the new ZIP64
+archive. Keep the input files accessible until the join completes. The
+reader checks member lengths and hashes before publishing. The working
+memory for joining and playback is independent of frame count at fixed
+atom count, block size, observables and archive member count. Full QVF
+validation and trajectories with separate orbital sections per frame can
+still use memory proportional to trajectory length.
+
 ### Streaming MD analysis
 
-In Viewer open **Trajectory and convergence** and enable **Stream a file
-without opening it in Viewer**. Enter the absolute trajectory path there.
-Leave the large file out of the normal scene loader. For a force projection
+Use the same **Large trajectory · stream from disk** control and enter
+the absolute path. Analysis also works without opening playback. For a force projection
 select the desired first frame. Ring projections still need the regular reader.
 
 ~~~sh
@@ -398,8 +441,8 @@ The XYZ reader also supports `step` and `time_fs`.
   checks the hashes of consumed QVF members, including data outside the
   selected interval. ZIP indexing still scales with the number of archive
   members. Use ordinary MD archives for this bound. Archives containing
-  separate orbital sections per step, full imports, validation of complete
-  archives, and restart joins can require additional memory.
+  separate orbital sections per step, full imports and validation of complete
+  archives can require additional memory.
 
 ## PINT and i-PI
 

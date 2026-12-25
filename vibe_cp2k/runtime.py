@@ -431,6 +431,13 @@ def main():
         help="Compare solver results for the same CP2K input and active space",
     )
     action.add_argument(
+        "--view-md",
+        type=Path,
+        metavar="QVF_OR_XYZ",
+        help="Open disk-backed playback in a local Viewer",
+    )
+    parser.add_argument("--viewer-port", type=int, default=8080, help="Local port for --view-md")
+    action.add_argument(
         "--stream-md",
         type=Path,
         metavar="QVF_OR_XYZ",
@@ -766,6 +773,30 @@ def main():
                 int(args.omp or 1),
                 args.ipi_extend,
             )
+            return
+        if args.view_md:
+            import json
+
+            try:
+                from .playback import QVFError, view
+            except ImportError as exc:
+                raise ValueError("Playback requires the vibeviewer desktop package") from exc
+
+            settings = json.loads(Path(args.settings).read_text()) if args.settings else {}
+            if not isinstance(settings, dict) or not set(settings) <= {
+                "block",
+                "cell",
+                "velocities",
+                "forces",
+                "nonperiodic",
+            }:
+                raise ValueError(
+                    "Specify only block, cell, velocities, forces and nonperiodic for playback"
+                )
+            try:
+                view(args.view_md, settings, args.viewer_port)
+            except QVFError as exc:
+                raise ValueError(str(exc)) from exc
             return
         if args.elastic_fit or args.analyze or args.stream_md:
             import json

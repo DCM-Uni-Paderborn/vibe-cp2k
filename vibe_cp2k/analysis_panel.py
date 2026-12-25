@@ -22,6 +22,7 @@ MODES = [
 ]
 DEFAULTS = {
     "stream": False,
+    "frame_info": "",
     "file": "",
     "observable": "potential_Ha",
     "lag": 64,
@@ -51,7 +52,7 @@ def controls(v, html, ctrl):
     with html.Details(classes="mb-3"):
         html.Summary("Trajectory and convergence", style="cursor:pointer;font-weight:600")
         v.VCheckbox(
-            label="Stream a file without opening it in Viewer",
+            label="Large trajectory · stream from disk",
             v_model=("cp_plot_stream",),
             density="compact",
         )
@@ -76,6 +77,8 @@ def controls(v, html, ctrl):
                     ("forces", "Force XYZ · Ha/bohr"),
                 ):
                     v.VTextField(label=label, v_model=("cp_plot_" + key,), density="compact")
+            v.VBtn("Open for playback", size="small", click=ctrl.cp_plot_open)
+            html.Div("{{ cp_plot_frame_info }}", classes="text-caption", v_if="cp_plot_frame_info")
             with html.Div(classes="d-flex ga-2"):
                 v.VTextField(
                     label="Frames per block",
@@ -229,11 +232,25 @@ def bind(viewer):
         reader = getattr(viewer, "reader", None)
         if reader is session.get("reader"):
             return
+        previous = session.get("reader")
         session.clear()
+        state.cp_plot_frame_info = ""
+        if hasattr(previous, "md_path"):
+            state.cp_plot_stream = False
         state.cp_plot_image = state.cp_plot_message = ""
         state.cp_plot_choices = []
         if reader and getattr(reader, "has_section", lambda _: False)("trajectory"):
             try:
+                if hasattr(reader, "md_path"):
+                    session["reader"] = reader
+                    state.cp_plot_stream = True
+                    state.cp_plot_file = str(reader.md_path)
+                    state.cp_plot_block = reader.md_block
+                    for k in ("cell", "velocities", "forces"):
+                        setattr(state, "cp_plot_" + k, reader.md_files.get(k) or "")
+                    state.cp_plot_isolated = bool(reader.md_files.get("nonperiodic"))
+                    state.cp_plot_frame_info = reader.frame_label(0)
+                    return
                 data = curves(reader)
                 session.update(reader=reader, series=data)
                 state.cp_plot_choices = list(data)
@@ -241,6 +258,42 @@ def bind(viewer):
                     state.cp_plot_series = next(iter(data), "")
             except (TypeError, KeyError, AttributeError, ValueError, OSError) as exc:
                 state.cp_plot_message = str(exc)
+
+    def selection():
+        path = Path(state.cp_plot_file or "")
+        if (
+            not path.is_absolute()
+            or not path.is_file()
+            or path.suffix.lower() not in (".qvf", ".xyz")
+        ):
+            raise ValueError("Select an existing QVF or CP2K XYZ file by absolute path")
+        settings = {}
+        if path.suffix.lower() == ".xyz":
+            settings.update(
+                nonperiodic=bool(state.cp_plot_isolated),
+                cell=None if state.cp_plot_isolated else state.cp_plot_cell or None,
+                velocities=state.cp_plot_velocities or None,
+                forces=state.cp_plot_forces or None,
+            )
+        return path, settings
+
+    def open_playback(**kwargs):
+        from vibeviewer.qvf import QVFError
+
+        from .playback import PlaybackReader
+
+        state.cp_plot_message = ""
+        try:
+            path, settings = selection()
+            reader = PlaybackReader(path, block=int(state.cp_plot_block), **settings)
+            try:
+                host.adopt(viewer, reader)
+            except Exception:
+                reader.close()
+                raise
+            reset()
+        except (ValueError, OSError, TypeError, QVFError, RuntimeError) as exc:
+            state.cp_plot_message = str(exc)
 
     def plot(**kwargs):
         state.cp_plot_image = ""
@@ -250,29 +303,21 @@ def bind(viewer):
             mode = state.cp_plot_mode
             first = int(state.cp_plot_first) - 1
             streaming = state.cp_plot_stream
+            if not streaming and hasattr(reader, "md_path"):
+                raise ValueError("Enable streaming to analyse the original trajectory")
             if streaming:
                 from .streaming import stream_md
 
                 session.pop("follow", None)
-                path = Path(state.cp_plot_file or "")
-                if (
-                    not path.is_absolute()
-                    or not path.is_file()
-                    or path.suffix.lower() not in (".qvf", ".xyz")
-                ):
-                    raise ValueError("Select an existing QVF or CP2K XYZ file by absolute path")
+                path, settings = selection()
                 if mode == "Bead projection":
                     raise ValueError("Open the ring trajectory for bead projection")
-                settings = {}
-                if path.suffix.lower() == ".xyz":
-                    settings.update(
-                        nonperiodic=bool(state.cp_plot_isolated),
-                        cell=None if state.cp_plot_isolated else state.cp_plot_cell or None,
-                        velocities=state.cp_plot_velocities or None,
-                        forces=state.cp_plot_forces or None,
-                    )
                 last = int(state.cp_plot_last) if state.cp_plot_last else None
-                frame = first
+                frame = (
+                    int(state.trajectory_frame or 0)
+                    if getattr(reader, "md_path", None) == path
+                    else first
+                )
                 run = partial(
                     stream_md,
                     path,
@@ -386,6 +431,12 @@ def bind(viewer):
 
     @host.watch(viewer, "trajectory_frame")
     def moved(**kwargs):
+        reader = getattr(viewer, "reader", None)
+        if hasattr(reader, "md_path"):
+            index = int(state.trajectory_frame or 0)
+            if 0 <= index < len(reader.arrays["coords"]):
+                state.cp_plot_frame_info = reader.frame_label(index)
+            return
         if (
             not state.cp_plot_stream
             and session.get("follow") == state.cp_plot_mode
@@ -398,5 +449,6 @@ def bind(viewer):
         ):
             plot()
 
+    viewer.ctrl.set("cp_plot_open")(open_playback)
     viewer.ctrl.set("cp_plot_run")(plot)
     reset()

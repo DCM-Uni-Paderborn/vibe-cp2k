@@ -24,6 +24,35 @@ from vibe_cp2k.volumes import cube_field
 
 
 class Desktop(unittest.TestCase):
+    def test_playback_launch(self):
+        from unittest.mock import patch
+
+        from vibeviewer.qvf import QVFError
+
+        from vibe_cp2k.playback import view
+
+        with TemporaryDirectory() as work:
+            path = Path(work) / "short.xyz"
+            path.write_text(
+                "1\n i = 0, time = 0, E = 0\n H 0 0 0\n1\n i = 1, time = 1, E = 0\n H 1 0 0\n"
+            )
+            with (
+                patch("vibeviewer.access_token.viewer_url", return_value="local-session") as url,
+                patch("vibeviewer.app.create_app") as create,
+                patch("vibeviewer.app.serve") as serve,
+                patch("builtins.print") as announce,
+            ):
+                view(path, {"block": 1, "nonperiodic": True}, 8091)
+                url.assert_called_once_with("127.0.0.1", 8091)
+                announce.assert_any_call("CP2K trajectory viewer at", "local-session", flush=True)
+                serve.assert_called_once_with(create.return_value, host="127.0.0.1", port=8091)
+                reader = create.call_args.args[0][0]
+                self.assertFalse(reader.path.exists())
+                with self.assertRaises(QVFError):
+                    np.asarray(reader.arrays["coords"])
+            with self.assertRaises(ValueError):
+                view(path, {}, 65536)
+
     def test_fixed_width_cp2k_cube(self):
         # A negative value can occupy an entire 13-character Fortran column.
         text = """-Quickstep-
