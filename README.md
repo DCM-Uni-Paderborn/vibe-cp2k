@@ -9,18 +9,19 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.21.0
+## New in 0.22.0
 
-* [File → Open](PLUGIN.md#large-md-trajectories) now uses disk-backed
-  playback automatically for CP2K MD QVF archives and timed CP2K XYZ
-  trajectories in a Viewer with engine and field plugins. The browser
-  sends one chunk at a time. The ordinary path field reads files locally.
-* `--join-restarts` also streams trajectories with separate orbital sections
-  per frame. The plugin indexes the ZIP directory, electronic sections and
-  frame references on disk. Select any frame to evaluate its orbitals,
-  density or ELF. No additional package is required for joining.
-* For Viewer versions without the panel registry, run
-  `vibe-cp2k --view-md joined.qvf` for direct geometry playback.
+* On a Viewer with the optional `vibeview.trajectories` registry, open CP2K
+  MD archives and timed position XYZ files directly at startup, from a
+  directory or wildcard search, or by dropping files into the 3D view.
+  The [trajectory guide](PLUGIN.md#large-md-trajectories) describes the
+  supported formats and disk requirements.
+* Run `vibe-cp2k --doctor` and check `viewer_trajectory_import`. The new
+  registry is available in the local development Viewer. The public Viewer
+  pinned below lacks it. Installing this wheel leaves Viewer itself unchanged.
+* The existing file chooser still works with the panel and field registries.
+  For geometry playback without those registries use
+  `vibe-cp2k --view-md joined.qvf`.
 
 ## Also available
 
@@ -46,13 +47,13 @@ and active-space diagnostics. These records are also available with
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.21.0
+## Install 0.22.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.21.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.22.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.21.0/vibe_cp2k-0.21.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.22.0/vibe_cp2k-0.22.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -60,8 +61,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.21.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.21.0/vibe_cp2k-0.21.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.22.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.22.0/vibe_cp2k-0.22.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -70,7 +71,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.21.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.22.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 0.8.14 and Viewer 4.1.9 support input generation. Use

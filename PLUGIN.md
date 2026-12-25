@@ -1,10 +1,10 @@
-# vibe-cp2k 0.21.0
+# vibe-cp2k 0.22.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.21.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.22.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -18,6 +18,7 @@ upgrading. Use the JSON report from `--doctor` to check each feature individuall
 | `sketcher_panel` | Sketcher job settings and the engine input panel |
 | `viewer_panel` and `viewer_launcher` | Viewer engine panel and local launcher registries |
 | `viewer_fields` | Viewer field providers for electronic structures and MD frames |
+| `viewer_trajectory_import` (top level) | Optional early file handling, directory metadata and browser drops |
 | `qvf_cp2k` and `qvf_spinors` | QVF CP2K converters and support for both `x_cp2k.spinors` and `x_vibyverse.spinors` |
 
 The `viewer_public_hooks` report lists each public Viewer operation separately.
@@ -333,7 +334,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.21.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.22.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -365,10 +366,27 @@ The CP2K panel shows frame number, time, potential energy and cell volume
 when available. Electronic trajectories also support field evaluation
 at a selected frame. Orbitals are read from the original archive on demand.
 
-The path field avoids copying a local file and picks up a matching
-`PROJECT-N.cell` beside `PROJECT-pos-N.xyz`. The browser picker sends
-QVF and XYZ files in acknowledged blocks of at most 384 KiB. It only has
-access to the selected file. For an explicit cell, velocity or force
+When `vibe-cp2k --doctor` reports `viewer_trajectory_import` as true, the
+Viewer also calls the plugin before its default file reader. Use
+`vibe-viewer open joined.qvf`, open a folder, enter a wildcard such as
+`run/*-pos-1.xyz` in the path field, or drop files into the 3D window.
+The directory preview counts sections while keeping up to eight entries.
+Directory searches skip timed CP2K velocity and force XYZ companions.
+The host still controls scan limits, duplicate detection and other formats.
+
+The local development Viewer implements the optional version 1
+`vibeview.trajectories` registry. The CP2K factory supplies `open_path`
+and `summary` (returning `None` for normal host handling), `candidate`
+for additional directory entries, `auxiliary` for non-geometry files,
+and `browser_script` to install drop handling before the host's default
+reader. On older Viewers these routes use the default reader and can
+require more memory. Use the regular chooser or the command below instead.
+
+Local paths avoid copying a file and pick up a matching
+`PROJECT-N.cell` beside `PROJECT-pos-N.xyz`. The 3D browser picker and
+drop handler transfer QVF and XYZ files in acknowledged blocks of at most
+384 KiB, one file at a time. They can only read the selected files.
+For an explicit cell, velocity or force
 file use **Trajectory and convergence → Large trajectory · stream from
 disk → Open for playback**. The same panel can run an analysis without
 loading the file into a scene.
@@ -394,8 +412,10 @@ archives require an on-disk index for ZIP entries, frame links and section
 descriptors. The displayed geometry is a temporary view. Keep the original
 for exporting the complete calculation. Set `VIBE_CP2K_NATIVE_OPEN=1` before
 starting Viewer to restore its full reader for editing and bulk operations.
-Directory and glob searches, file drops and native startup-file handling
-remain with the host and can require more memory.
+Memory is bounded with respect to the number of frames for fixed atom
+count, block size, data per frame and number of open files. Each open
+trajectory needs its own resources. The launcher page retains its upload
+limit of 512 MiB. Use a local path for larger files.
 
 The join accepts two or more original CP2K MD QVF segments in order. At
 each boundary it keeps one copy of a repeated step after comparing time,

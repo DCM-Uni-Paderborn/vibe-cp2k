@@ -124,6 +124,9 @@ class Desktop(unittest.TestCase):
 
     def test_installed_interfaces(self):
         info = installation()
+        points = entry_points(group="vibeview.trajectories", name="CP2K")
+        self.assertEqual(len(points), 1)
+        self.assertTrue(callable(next(iter(points)).load()))
         features = info["features"]
         self.assertEqual(
             set(info["viewer_public_hooks"]),
@@ -142,6 +145,23 @@ class Desktop(unittest.TestCase):
             from vibeviewer import engine_plugins
 
             self.assertTrue(engine_plugins.panels()["CP2K"].script())
+            if hasattr(engine_plugins, "trajectories"):
+                self.assertTrue(info["viewer_trajectory_import"])
+                spec = engine_plugins.trajectories()["CP2K"]
+                self.assertIn('addEventListener("drop"', spec.browser_script())
+                with TemporaryDirectory() as work:
+                    path = Path(work) / "run-pos-1.xyz"
+                    path.write_text(
+                        "1\n i = 0, time = 0, E = 0\n H 0 0 0\n"
+                        "1\n i = 1, time = 1, E = 0\n H 1 0 0\n"
+                    )
+                    self.assertTrue(spec.candidate(path))
+                    self.assertEqual(spec.summary(path)["count"], 1)
+                    with spec.open_path(path) as reader:
+                        self.assertEqual(reader.source_path, path.resolve())
+                        self.assertEqual(reader.arrays["coords"][1, 0, 0], 1)
+            else:
+                self.assertFalse(info["viewer_trajectory_import"])
             res = engine_plugins.launchers()["CP2K"].resources(
                 SimpleNamespace(cp2k_mpi=2, cp2k_omp=3, cp2k_mem=4096), 10
             )

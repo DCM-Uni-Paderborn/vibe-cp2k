@@ -10,6 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 
 from vibe_cp2k.dynamics import rdf, transport, unwrap
+from vibe_cp2k.mdopen import auxiliary, candidate, detect, provider, summary
 from vibe_cp2k.restarts import checkpoint_key, join
 from vibe_cp2k.streaming import stream_md
 
@@ -82,6 +83,63 @@ def archive(path, x, cells, v, bad=False, start=None, predecessor=None, energy=0
 
 
 class Streaming(unittest.TestCase):
+    def test_browser_preview(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "electronic.qvf"
+            items = [{"kind": "trajectory", "id": "series", "x_cp2k_run_type": "MD"}]
+            items.extend({"id": f"wf_{i}", "kind": "wavefunction.gto"} for i in range(5000))
+            manifest = {
+                "source": {"program": "CP2K", "version": "2026", "calculation": "water"},
+                "provenance": {"scf_converged": False, "scf_energy": {"value": -1.2}},
+                "sections": items,
+            }
+
+            def save():
+                with ZipFile(path, "w", compression=ZIP_DEFLATED) as z:
+                    z.writestr("manifest.json", json.dumps(manifest))
+
+            save()
+            info = summary(path)
+            self.assertEqual(info["count"], 5001)
+            self.assertEqual(len(info["sections"]), 8)
+            self.assertEqual(info["sections"][0], ("series", "trajectory"))
+            self.assertEqual(info["provenance"], manifest["provenance"])
+            self.assertEqual(info["calculation"], "water")
+            self.assertEqual(detect(path), {})
+            items.append({"id": "changes", "kind": "structure.edits"})
+            save()
+            self.assertIsNone(summary(path))
+            items.pop()
+            items[0]["x_cp2k_run_type"] = "GEO_OPT"
+            save()
+            self.assertIsNone(detect(path))
+            with patch.dict("os.environ", VIBE_CP2K_NATIVE_OPEN="1"):
+                self.assertIsNone(provider())
+
+    def test_scan_positions_and_vectors(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "run-pos-1.xyz"
+            frame = "1\n i = 0, time = 0, E = 0\n H 0 0 0\n"
+            path.write_text(frame)
+            self.assertFalse(candidate(path))
+            # Directory discovery reads two geometries only.
+            path.write_text(frame * 2 + "invalid third frame\n")
+            self.assertTrue(candidate(path))
+            self.assertEqual(summary(path)["program"], "CP2K")
+            self.assertFalse(auxiliary(path))
+            cell = path.with_name("run-1.cell")
+            cell.touch()
+            self.assertEqual(detect(path), {"cell": str(cell)})
+            for name in ("run-frc-1.xyz", "run-vel-1.xyz"):
+                vector = path.with_name(name)
+                vector.write_text(frame * 2)
+                self.assertTrue(auxiliary(vector))
+                self.assertFalse(candidate(vector))
+                vector.write_text("1\nOther program\nH 0 0 0\n")
+                self.assertFalse(auxiliary(vector))
+
     def test_restart_join(self):
         with tempfile.TemporaryDirectory() as work:
             a, b, c, out = [Path(work) / (k + ".qvf") for k in ("a", "b", "c", "joined")]

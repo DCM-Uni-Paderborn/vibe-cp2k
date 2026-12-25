@@ -27,6 +27,7 @@ def applications():
     versions = {name: version(name) for name in names}
     problems = {}
     hooks = host.public_hooks(None)
+    trajectory_import = False
     support = dict.fromkeys(
         (
             "sketcher_writer",
@@ -73,6 +74,8 @@ def applications():
             from vibeviewer import engine_plugins
 
             hooks = host.public_hooks(engine_plugins)
+            lookup = getattr(engine_plugins, "trajectories", None)
+            trajectory_import = bool(lookup and "CP2K" in lookup())
 
             for key, registry in (
                 ("viewer_panel", "panels"),
@@ -103,6 +106,7 @@ def applications():
         "md_packages": {name: version(name) for name in ("ijson", "openmm", "parmed", *PACKAGES)},
         "features": support,
         "viewer_public_hooks": hooks,
+        "viewer_trajectory_import": trajectory_import,
         "problems": problems,
     }
 

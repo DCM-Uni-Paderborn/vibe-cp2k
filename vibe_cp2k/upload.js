@@ -1,7 +1,21 @@
-/* Capture the regular Viewer chooser before its whole-file FileReader. */
+/* Register before the Viewer drop handler. A Viewer owns one active transfer. */
 (() => {
   if (window.cp2kFileInput) return;
   window.cp2kFileInput = true;
+  const supported = file => /\.(qvf|xyz)$/i.test(file.name);
+  let queue = Promise.resolve();
+  function enqueue(file) {
+    queue = queue.then(() => send(file));
+  }
+  function read(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error);
+      reader.onabort = () => reject(Error("File read cancelled"));
+      reader.onload = () => resolve(reader.result.split(",")[1]);
+      reader.readAsDataURL(blob);
+    });
+  }
   async function send(file) {
     const t = window.trame;
     const call = async (data) => {
@@ -11,18 +25,17 @@
     };
     let id;
     try {
+      // Other formats in a mixed drop still use the host's normal converter.
+      if (!supported(file)) {
+        await t.trigger("load_file_from_bytes", [await read(file), file.name]);
+        return;
+      }
       const start = await call({ action: "start", name: file.name, size: file.size });
       id = start.id;
       let offset = 0;
       while (offset < file.size) {
         const part = file.slice(offset, offset + start.block);
-        const data = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onerror = () => reject(reader.error);
-          reader.onabort = () => reject(Error("File read cancelled"));
-          reader.onload = () => resolve(reader.result.split(",")[1]);
-          reader.readAsDataURL(part);
-        });
+        const data = await read(part);
         const reply = await call({ action: "append", id, offset, data });
         if (reply.offset !== offset + part.size) throw Error("Unexpected file offset");
         offset = reply.offset;
@@ -38,9 +51,20 @@
     const input = event.target;
     if (input?.id !== "qvf-file-input" || !window.trame) return;
     const file = input.files?.[0];
-    if (!file || !/\.(qvf|xyz)$/i.test(file.name)) return;
+    if (!file || !supported(file)) return;
     event.stopImmediatePropagation();
     input.value = "";
-    send(file);
+    enqueue(file);
+  }, true);
+  if (/Electron/.test(navigator.userAgent)) return;
+  window.addEventListener("drop", (event) => {
+    const dt = event.dataTransfer;
+    if (!window.trame || event.defaultPrevented || !dt ||
+        Array.from(dt.types).includes("application/x-vibe-structure")) return;
+    const files = Array.from(dt.files);
+    if (!files.some(supported)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    for (const file of files) enqueue(file);
   }, true);
 })();

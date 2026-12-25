@@ -1,4 +1,4 @@
-"""Install per-Viewer path and file-picker handlers for CP2K trajectories."""
+"""CP2K trajectory discovery, startup, path and browser transfers."""
 
 import asyncio
 import base64
@@ -19,14 +19,55 @@ from .zipindex import IndexedZip
 CHUNK = 384 * 1024
 
 
-def script():
+def _browser_script():
     from importlib.resources import files
 
+    return files("vibe_cp2k").joinpath("upload.js").read_text()
+
+
+def script():
     from .editor import script as editor
 
     if os.environ.get("VIBE_CP2K_NATIVE_OPEN") == "1":
         return editor()
-    return editor() + "\n" + files("vibe_cp2k").joinpath("upload.js").read_text()
+    return editor() + "\n" + _browser_script()
+
+
+def provider():
+    """Optional Viewer extension available before the first file is opened."""
+    if os.environ.get("VIBE_CP2K_NATIVE_OPEN") == "1":
+        return None
+    from vibeviewer.engine_plugins import TrajectoryProvider
+
+    return TrajectoryProvider(
+        program="CP2K",
+        open_path=load,
+        summary=summary,
+        candidate=candidate,
+        auxiliary=auxiliary,
+        browser_script=_browser_script,
+    )
+
+
+def candidate(path):
+    """Recognize additional directory entries without scanning an entire XYZ."""
+    return path.suffix.lower() == ".xyz" and path.is_file() and detect(path) is not None
+
+
+def _timed(path):
+    with path.open("rb") as f:
+        return f.readline(128).strip().isdigit() and bool(
+            re.match(rb"\s*i\s*=\s*\d+\s*,\s*time\s*=", f.readline(4096))
+        )
+
+
+def _vector_name(path):
+    return re.search(r"-(?:vel|frc|forces?)-\d+\.xyz$", path.name, re.IGNORECASE)
+
+
+def auxiliary(path):
+    """Keep vector series out of directory scans for molecular geometries."""
+    return bool(_vector_name(path) and path.is_file() and _timed(path))
 
 
 def detect(path):
@@ -34,11 +75,8 @@ def detect(path):
     if path.suffix.lower() == ".xyz":
         from .xmol import _xyz_frames
 
-        with path.open("rb") as f:
-            if not f.readline(128).strip().isdigit() or not re.match(
-                rb"\s*i\s*=\s*\d+\s*,\s*time\s*=", f.readline(4096)
-            ):
-                return None
+        if _vector_name(path) or not _timed(path):
+            return None
         rows = _xyz_frames(path)
         try:
             if next(rows, None) is None or next(rows, None) is None:
@@ -49,12 +87,48 @@ def detect(path):
         if cell != path.name and path.with_name(cell).is_file():
             return {"cell": str(path.with_name(cell))}
         return {}
+    return {} if path.suffix.lower() == ".qvf" and summary(path) is not None else None
+
+
+def summary(path):
+    """Count all sections but keep only a fixed-size directory preview."""
+    if candidate(path):
+        return {
+            "program": "CP2K",
+            "version": "",
+            "calculation": "CP2K MD (XYZ)",
+            "provenance": {},
+            "sections": [("trajectory", "trajectory")],
+            "count": 1,
+        }
     if path.suffix.lower() != ".qvf":
         return None
+    info = {"program": "CP2K", "version": "", "calculation": "MD"}
+    preview = []
+    count = 0
+    provenance = {}
     with IndexedZip(path) as archive, archive.open("manifest.json") as f:
         cp2k = converted = False
         meta = None
         for key, event, val in ijson.parse(f):
+            if (
+                key in ("source.program", "source.version", "source.calculation")
+                and event == "string"
+            ):
+                info[key.split(".")[1]] = val
+            elif key == "provenance.scf_converged" and event == "boolean":
+                provenance["scf_converged"] = val
+            elif key == "provenance.scf_energy.value" and event == "number":
+                provenance["scf_energy"] = {"value": float(val)}
+            elif key == "sections.item" and event == "start_map":
+                sid = kind = ""
+                count += 1
+            elif key == "sections.item.id" and event == "string":
+                sid = val
+            elif key == "sections.item.kind" and event == "string":
+                kind = val
+            elif key == "sections.item" and event == "end_map" and count <= 8:
+                preview.append((sid, kind))
             if key == "source.calculation" and isinstance(val, str) and "CP2K XYZ" in val:
                 converted = True
             if (
@@ -67,21 +141,20 @@ def detect(path):
                 cp2k = True
             if key == "sections.item.kind" and val in ("edits", "structure.edits"):
                 return None
-        if cp2k:
-            return {}
-        if converted and meta:
+        if not cp2k and converted and meta:
             with archive.open(meta) as stream:
-                if any(k == "kind" and v == "md" for k, _, v in ijson.parse(stream)):
-                    return {}
+                cp2k = any(k == "kind" and v == "md" for k, _, v in ijson.parse(stream))
+        if cp2k:
+            return dict(info, provenance=provenance, sections=preview, count=count)
     return None
 
 
 def load(path, work=None):
     """Take ownership of an optional uploaded file until the reader closes."""
-    from .playback import PlaybackReader
-
     settings = detect(path)
     if settings is not None:
+        from .playback import PlaybackReader
+
         reader = PlaybackReader(path, **settings)
         reader.source_path = path.resolve()
         if work:
