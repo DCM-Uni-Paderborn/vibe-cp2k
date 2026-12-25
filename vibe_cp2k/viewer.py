@@ -87,6 +87,18 @@ def form_field(v, html, ctrl, field):
         )
     if key == "xml_settings":
         xml_controls(v, html, ctrl)
+    if key == "qm_atoms":
+        with html.Div(v_if=(show_when(field),)):
+            v.VBtn("List atoms from current frame", click=ctrl.cp_qm_list, size="small")
+            v.VSelect(
+                label="QM region",
+                multiple=True,
+                chips=True,
+                items=("cp_qm_choices", []),
+                v_model=("cp_qm_selection", []),
+                density="compact",
+            )
+            v.VBtn("Apply selection", click=ctrl.cp_qm_apply, size="small")
     if key == "lj":
         with html.Div(v_if=(show_when(field),)):
             with html.Div(classes="d-flex ga-1"):
@@ -220,6 +232,23 @@ def bind(viewer):
     from . import job_panel
 
     job_panel.bind(viewer)
+
+    def list_qm():
+        state.cp_qm_selection = []
+        state.cp_qm_choices = [
+            f"{i} {atom.symbol}" for i, atom in enumerate(current(viewer).atoms, 1)
+        ]
+
+    def apply_qm():
+        items = [f"{i} {atom.symbol}" for i, atom in enumerate(current(viewer).atoms, 1)]
+        if state.cp_qm_choices != items:
+            list_qm()
+            state.cpgen_qm_atoms = ""
+            return
+        state.cpgen_qm_atoms = " ".join(row.split()[0] for row in state.cp_qm_selection)
+
+    viewer.ctrl.set("cp_qm_list")(list_qm)
+    viewer.ctrl.set("cp_qm_apply")(apply_qm)
 
     def update_lj():
         from .forcefield import lj_row

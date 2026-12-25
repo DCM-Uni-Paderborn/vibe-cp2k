@@ -791,6 +791,23 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_referen
         )
 
     cellblock = cell_section(cell, axes)
+    if o.method == "MIXED" and (o.mix_first or o.mix_second):
+        from .subsystems import mixed
+
+        return apply(mixed(structure, o, charge, mult, ranks), o.xml_settings)
+    if o.method == "EMBED" and o.embed_source:
+        import json
+
+        from .subsystems import remap
+
+        if locked or not re.search(
+            r"(?im)^\s*RUN_TYPE\s+" + re.escape(o.run) + r"\s*$", o.embed_source
+        ):
+            raise ValueError("Match EMBED template run type and geometry")
+        return apply(
+            remap(o.embed_source, json.loads(o.embed_indices), signs, xyz, cellblock),
+            o.xml_settings,
+        )
     if o.method == "Template":
         if locked:
             raise ValueError(
@@ -870,11 +887,14 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_referen
         coupling = "ECOUPL " + o.coupling
         if o.coupling == "GAUSS":
             coupling += "\nUSE_GEEP_LIB 9"
+        from .subsystems import links
+
         qmmm = section(
             "QMMM",
             coupling,
             cell_section(qcell, "NONE"),
             *(section("QM_KIND " + k, "MM_INDEX " + " ".join(ids)) for k, ids in groups.items()),
+            *links(o.qm_links, qm, n),
             o.qm_extra,
         )
     if o.method == "SIRIUS":

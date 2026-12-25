@@ -73,6 +73,7 @@ def model(builder, body, folder):
                     break
     if method == "QMMM":
         report["coupling"] = keyword(body, "ECOUPL")
+        report["link_count"] = len(re.findall(r"(?im)^\s*&LINK\b", body))
         qm = set()
         for block in re.findall(r"(?ims)^\s*&QM_KIND\b(.*?)^\s*&END\b", body):
             for row in re.findall(r"(?im)^[ \t]*MM_INDEX[ \t]+([^#!\n]+)", block):
@@ -130,6 +131,12 @@ def single(builder, base, body, folder, text, project="calculation"):
             rows = list(contributions(iter(text.splitlines(keepends=True))))
             if len(rows) == 1:
                 report.update(rows[0])
+        if report["method"] == "QMMM":
+            terms = re.findall(r"(?m)QMMM\| QMMM Total Energy .*?:\s+(\S+)", text)
+            total = re.findall(r"ENERGY\| Total FORCE_EVAL\s+\(\s*QMMM\s*\).*?\]\s+(\S+)", text)
+            if terms and total:
+                report["qm_with_coupling_Ha"] = float(terms[-1])
+                report["mm_remainder_Ha"] = float(total[-1]) - float(terms[-1])
         if base.has_section("forces"):
             report.update(force_metrics(-base.read_forces("forces").gradient, groups))
         attach(builder, report)

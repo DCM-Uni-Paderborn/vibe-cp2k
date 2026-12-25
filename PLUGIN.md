@@ -312,3 +312,22 @@ stress and records the reason in the input. Verify compute costs.
 coordinates and cells before reporting population spreads in forces and
 stress. Ensure common energy reference levels before interpreting energy
 ranges. Model disagreement is a diagnostic, not a calibrated error bar.
+
+## Coupled calculations
+
+In QMMM mode use **List atoms from current frame**, select atoms, then
+**Apply selection**. Check QM charge, multiplicity and indices. List
+covalent boundary bonds as two one-based indices and an explicit IMOMM
+alpha for each cut. The generator assigns the QM end and rejects
+intra-region links. Inspect the MM charges at the boundary. The reported
+MM remainder subtracts CP2K's printed combined QM and coupling energy
+from the total and is limited by the printed precision.
+
+MIXED accepts two JSON component settings objects and a first weight w
+for w X + (1 − w) Y. Use ENERGY or ENERGY_FORCE, a common structure,
+and consistent energy references. EMBED accepts an existing native
+input and an ordered JSON list of one-based atom lists for each
+component. The main and component Cartesian coordinates and simple
+cells are replaced. Preserve every fragment mapping and subsystem order.
+A single-point report lists the evaluations in each replica log in
+execution order. Repeated evaluations need not be distinct subsystems.

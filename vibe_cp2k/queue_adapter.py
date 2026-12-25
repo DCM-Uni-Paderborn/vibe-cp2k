@@ -101,6 +101,19 @@ def collect(inp, log, *, density=False):
         centroids = polymer(log, project, body)
         if len(centroids) == 1 and not os.path.lexists(log.with_suffix(".qvf")):
             log.with_suffix(".qvf").hardlink_to(centroids[0])
+    if (
+        run in ("ENERGY", "ENERGY_FORCE")
+        and not coords
+        and re.search(r"(?im)^\s*METHOD\s+(?:MIXED|EMBED)\s*$", body)
+    ):
+        from .subsystems import archive
+
+        primary = log.with_suffix(".qvf")
+        if not os.path.lexists(primary):
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                source = Path(tmp) / "system.qvf"
+                archive(body, log.read_text(errors="replace"), folder, project, source)
+                primary.hardlink_to(source)
     if run not in ("MD", "GEO_OPT", "CELL_OPT", "BAND") and coords:
         primary = log.with_suffix(".qvf")
         if not os.path.lexists(primary):
