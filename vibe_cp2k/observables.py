@@ -44,10 +44,15 @@ def model(builder, body, folder):
     from .volumes import built_structure
 
     method = keyword(body, "METHOD").upper()
-    if method not in ("FIST", "QMMM"):
+    if method not in ("FIST", "QMMM", "NNP", "EIP"):
         return {}, {}
     st = built_structure(builder, "structure")
     report = {"method": method}
+    if method == "EIP":
+        report["potential"] = keyword(body, "EIP_MODEL")
+    if method == "NNP":
+        report["model_file"] = Path(keyword(body, "NNP_INPUT_FILE_NAME")).name
+        report["model_count"] = len(re.findall(r"(?im)^\s*&MODEL\b", body))
     groups = {"all": list(range(len(st["atoms"])))}
     for kind in ("MACE", "DEEPMD"):
         block = re.search(r"(?ims)^\s*&" + kind + r"\b(.*?)^\s*&END\b", body)

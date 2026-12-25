@@ -771,7 +771,12 @@ FIELDS = [
     field(
         "model", "Model file · absolute path or CP2K data file", method=MM, potential="MACE|DeepMD"
     ),
-    field("order", "Model elements in type order (e.g. O H)", method=MM, potential="MACE|DeepMD"),
+    field(
+        "order",
+        "Model elements · blank for recognized model metadata",
+        method=MM,
+        potential="MACE|DeepMD",
+    ),
     field(
         "mm", "Contents of &MM including &FORCEFIELD", kind="area", method=MM, potential="Custom MM"
     ),

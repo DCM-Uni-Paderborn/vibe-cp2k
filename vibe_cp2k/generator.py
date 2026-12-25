@@ -512,7 +512,17 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
             raise ValueError("Provide an explicit QM/MM template for machine-learned potentials")
         if not o.model or any(c.isspace() for c in o.model) or any(c in o.model for c in '\n\r"#!'):
             raise ValueError("Provide a model file without spaces accessible on this Mac")
-        order = o.order.split()
+        from .potentials import inspect_model
+        from .runtime import DATA
+
+        source = Path(o.model)
+        if not source.is_absolute():
+            source = DATA / source
+        metadata = inspect_model(source) if source.is_file() else {}
+        names = metadata.get("elements", [])
+        if names and (metadata["method"] != o.potential or not set(elements) <= set(names)):
+            raise ValueError("Model type or elements differ from the structure")
+        order = o.order.split() or [s for s in names if s in elements]
         if (
             len(order) != len(set(order))
             or not set(elements) <= set(order)
@@ -522,7 +532,7 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
                 "Specify the model's ordered element list including every structure element"
             )
         mapping = (
-            "ATOMS_DEEPMD_TYPE " + " ".join(str(i) for i in range(len(order)))
+            "ATOMS_DEEPMD_TYPE " + " ".join(str((names or order).index(s)) for s in order)
             if o.potential == "DeepMD"
             else ""
         )
@@ -882,6 +892,21 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_referen
         raise ValueError("Select a full stress tensor for variable-cell calculations")
     if stress and tensor == "Auto":
         tensor = "ANALYTICAL"
+    if o.method == "FIST" and o.potential == "MACE" and tensor == "ANALYTICAL":
+        from .potentials import inspect_model
+        from .runtime import DATA, TORCH
+
+        rev = TORCH.with_name("CP2K_REVISION")
+        model_file = DATA / o.model
+        if (
+            rev.is_file()
+            and rev.read_text().strip() == "42191ad0de039d617a418d279791b93225adaaab"
+            and model_file.is_file()
+            and inspect_model(model_file)["sha256"]
+            == "e980aee67272e278d5305a3e69e1c466b2e136f160c13c289b894e14f1757d6f"
+        ):
+            note += "# Numerical MACE stress for this build: incompatible analytical virial rank.\n"
+            tensor = "NUMERICAL"
     outputs = []
     if o.run == "ENERGY_FORCE":
         outputs.append(section("FORCES ON"))

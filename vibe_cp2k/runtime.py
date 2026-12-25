@@ -314,6 +314,8 @@ def main():
         release = "uninstalled"
     parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
+    action.add_argument("--model-info", type=Path)
+    action.add_argument("--compare-models", type=Path, nargs="+")
     action.add_argument("--ipi-beads", nargs="+", type=Path, metavar="PROPERTIES_AND_XYZ")
     action.add_argument("--ipi", nargs=2, type=Path, metavar=("SERVER_XML", "CLIENT_INP"))
     parser.add_argument("--clients", type=int, default=1)
@@ -604,6 +606,21 @@ def main():
             if len(items) < 2:
                 raise ValueError("Select at least two active-space QVF results")
             print(compare(items))
+            return
+        if args.model_info or args.compare_models:
+            import json
+
+            from .potentials import compare, inspect_model
+
+            print(
+                json.dumps(
+                    inspect_model(args.model_info)
+                    if args.model_info
+                    else compare(args.compare_models),
+                    indent=2,
+                    allow_nan=False,
+                )
+            )
             return
         if args.ipi_beads:
             from .ipi import import_beads

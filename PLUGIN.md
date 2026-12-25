@@ -298,3 +298,17 @@ The importer needs equally sampled step, time{femtosecond}, potential,
 kinetic_cv and temperature{kelvin} columns in this order and all bead XYZ
 files in index order starting at zero. Use orthogonal cells, angstrom
 position and cell units, and a 3D periodic system with compact rings.
+
+## Model checks
+
+`vibe-cp2k --model-info MODEL` inspects TorchScript ZIP metadata without
+loading executable objects. Recognized MACE and DeepMD exports can supply
+the element order automatically. Confirm the type mapping in the generated
+input. For the tested Cu model and CP2K Torch revision 42191ad0, the
+generator replaces an incompatible analytical virial request with numerical
+stress and records the reason in the input. Verify compute costs.
+
+`vibe-cp2k --compare-models one.qvf two.qvf` checks matching atom order,
+coordinates and cells before reporting population spreads in forces and
+stress. Ensure common energy reference levels before interpreting energy
+ranges. Model disagreement is a diagnostic, not a calibrated error bar.
