@@ -1,10 +1,10 @@
-# vibe-cp2k 0.14.0
+# vibe-cp2k 0.15.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.14.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.15.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -68,3 +68,66 @@ CP2K.
 To remove the integration, run `python -m pip uninstall vibe-cp2k` after any running jobs have
 finished. The host applications and existing calculation data remain installed. Reinstall the wheel
 and restart to enable the extensions again.
+
+## Inspect CP2K results
+
+Open the result QVF and expand **CP2K results · current frame** in the CP2K
+panel. Moving the trajectory slider selects the corresponding values. The
+panel requires the optional engine API. The command line exposes all rows
+as JSON, including those omitted from long on-screen previews.
+
+```sh
+vibe-cp2k --observables calculation.qvf
+vibe-cp2k --observables calculation-pos-1.qvf
+vibe-cp2k --compare-active casci/embedded.qvf fci/embedded.qvf
+```
+
+- PINT writes a centroid trajectory, individual beads and a separate
+  `PROJECT-rings-N.qvf`. The latter repeats the atom list in bead order.
+  Its edges join replicas of the same nucleus. Use the centroid for new
+  calculations. The importer requires synchronized bead and centroid XYZ
+  files and checks CP2K gyration radii when present. Periodic coordinates
+  are unwrapped relative to the centroid. Ambiguous winding or inconsistent
+  frames fail the check. The ring archive and its validation require memory
+  proportional to all saved bead coordinates.
+- FIST and QM/MM results include force statistics for available force sets.
+  RMS denotes the square root of the mean squared force magnitude per atom.
+  For MD, enable **Save MD forces for analysis** to add per-frame statistics.
+  Default XYZ forces use hartree/bohr. Custom force units are left to external
+  analysis. Explicit QM atom indices generate standard QVF QM and MM regions.
+  MACE and DeepMD record model name, element order and, for readable regular
+  files under the job or data directory, SHA-256 at import time.
+- Molecular RI-MP2 and RI-RPA energy terms, a single scalar G0W0 table,
+  and TDDFPT dipoles and printed transition amplitudes complement the
+  standard UV/vis spectrum. SCF orbitals retain their original energies.
+  The tables contain the quantities printed by CP2K. They do not reconstruct
+  excited-state densities or transition orbitals.
+- The restricted active-space importer checks finite integrals, particle
+  number, spin channels, 2-RDM contraction and the contracted energy against
+  the saved solver state and final CP2K energy. Only compare matching inputs
+  and selections. The solver residual refers to the projected problem.
+  Access to the CP2K socket tools and solver environment remains separate.
+
+The optional, noncritical `x_cp2k.analysis` section holds a JSON `metadata`
+member linked to the standard structure. It is an extension of this plugin.
+QVF atom references in regions and bonds are zero-based. Report keys ending
+in `_1based` follow CP2K atom numbering. Units appear in the numerical keys.
+
+## All-electron density near a nucleus
+
+For GAPW, the default CP2K density cube approximates the hard contribution.
+Selecting `TOTAL_DENSITY` requests the hard and soft contributions at native
+grid spacing. A finite plane-wave cutoff can still change core peaks strongly.
+To sample the Gaussian orbitals directly, use a text file containing three
+Cartesian coordinates in angstrom per row (without an XYZ header or elements).
+
+```sh
+vibe-cp2k --density-points points.dat -i calculation.qvf -o density.dat
+vibe-cp2k --density-points points.dat -i calculation-pos-1.qvf --wf-section wf_3
+```
+
+The last column is in electrons per cubic bohr. This calculation uses the
+orbital occupations and spherical Gaussian basis of a molecular or Γ-only
+state. Pseudopotential calculations supply valence density. The sampling
+coordinates must be in the frame used by CP2K, including any translation into
+the automatic box. Sampled points avoid a large uniform 3D grid.

@@ -111,3 +111,6 @@ jobs:
 
       - name: Check LRIGPW threading, slab and wire grids, optimizations and restarts
         run: python -u integration/quickstep_series.py
+
+      - name: Run desktop inputs and verify FIST, PINT and QM/MM results in Viewer
+        run: python -u integration/roundtrip.py

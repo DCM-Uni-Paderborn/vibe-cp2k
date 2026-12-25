@@ -315,6 +315,25 @@ def main():
     parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
     action.add_argument(
+        "--density-points",
+        type=Path,
+        metavar="XYZ_TABLE",
+        help="Sample a molecular or Gamma QVF (-i) at rows of x y z in angstrom",
+    )
+    parser.add_argument(
+        "--wf-section", default="wf", help="Gaussian section for --density-points, e.g. wf_3"
+    )
+    action.add_argument(
+        "--compare-active",
+        nargs="+",
+        type=Path,
+        metavar="QVF",
+        help="Compare solver results for the same CP2K input and active space",
+    )
+    action.add_argument(
+        "--observables", type=Path, metavar="QVF", help="Print the CP2K numerical analysis as JSON"
+    )
+    action.add_argument(
         "--check",
         action="store_true",
         help="Validate the input in its directory without running it",
@@ -460,6 +479,56 @@ def main():
                     operation=args.operation,
                 ),
             )
+            return
+        if args.density_points:
+            import numpy as np
+            from vibeviewer.qvf import QVFReader
+
+            from .partial import point_density
+
+            if args.i == "calculation.inp":
+                raise ValueError("Provide a QVF with -i")
+            points = np.loadtxt(args.density_points, ndmin=2)
+            with QVFReader(args.i) as reader:
+                values = point_density(reader, args.wf_section, points)
+            target = np.column_stack([points, values])
+            header = "x_A y_A z_A density_e_per_bohr3"
+            if args.o == "calculation.out":
+                np.savetxt(sys.stdout, target, header=header)
+            else:
+                with Path(args.o).open("x") as stream:
+                    np.savetxt(stream, target, header=header)
+            return
+        if args.compare_active:
+            from vibeviewer.qvf import QVFReader
+
+            from .job_panel import compare
+            from .observables import read
+
+            items = []
+            for path in args.compare_active:
+                with QVFReader(path) as reader:
+                    result = read(reader)
+                    if (
+                        result.get("method") != "Active space"
+                        or not {"reference", "energy", "solver", "spin2", "occupations"}
+                        <= result.keys()
+                    ):
+                        raise ValueError("Select active-space QVF results")
+                    items.append(result)
+            if len(items) < 2:
+                raise ValueError("Select at least two active-space QVF results")
+            print(compare(items))
+            return
+        if args.observables:
+            import json
+
+            from vibeviewer.qvf import QVFReader
+
+            from .observables import read
+
+            with QVFReader(args.observables) as reader:
+                print(json.dumps(read(reader), indent=2, allow_nan=False))
             return
         if args.join_restarts:
             from .restarts import join

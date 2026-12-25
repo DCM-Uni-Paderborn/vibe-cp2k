@@ -10,6 +10,14 @@ from .runtime import Plan
 
 def controls(v, html, ctrl):
     with html.Details(classes="mb-3"):
+        html.Summary("CP2K results · current frame", style="cursor:pointer;font-weight:600")
+        v.VBtn("Read results", size="small", click=ctrl.cp_inspect_results)
+        html.Pre(
+            "{{ cp_observables || 'Open a CP2K archive with analysis data.' }}",
+            style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;",
+        )
+
+    with html.Details(classes="mb-3"):
         html.Summary("Orbitals and active space", style="cursor:pointer;font-weight:600")
         html.Div(
             "Choose a restricted molecular QVF. Orbital indices refer to its SCF calculation. Recheck the basis and charge before submitting.",
@@ -76,6 +84,10 @@ def controls(v, html, ctrl):
 
 def bind(viewer):
     from vibeviewer.vq_client import backend
+
+    from .observables import bind as bind_results
+
+    bind_results(viewer)
 
     state = viewer.server.state
     for key, value in {

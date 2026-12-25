@@ -579,6 +579,16 @@ FIELDS = [
         run="ENERGY|ENERGY_FORCE",
     ),
     field(
+        "gapw_grid",
+        "GAPW density cube · core resolution depends on cutoff",
+        "CP2K default",
+        ("CP2K default", "TOTAL_DENSITY"),
+        method="Quickstep",
+        electronic="GAPW|GAPW · GTH",
+        run="ENERGY|ENERGY_FORCE",
+        properties="|".join(s for s in OUTPUTS if "density" in s.lower()),
+    ),
+    field(
         "wf_writer",
         "Wavefunction output",
         "Portable",
@@ -800,6 +810,9 @@ FIELDS = [
         method=DIRECT,
         run="MD",
         ensemble="NVT|NPT_I|NPT_F",
+    ),
+    field(
+        "force_history", "Save MD forces for analysis", "Off", ("Off", "On"), method=MM, run="MD"
     ),
     field("steps", "Steps", 10, kind="number", method=DIRECT, run="MD|PINT"),
     field("temp", "Temperature (K)", 300, kind="number", method=DIRECT, run="MD|PINT"),

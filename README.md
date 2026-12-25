@@ -4,13 +4,18 @@
 
 Generate and check CP2K inputs from XYZ coordinates, run MPI/OpenMP jobs and inspect electronic structure results in compatible vibyverse applications. Python 3.12 or later and a separate CP2K installation are required.
 
-## Install 0.14.0
+Use the [results guide](PLUGIN.md#inspect-cp2k-results) for PINT centroid and
+ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
+and active-space diagnostics. These records are also available with
+`vibe-cp2k --observables result.qvf`.
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.14.0)
+## Install 0.15.0
+
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.15.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.14.0/vibe_cp2k-0.14.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.15.0/vibe_cp2k-0.15.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -18,8 +23,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.14.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.14.0/vibe_cp2k-0.14.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.15.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.15.0/vibe_cp2k-0.15.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```

@@ -163,3 +163,36 @@ def sample(reader, section, req, row=None):
             / (n - 1) ** 3
         )
     return grid, field, integral
+
+
+def point_density(reader, sid, xyz):
+    """Sample spherical Gaussian orbital densities at arbitrary Cartesian points."""
+    from .evaluate import Request
+
+    if not reader.has_section(sid) or reader.get_section(sid).kind != "wavefunction.gto":
+        raise ValueError("Choose a Gaussian orbital section")
+    if getattr(reader, "has_edit_overlay", False):
+        raise ValueError("Select the original unedited structure")
+    wf = reader.read_wavefunction_gto(sid)
+    st = reader.read_structure(wf.structure_ref)
+    meta = reader.read_json_member(sid, "mo_metadata")
+    if any(st.pbc) and (
+        meta.get("x_gamma_only") is not True or np.any(meta.get("k_point", [0, 0, 0]))
+    ):
+        raise ValueError("Point sampling requires a complete Gamma-only wavefunction")
+    if meta.get("x_scalar_reference_only") or wf.spin not in ("restricted", "unrestricted"):
+        raise ValueError("A scalar reference cannot represent this spinor state")
+    points = np.asarray(xyz, dtype=float) / BOHR_TO_ANGSTROM
+    if points.ndim != 2 or points.shape[1] != 3 or not points.size or not np.isfinite(points).all():
+        raise ValueError("Supply finite x y z coordinates in angstrom")
+    lattice = np.asarray(st.lattice_vectors) / BOHR_TO_ANGSTROM if any(st.pbc) else np.eye(3)
+    centers = np.asarray([a.position for a in st.atoms]) / BOHR_TO_ANGSTROM
+    channels = list(_channels(wf, Request("density"), None))
+    result = np.zeros(len(points))
+    batch = max(1, min(8192, 1_000_000 // wf.n_ao))
+    for start in range(0, len(points), batch):
+        sl = slice(start, start + batch)
+        ao = _basis(points[sl], wf, centers, lattice, st.pbc, False)[0]
+        for c, occ in channels:
+            result[sl] += np.abs(ao @ c.T) ** 2 @ occ
+    return result

@@ -95,6 +95,12 @@ def collect(inp, log, *, density=False):
         from .reports import final_path
 
         final_path()
+    if run == "PINT":
+        from .pint import polymer
+
+        centroids = polymer(log, project, body)
+        if len(centroids) == 1 and not os.path.lexists(log.with_suffix(".qvf")):
+            log.with_suffix(".qvf").hardlink_to(centroids[0])
     if run not in ("MD", "GEO_OPT", "CELL_OPT", "BAND") and coords:
         primary = log.with_suffix(".qvf")
         if not os.path.lexists(primary):
@@ -111,6 +117,7 @@ def collect(inp, log, *, density=False):
                         folder=folder,
                         source=source,
                         auto=False,
+                        body=body,
                     )
                 primary.hardlink_to(tmp)
     for xyz in sorted(folder.glob(project + "-pos-[0-9]*.xyz")):
@@ -120,7 +127,9 @@ def collect(inp, log, *, density=False):
         if run in ("MD", "GEO_OPT", "CELL_OPT"):
             electronic = bool(re.search(r"(?im)^\s*FILENAME\s+orbitals\b", body))
             if run == "MD" or electronic or run == "CELL_OPT":
-                pack_trajectory(log, xyz, target, density=density, positions_only=not electronic)
+                pack_trajectory(
+                    log, xyz, target, density=density, positions_only=not electronic, body=body
+                )
             else:
                 import_positions(log, xyz, target)
         else:

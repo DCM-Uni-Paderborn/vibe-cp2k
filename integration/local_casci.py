@@ -14,6 +14,28 @@ from vibe_cp2k.generator import build
 from vibe_cp2k.runtime import DATA, ENGINE, SUITE, preflight
 
 
+def reference_phases(a, b):
+    """Align arbitrary real MO signs using only Hamiltonians in these tiny examples."""
+    from itertools import product
+
+    n = len(a["h1"])
+    if n > 8:
+        raise ValueError("Phase enumeration is limited to small regression cases")
+
+    def error(signs):
+        v = np.asarray((1, *signs))
+        p = np.outer(v, v)
+        q = p[:, :, None, None] * p
+        return max(np.max(abs(a["h1"] - p * b["h1"])), np.max(abs(a["eri"] - q * b["eri"])))
+
+    signs = min(product((1, -1), repeat=n - 1), key=error)
+    if error(signs) > 1e-8:
+        raise ValueError("Different active-space Hamiltonians")
+    v = np.asarray((1, *signs))
+    pair = np.outer(v, v)
+    return pair, pair[:, :, None, None] * pair
+
+
 def compare(root, n, indices):
     p = root / f"h{n}"
     p.mkdir(parents=True)
@@ -76,9 +98,10 @@ def compare(root, n, indices):
         energy("calculation.out"), energy("reference.out"), rtol=0, atol=1e-8
     )
     with np.load(p / "casci.npz") as a, np.load(p / "reference.npz") as b:
-        for key in ("energy", "rdm1", "rdm2"):
-            np.testing.assert_allclose(a[key], b[key], atol=1e-7, rtol=0)
-            print(p.name, key, float(np.max(abs(a[key] - b[key]))), flush=True)
+        p2, p4 = reference_phases(a, b)
+        for key, phase in (("energy", 1), ("rdm1", p2), ("rdm2", p4)):
+            np.testing.assert_allclose(a[key], phase * b[key], atol=1e-7, rtol=0)
+            print(p.name, key, float(np.max(abs(a[key] - phase * b[key]))), flush=True)
 
 
 if __name__ == "__main__":

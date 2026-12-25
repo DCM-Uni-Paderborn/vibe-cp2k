@@ -381,7 +381,14 @@ def electronic(o, symbols, axes, charge, mult):
     if "PDOS" in o.properties:
         results.append(section("DOS", "NLUMO 3", section("PDOS", "COMPONENTS T")))
     if "density" in o.properties.lower():
-        results.append(section("E_DENSITY_CUBE", "STRIDE 2 2 2"))
+        total = o.gapw_grid == "TOTAL_DENSITY"
+        results.append(
+            section(
+                "E_DENSITY_CUBE",
+                "DENSITY_INCLUDE TOTAL_DENSITY" if total else "",
+                "STRIDE 1 1 1" if total else "STRIDE 2 2 2",
+            )
+        )
     for name in ("ELF", "Hartree"):
         if name in o.properties:
             key = "ELF_CUBE" if name == "ELF" else "V_HARTREE_CUBE"
@@ -673,6 +680,9 @@ def motion(o, ranks, locked, axes, blocks):
             section(
                 "PRINT",
                 section("TRAJECTORY", "FORMAT XYZ", section("EACH", o.run + " 1")),
+                section("FORCES", "FORMAT XYZ", section("EACH", "MD 1"))
+                if o.run == "MD" and o.force_history == "On"
+                else "",
                 section("CELL ON", section("EACH", o.run + " 1")) if axes != "NONE" else "",
             )
         )

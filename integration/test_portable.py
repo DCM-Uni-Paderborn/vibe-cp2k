@@ -17,6 +17,12 @@ from vibe_cp2k.wavefunction import _kpoint_count
 
 
 class Portable(unittest.TestCase):
+    def test_gapw_grid(self):
+        st = water()
+        opts = {"properties": "Density", "gapw_grid": "TOTAL_DENSITY"}
+        self.assertIn("DENSITY_INCLUDE TOTAL_DENSITY", build(st, opts | {"electronic": "GAPW"}))
+        self.assertNotIn("DENSITY_INCLUDE", build(st, opts | {"electronic": "GPW"}))
+
     def test_partial_images_and_derivatives(self):
         from types import SimpleNamespace
 

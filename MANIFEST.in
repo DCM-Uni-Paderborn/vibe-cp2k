@@ -5,3 +5,4 @@ include integration/ci_cp2k.py integration/reference_fields.py integration/local
 include integration/water_case.py integration/requirements-ci.txt integration/test_desktop.py
 include integration/test_models.py integration/test_cell_api.py integration/test_plugins.py integration/test_portable.py
 include integration/quickstep_series.py
+include integration/roundtrip.py

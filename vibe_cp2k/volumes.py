@@ -268,6 +268,7 @@ def pack(
     folder=None,
     source=None,
     auto=True,
+    body="",
 ):
     """Run inside a fresh vq working directory after successful CP2K execution."""
     folder = folder or log.parent
@@ -280,7 +281,7 @@ def pack(
         and not p.is_symlink()
         and re.fullmatch(
             re.escape(project)
-            + r"-(?:SPINOR_K[0-9]+_[0-9_]+[NXYZ]|WFN_[0-9]+_[0-9]+|ELECTRON_DENSITY|SPIN_DENSITY|ELF_S[0-9]+|v_hartree)-[0-9]+_[0-9]+\.cube",
+            + r"-(?:SPINOR_K[0-9]+_[0-9_]+[NXYZ]|WFN_[0-9]+_[0-9]+|(?:TOTAL_)?ELECTRON_DENSITY|SPIN_DENSITY|ELF_S[0-9]+|v_hartree)-[0-9]+_[0-9]+\.cube",
             p.name,
             re.IGNORECASE,
         )
@@ -303,6 +304,10 @@ def pack(
 
             text = log.read_text(errors="replace")
             added.extend(attach(builder, base, text))
+            from .observables import single
+
+            if single(builder, base, body, folder, text):
+                added.append("cp2k_results")
             from .bloch import MOKP
 
             orbitals = source
@@ -336,6 +341,8 @@ def pack(
             output = Path(work) / f"field{i}.qvf"
             try:
                 label = cube_field(cube, output, "Auto", axes, "CP2K")
+                if "-TOTAL_ELECTRON_DENSITY-" in cube.name:
+                    label = "GAPW total density · finite CP2K grid"
                 if label == "Orbital" or "-SPINOR_" in cube.name:
                     with cube.open() as stream:
                         stream.readline()

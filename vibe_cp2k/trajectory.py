@@ -308,7 +308,7 @@ def _md_summary(log, target):
                 table = False
 
 
-def pack(log, xyz, output, *, density=False, positions_only=False):
+def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
     """Publish a validated, complete archive; keep one electronic frame in RAM."""
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -370,6 +370,10 @@ def pack(log, xyz, output, *, density=False, positions_only=False):
                 validate_archive(dest)
                 output.hardlink_to(dest)
                 return 1
+            if body and not optimization:
+                from .observables import dynamics
+
+                dynamics(builder, body, xyz, steps)
             index = []
             manifest = builder.manifest
             manifest["viewer_defaults"] = {"auto_open": ["trajectory"]}
