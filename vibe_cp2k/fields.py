@@ -152,6 +152,15 @@ FIELDS = [
         electronic=GRIDS,
     ),
     field(
+        "of_functional",
+        "Orbital-free XC · requires local pseudopotentials",
+        "Custom",
+        ("Custom", "TF + Dirac exchange"),
+        method="Quickstep",
+        electronic="OFGPW",
+        xc="Custom XC",
+    ),
+    field(
         "xc_block",
         "Contents of &XC · include &XC_FUNCTIONAL",
         kind="area",
@@ -803,6 +812,15 @@ FIELDS = [
     field("mix_fraction", "First component weight", "0.5", method="MIXED"),
     field("embed_source", "Native EMBED input", kind="area", method="EMBED"),
     field("embed_indices", "Ordered subsystem atom lists · JSON", kind="area", method="EMBED"),
+    field(
+        "minimal_orbitals",
+        "Molecular orbital and population tables",
+        "Off",
+        ("Off", "On"),
+        method="Quickstep",
+        run="ENERGY|ENERGY_FORCE",
+        electronic="|".join((*NDDO, "DFTB", *XTB)),
+    ),
     field("qm_atoms", "QM atoms · 1-based indices or ranges", method="QMMM"),
     field("qm_charge", "QM charge", 0, kind="number", method="QMMM"),
     field("qm_mult", "QM multiplicity", 1, kind="number", method="QMMM"),
@@ -979,7 +997,7 @@ def installed_fields():
                     {
                         "GAPW": "All-electron preset with POTENTIAL ALL. Check the basis for every element.",
                         "GAPW · GTH": "GAPW with GTH pseudopotentials.",
-                        "OFGPW": "Experimental orbital-free method. Requires a system-specific kinetic functional and local potentials. No validated preset.",
+                        "OFGPW": "Experimental orbital-free method. Requires a system-specific kinetic functional and local potentials. Under Custom XC, TF + Dirac exchange is available for testing only.",
                     }
                 )
             if key == "method":

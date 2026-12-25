@@ -113,6 +113,17 @@ def single(builder, base, body, folder, text, project="calculation"):
     report, groups = model(builder, body, folder)
     if not report:
         values = excited(text)
+        if re.search(r"(?im)^\s*METHOD\s+OFGPW\s*$", body):
+            from .levels import orbital_free
+
+            values.update(orbital_free(text))
+        if re.search(
+            r"(?im)^\s*METHOD\s+(?:SIRIUS|DFTB|XTB|PM[36](?:-FM)?|AM1|MNDO[D]?|RM1|PDG|PNNL)\s*$",
+            body,
+        ):
+            from .levels import levels
+
+            values.update(levels(text))
         if "# vibe-cp2k MOM =" in body:
             from .delta_scf import report_mom
 
@@ -165,6 +176,9 @@ def lines(report, frame=0):
                         )
                 for tr in s["transitions"][:4]:
                     out.append(f"    {tr['occupied']} → {tr['virtual']}   {tr['amplitude']:+.5g}")
+            continue
+        if name == "mo_coefficients":
+            out.append(f"MO coefficient matrix · {len(value)} AOs × {len(value[0])} orbitals")
             continue
         if name == "gw_levels":
             for r in value[:100]:

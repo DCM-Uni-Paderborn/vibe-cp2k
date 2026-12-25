@@ -235,6 +235,18 @@ def electronic(o, symbols, axes, charge, mult):
                     "Choose one occupied and one virtual UKS orbital in the selected spin channel"
                 )
     wf = methods.correlation(o, axes)
+    if o.electronic == "OFGPW" and o.of_functional == "TF + Dirac exchange":
+        if (
+            o.xc_block
+            or o.correlation != "None"
+            or o.spin == "UKS"
+            or mult != 1
+            or o.active != "Off"
+        ):
+            raise ValueError(
+                "Choose only one orbital-free functional, restricted spin and no orbital correlation"
+            )
+        o.xc_block = section("XC_FUNCTIONAL", section("LDA_K_TF"), section("LDA_X"))
     functional = o.xc_block or section("XC_FUNCTIONAL " + o.xc)
     if o.correlation == "RI-MP2" or o.active != "Off":
         functional = section("XC_FUNCTIONAL NONE") + "\n" + section("HF", "FRACTION 1.0")

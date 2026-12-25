@@ -331,3 +331,18 @@ component. The main and component Cartesian coordinates and simple
 cells are replaced. Preserve every fragment mapping and subsystem order.
 A single-point report lists the evaluations in each replica log in
 execution order. Repeated evaluations need not be distinct subsystems.
+
+### Minimal bases and orbital-free calculations
+
+For isolated, restricted molecular single points enable the minimal-basis
+orbital option to print all available MOs and populations. QVF records the
+real coefficient matrix and its atom map, occupations and eigenvalues. Mayer
+orders require a complete, well-conditioned matrix and an independent match
+of its diagonal populations to the printed table. AO radial functions are
+still required for real-space fields.
+
+For OFGPW choose Custom XC and a kinetic functional. The TF + Dirac
+exchange example requires a blank XC block and appropriate local potentials.
+It is an experimental input, with no transferability or convergence guarantee.
+The results panel reports integrated charges and energy components, not
+orbital plots. For SIRIUS it shows the gap and free energy when printed.

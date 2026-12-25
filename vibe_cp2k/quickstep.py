@@ -221,6 +221,26 @@ def tight_binding(o, symbols, axes, common):
             )
             guess = "MOPAC"
     scf = scf_section(o, guess)
+    if o.minimal_orbitals == "On":
+        if periodic or "UKS T" in common or o.scf not in ("Auto", "Diagonalization") or o.extra_dft:
+            raise ValueError(
+                "Select an isolated closed shell with diagonalization and no extra DFT block"
+            )
+        scf = scf.replace("&END SCF", "  ADDED_MOS -1\n&END SCF")
+        common.append(
+            section(
+                "PRINT",
+                section("MULLIKEN ON"),
+                section(
+                    "MO ON",
+                    "EIGENVALUES T",
+                    "EIGENVECTORS T",
+                    "OCCUPATION_NUMBERS T",
+                    "NDIGITS 10",
+                    section("EACH", "QS_SCF 0"),
+                ),
+            )
+        )
     return section(
         "DFT", *common, section("QS", "METHOD " + method, qs), poisson, scf, o.extra_dft
     ), ""
