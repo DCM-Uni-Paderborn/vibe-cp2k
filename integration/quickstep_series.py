@@ -131,6 +131,19 @@ def main():
         run_cp2k(restart, 1, 1)
         assert join([folder / xyz, restart / xyz], root / "joined.qvf") == 5
         check_series(root / "joined.qvf", 5)
+        from vibe_cp2k.archive import validate_archive
+        from vibe_cp2k.mdopen import load
+
+        validate_archive(root / "joined.qvf")
+        with load(root / "joined.qvf") as disk, QVFReader(root / "joined.qvf") as full:
+            for i in (0, 4, 2, 3):
+                a = resolve(disk, disk.get_section("trajectory"), i)
+                b = resolve(full, full.get_section("trajectory"), i)
+                for key in ("density", "elf", "mo"):
+                    req = Request(key, 8)
+                    np.testing.assert_array_equal(
+                        evaluate(disk, a, req)[1], evaluate(full, b, req)[1]
+                    )
         try:
             join([folder / xyz, folder / xyz], root / "bad.qvf")
         except ValueError as exc:

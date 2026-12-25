@@ -77,7 +77,7 @@ def engine():
 
     from vibeviewer.engine_plugins import EnginePanel
 
-    from .editor import script
+    from .mdopen import script
     from .viewer import bind
 
     return EnginePanel(
@@ -159,10 +159,11 @@ def _sample(reader, section, request, tracked):
 def fields():
     from vibeviewer.engine_plugins import FieldProvider
 
-    from . import field_panel, series_panel, volumes
+    from . import field_panel, mdopen, series_panel, volumes
 
     def bind(viewer):
         field_panel.bind(viewer)
+        mdopen.bind(viewer)
         viewer.ctrl.set("scalar_open")(lambda: volumes.open_cube(viewer))
 
     return FieldProvider(

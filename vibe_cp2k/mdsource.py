@@ -2,13 +2,15 @@
 
 import hashlib
 import math
+import sqlite3
 from contextlib import ExitStack, contextmanager
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
 import ijson
 import numpy as np
 
 from .dynamics import array
+from .zipindex import IndexedZip
 
 VECTORS = {"velocities": "x_velocities_A_fs", "forces": "x_forces_Ha_bohr"}
 
@@ -34,11 +36,17 @@ class Checked:
             raise ValueError(f"Incorrect SHA-256 for {self.member['path']}")
 
 
-def manifest(stream):
+def manifest(stream, flags=None):
     # An MD manifest may itself have one x_cp2k_steps entry per frame.
     sections = {}
     version = order = None
     for path, event, val in ijson.parse(stream):
+        if (
+            flags is not None
+            and path == "sections.item.x_wavefunction_frames"
+            and event == "start_array"
+        ):
+            flags.add("orbitals")
         if path == "qvf_version":
             version = val
         elif path == "byte_order":
@@ -82,11 +90,13 @@ def manifest(stream):
 class QVFSource:
     def __init__(self, archive):
         self.archive = archive
-        names = archive.namelist()
-        if len(set(names)) != len(names):
-            raise ValueError("Duplicate QVF member path")
+        if not isinstance(archive, IndexedZip):
+            names = archive.namelist()
+            if len(set(names)) != len(names):
+                raise ValueError("Duplicate QVF member path")
         with archive.open("manifest.json") as f:
-            self.sections = manifest(f)
+            self.flags = set()
+            self.sections = manifest(f, self.flags)
         traj = self.sections["trajectory"]
         atoms, periodic, lattice = [], [], []
         with self.open(self.sections["structure"]["structure"]) as f:
@@ -195,7 +205,7 @@ class QVFSource:
 
 
 @contextmanager
-def source(path, **options):
+def source(path, *, scratch=None, **options):
     try:
         if path.suffix.lower() == ".xyz":
             from .xmol import XMOLSource
@@ -204,7 +214,7 @@ def source(path, **options):
         else:
             if options:
                 raise ValueError("Cell and companion file settings apply only to CP2K XYZ")
-            with ZipFile(path) as archive:
+            with IndexedZip(path, scratch=scratch) as archive:
                 yield QVFSource(archive)
-    except (BadZipFile, ijson.JSONError, KeyError, IndexError, TypeError) as exc:
+    except (BadZipFile, sqlite3.Error, ijson.JSONError, KeyError, IndexError, TypeError) as exc:
         raise ValueError(f"Invalid trajectory data or settings: {exc}") from exc

@@ -24,6 +24,39 @@ from vibe_cp2k.volumes import cube_field
 
 
 class Desktop(unittest.TestCase):
+    def test_regular_import(self):
+        import base64
+
+        from vibe_cp2k.mdopen import Transfer, load
+
+        raw = b"1\n i = 0, time = 0, E = 0\n H 0 0 0\n1\n i = 1, time = 1, E = 0\n H 1 0 0\n"
+        with TemporaryDirectory() as work:
+            path = Path(work) / "short.xyz"
+            path.write_bytes(raw)
+            with load(path) as reader:
+                self.assertEqual(reader.source_path, path.resolve())
+                self.assertEqual(reader.arrays["coords"][1, 0, 0], 1)
+            path.write_text("1\nStructure\nH 0 0 0\n")
+            self.assertIsNone(load(path))
+        task = Transfer()
+        with self.assertRaises(ValueError):
+            task.start("../outside.qvf", 1)
+        task.start("water.xyz", len(raw))
+        file = task.path
+        try:
+            task.append(0, base64.b64encode(raw[:7]).decode())
+            with self.assertRaises(ValueError):
+                task.append(0, "AAAA")
+            with self.assertRaises(ValueError):
+                task.finish()
+            task.append(7, base64.b64encode(raw[7:]).decode())
+            with task.finish() as reader:
+                self.assertEqual(file.read_bytes(), raw)
+                self.assertEqual(reader.arrays["coords"][-1, 0, 0], 1)
+            self.assertFalse(file.exists())
+        finally:
+            task.cancel()
+
     def test_playback_launch(self):
         from unittest.mock import patch
 

@@ -110,6 +110,84 @@ class Streaming(unittest.TestCase):
                 join([a, b], out)
             self.assertEqual(stream_md(out, points=4)["frames_1based"][-1], len(x))
 
+    def test_orbital_restart(self):
+        from vibe_cp2k.zipindex import IndexedZip
+
+        def segment(path, start, broken=None):
+            xyz = np.arange(start, start + 3)[:, None, None] * np.ones((3, 4, 3))
+            cell = np.tile(np.eye(3), (3, 1, 1))
+            base = path.with_suffix(".base")
+            archive(base, xyz, cell, xyz, start=start)
+            with ZipFile(base) as src, ZipFile(path, "w", compression=ZIP_DEFLATED) as z:
+                m = json.loads(src.read("manifest.json"))
+                for name in src.namelist():
+                    if name != "manifest.json":
+                        z.writestr(name, src.read(name))
+                links = []
+                m["sections"][1]["x_wavefunction_frames"] = links
+                for i, coords in enumerate(xyz):
+                    step = start + i
+                    gid, sid = f"geometry_{step}", f"wf_{step}"
+                    links.append({"step": step, "structure": gid, "wavefunction": sid})
+                    if i == 1 and broken == "geometry":
+                        coords[0, 0] += 1
+                    st = {
+                        "atoms": [
+                            {"symbol": k, "position": v.tolist()}
+                            for k, v in zip("HOHO", coords, strict=True)
+                        ],
+                        "pbc": [True] * 3,
+                        "lattice_vectors": np.eye(3).tolist(),
+                    }
+                    for key, kind, role, data in [
+                        (gid, "structure", "structure", st),
+                        (sid, "wavefunction.gto", "mo_metadata", {"segment": start}),
+                    ]:
+                        raw = json.dumps(data).encode()
+                        name = f"sections/{key}/{role}.json"
+                        z.writestr(name, raw)
+                        member = {
+                            "path": name,
+                            "format": "json",
+                            "sha256": hashlib.sha256(raw).hexdigest(),
+                        }
+                        section = {
+                            "id": key,
+                            "kind": kind,
+                            "members": {role: member},
+                            "x_trajectory_frame": i,
+                        }
+                        if key == sid:
+                            section["structure_ref"] = gid
+                            if broken == "hash" and i == 0:
+                                member["sha256"] = "0" * 64
+                            if broken == "ref" and i == 2:
+                                section["structure_ref"] = f"geometry_{step - 1}"
+                        m["sections"].append(section)
+                z.writestr("manifest.json", json.dumps(m))
+
+        with tempfile.TemporaryDirectory() as work:
+            a, b, out = [Path(work) / (k + ".qvf") for k in ("a", "b", "joined")]
+            segment(a, 0)
+            for problem in ("geometry", "ref", "hash"):
+                segment(b, 2, problem)
+                with self.assertRaises(ValueError):
+                    join([a, b], out)
+                self.assertFalse(out.exists())
+            segment(b, 2)
+            self.assertEqual(join([a, b], out), 5)
+            with IndexedZip(out) as z:
+                m = json.loads(z.read("manifest.json"))
+                self.assertEqual(
+                    [link["step"] for link in m["sections"][1]["x_wavefunction_frames"]],
+                    list(range(5)),
+                )
+                self.assertEqual(
+                    [sec["x_trajectory_frame"] for sec in m["sections"][3:]],
+                    [i // 2 for i in range(10)],
+                )
+                self.assertEqual(json.loads(z.read("sections/wf_2/mo_metadata.json"))["segment"], 0)
+
     def test_restart_rejections(self):
         with tempfile.TemporaryDirectory() as work:
             a, b, out = [Path(work) / (k + ".qvf") for k in ("a", "b", "joined")]

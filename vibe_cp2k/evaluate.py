@@ -88,7 +88,7 @@ class Request:
 
 
 def frames(section):
-    return (
+    return getattr(section, "_cp2k_links", None) or (
         (section.model_extra or {}).get("x_wavefunction_frames", [])
         if section.kind == "trajectory"
         else []
@@ -159,6 +159,8 @@ def supported_fields(reader, section, frame=None):
         links = frames(section)
         if not links:
             return ()
+        if frame is None and getattr(section, "_cp2k_links", None):
+            frame = 0
         if frame is not None:
             return supported_fields(reader, resolve(reader, section, frame))
         kinds = set()

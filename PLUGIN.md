@@ -1,10 +1,10 @@
-# vibe-cp2k 0.20.0
+# vibe-cp2k 0.21.0
 
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.20.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.21.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -333,7 +333,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.20.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.21.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -357,12 +357,23 @@ Custom MM. A plain XYZ file lacks the required connection table.
 
 ### Large MD trajectories
 
-In Viewer open **Trajectory and convergence**, enable **Large trajectory ·
-stream from disk** and enter the absolute path to the QVF or CP2K position
-XYZ. For variable cells supply the matching CP2K `.cell` file with XYZ.
-Choose **Open for playback**. Use the regular slider and play controls.
-The panel shows the frame number, time, potential energy and cell volume
-when available. You can also launch a local Viewer directly.
+In a Viewer with `viewer_panel` and `viewer_fields` enabled, choose **Open a
+file from disk**. Enter a single local path or click **Browse chemistry
+file**. Timed CP2K XYZ trajectories and CP2K MD QVF archives open with
+disk-backed playback. The regular slider and play buttons work as usual.
+The CP2K panel shows frame number, time, potential energy and cell volume
+when available. Electronic trajectories also support field evaluation
+at a selected frame. Orbitals are read from the original archive on demand.
+
+The path field avoids copying a local file and picks up a matching
+`PROJECT-N.cell` beside `PROJECT-pos-N.xyz`. The browser picker sends
+QVF and XYZ files in acknowledged blocks of at most 384 KiB. It only has
+access to the selected file. For an explicit cell, velocity or force
+file use **Trajectory and convergence → Large trajectory · stream from
+disk → Open for playback**. The same panel can run an analysis without
+loading the file into a scene.
+
+For a Viewer without the plugin registries, start geometry playback directly.
 
 ~~~sh
 vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf
@@ -378,9 +389,13 @@ temporary geometry archive for direct frame access. Allow roughly
 `8 × frames × (3 × atoms + 2)` bytes on disk plus 72 bytes per frame for cells.
 Set `VIBE_CP2K_CACHE` to choose the scratch directory. The cache is released
 when its reader closes. Keep the original in place for streaming analysis.
-The regular File → Open command still uses the full reader. Use that reader
-for edits, electronic sections and operations on complete arrays. The
-playback cache contains geometry only.
+An upload also needs space for a temporary copy of the input. Electronic
+archives require an on-disk index for ZIP entries, frame links and section
+descriptors. The displayed geometry is a temporary view. Keep the original
+for exporting the complete calculation. Set `VIBE_CP2K_NATIVE_OPEN=1` before
+starting Viewer to restore its full reader for editing and bulk operations.
+Directory and glob searches, file drops and native startup-file handling
+remain with the host and can require more memory.
 
 The join accepts two or more original CP2K MD QVF segments in order. At
 each boundary it keeps one copy of a repeated step after comparing time,
@@ -390,14 +405,21 @@ interval. Gaps, mismatched models, changed atom order, incompatible saved
 columns, edited archives and failed checksums stop the join. A new
 destination is required.
 
-Ordinary MD joins scan the inputs in blocks and use temporary disk space
-beside the destination for JSON columns, a segment list and the new ZIP64
-archive. Keep the input files accessible until the join completes. The
-reader checks member lengths and hashes before publishing. The working
-memory for joining and playback is independent of frame count at fixed
-atom count, block size, observables and archive member count. Full QVF
-validation and trajectories with separate orbital sections per frame can
-still use memory proportional to trajectory length.
+For electronic MD, both segments must include the same boundary frame.
+The join keeps the first copy and checks the second, including its hashes.
+It checks each linked structure against the coordinates and periodic cell,
+preserves wavefunction and extension members and adjusts the zero-based
+frame indices. A missing link, mixed representations or conflicting names
+stop the join. Electronic continuity of the states still requires physical
+assessment. The join does not rotate orbitals.
+
+The join uses temporary disk space beside the destination for metadata,
+SQLite indices and the new ZIP64 archive. Keep the inputs accessible until
+the command finishes. At fixed atom count, block size, observables and
+per-frame payload, working memory for import and joining is independent
+of trajectory length. Field calculations also need memory for a single
+electronic frame and its grid. The general QVF validator can still require
+memory proportional to archive size.
 
 ### Streaming MD analysis
 
@@ -439,10 +461,9 @@ The XYZ reader also supports `step` and `time_fs`.
 * At fixed atom count, `block` (default 64), delay range, plot points and
   RDF bins, workspace is independent of trajectory length. The reader
   checks the hashes of consumed QVF members, including data outside the
-  selected interval. ZIP indexing still scales with the number of archive
-  members. Use ordinary MD archives for this bound. Archives containing
-  separate orbital sections per step, full imports and validation of complete
-  archives can require additional memory.
+  selected interval. The ZIP index uses temporary disk space.
+  Full imports with the native reader and validation of complete archives
+  can require additional memory.
 
 ## PINT and i-PI
 

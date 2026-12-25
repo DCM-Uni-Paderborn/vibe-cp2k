@@ -9,15 +9,18 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.20.0
+## New in 0.21.0
 
-* [Disk-backed playback](PLUGIN.md#large-md-trajectories) brings compressed
-  MD archives and CP2K position histories into the Viewer frame controls.
-  Run `vibe-cp2k --view-md joined.qvf` or select **Large trajectory · stream
-  from disk** under **Trajectory and convergence**.
-* `--join-restarts` checks and combines ordinary CP2K MD segments with
-  bounded memory. It retains forces, velocities, cells and observables,
-  including tensor histories. Only the base package is needed for this join.
+* [File → Open](PLUGIN.md#large-md-trajectories) now uses disk-backed
+  playback automatically for CP2K MD QVF archives and timed CP2K XYZ
+  trajectories in a Viewer with engine and field plugins. The browser
+  sends one chunk at a time. The ordinary path field reads files locally.
+* `--join-restarts` also streams trajectories with separate orbital sections
+  per frame. The plugin indexes the ZIP directory, electronic sections and
+  frame references on disk. Select any frame to evaluate its orbitals,
+  density or ELF. No additional package is required for joining.
+* For Viewer versions without the panel registry, run
+  `vibe-cp2k --view-md joined.qvf` for direct geometry playback.
 
 ## Also available
 
@@ -43,13 +46,13 @@ and active-space diagnostics. These records are also available with
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.20.0
+## Install 0.21.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.20.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.21.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.20.0/vibe_cp2k-0.20.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.21.0/vibe_cp2k-0.21.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -57,8 +60,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.20.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.20.0/vibe_cp2k-0.20.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.21.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.21.0/vibe_cp2k-0.21.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -67,7 +70,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.20.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.21.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 0.8.14 and Viewer 4.1.9 support input generation. Use
@@ -156,8 +159,9 @@ Join consecutive MD segments in chronological order. Ordinary segments may
 share a boundary frame or continue from a verified checkpoint. See the
 [restart checks](PLUGIN.md#large-md-trajectories). For separate electronic
 sections at every step, each pair must share exactly one frame with matching
-coordinates, cell and time. The electronic merger keeps the earlier orbitals
-and still needs memory for the coordinate histories and orbital index.
+coordinates, cell, energy and time. The join retains the earlier copy of
+the orbitals at this step. Both the geometry and electronic histories
+are assembled in bounded memory.
 
 ```sh
 vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf

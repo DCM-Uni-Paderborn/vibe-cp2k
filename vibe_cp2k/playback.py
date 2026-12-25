@@ -6,9 +6,10 @@ import operator
 import shutil
 import struct
 import tempfile
+from contextlib import ExitStack, contextmanager
 from importlib.metadata import version
 from pathlib import Path
-from threading import Lock
+from threading import Lock, local
 from zipfile import ZipFile
 
 import numpy as np
@@ -159,7 +160,7 @@ def _index(src, folder, xyz):
 
 
 class PlaybackReader(QVFReader):
-    """Read-only geometry view. The original remains the analysis source."""
+    """Indexed geometry and on-demand electronic frames from the original archive."""
 
     def __init__(self, path, *, block=64, **files):
         from .schema import CACHE
@@ -171,17 +172,34 @@ class PlaybackReader(QVFReader):
         self.md_block = block
         self._handles = []
         self._opened = False
+        self.links = None
+        self._current = local()
+        self._resources = ExitStack()
+        self._leases = 0
+        self._closing = False
         CACHE.mkdir(parents=True, exist_ok=True)
         self._work = tempfile.TemporaryDirectory(dir=CACHE, prefix="playback-")
         folder = Path(self._work.name)
         geometry = folder / (self.md_path.stem + "-playback.qvf")
         try:
-            with source(self.md_path, **files) as src:
-                offsets = _geometry(src, geometry, block)
-                _index(src, folder, self.md_path.suffix.lower() == ".xyz")
-                n = src.n
+            src = self._resources.enter_context(source(self.md_path, scratch=folder, **files))
+            offsets = _geometry(src, geometry, block)
+            _index(src, folder, self.md_path.suffix.lower() == ".xyz")
+            n = src.n
+            if "orbitals" in getattr(src, "flags", ()):
+                from .orbital_index import Links, index
+
+                root, _, count = index(src.archive, contiguous=False)
+                if count != n:
+                    raise ValueError("Inconsistent orbital and trajectory lengths")
+                self.links = Links(src.archive, root, n)
+            else:
+                self._resources.close()
             self._opened = True
             super().__init__(geometry)
+            if self.links:
+                # A non-serialized attribute keeps the JSON model compact.
+                object.__setattr__(self.get_section("trajectory"), "_cp2k_links", self.links)
             self.arrays = {}
             for key, (offset, shape) in offsets.items():
                 handle = geometry.open("rb")
@@ -195,6 +213,49 @@ class PlaybackReader(QVFReader):
         except BaseException:
             self.close()
             raise
+
+    def _frame_reader(self, sid):
+        if not self.links or sid in (None, "structure", "trajectory"):
+            return None
+        i = self.links.frame(sid)
+        if i is None:
+            return None
+        if getattr(self._current, "index", None) != i:
+            reader = self.links.reader(i)
+            old = getattr(self._current, "reader", None)
+            self._current.reader = reader
+            self._current.index = i
+            if old:
+                old.close()
+        return self._current.reader
+
+    def get_section(self, section_id):
+        return (self._frame_reader(section_id) or super()).get_section(section_id)
+
+    def has_section(self, section_id):
+        return super().has_section(section_id) or bool(
+            self.links and self.links.frame(section_id) is not None
+        )
+
+    def read_structure(self, section_id=None, *, apply_edits=True):
+        return (self._frame_reader(section_id) or super()).read_structure(
+            section_id, apply_edits=apply_edits
+        )
+
+    def named_structure_ref(self, section_id):
+        return (self._frame_reader(section_id) or super()).named_structure_ref(section_id)
+
+    def read_json_member(self, section_id, member_name):
+        return (self._frame_reader(section_id) or super()).read_json_member(section_id, member_name)
+
+    def read_wavefunction_gto(self, section_id):
+        return (self._frame_reader(section_id) or super()).read_wavefunction_gto(section_id)
+
+    def read_wavefunction_bloch(self, section_id):
+        return (self._frame_reader(section_id) or super()).read_wavefunction_bloch(section_id)
+
+    def drop_cached(self, section_id):
+        return (self._frame_reader(section_id) or super()).drop_cached(section_id)
 
     def read_trajectory(self, section_id):
         if section_id != "trajectory":
@@ -210,7 +271,9 @@ class PlaybackReader(QVFReader):
             and member_name in self.arrays
         ):
             return self.arrays[member_name]
-        return super().read_binary_member(section_id, member_name)
+        return (self._frame_reader(section_id) or super()).read_binary_member(
+            section_id, member_name
+        )
 
     def frame_label(self, i):
         parts = [f"{self.md_path.name} · frame {i + 1}/{len(self.arrays['coords'])}"]
@@ -224,13 +287,33 @@ class PlaybackReader(QVFReader):
             parts.append(f"{volume:.8g} Å³")
         return " · ".join(parts)
 
+    @contextmanager
+    def field_source(self):
+        # A field worker can finish after the user switches documents.
+        self._leases += 1
+        try:
+            yield self
+        finally:
+            self._leases -= 1
+            if self._closing:
+                self.close()
+
     def close(self):
+        if self._leases:
+            self._closing = True
+            return
+        if getattr(self._current, "reader", None):
+            self._current.reader.close()
+        self._current = local()
+        self._resources.close()
         for handle in self._handles:
             handle.close()
         if self._opened:
             self._opened = False
             super().close()
         self._work.cleanup()
+        if getattr(self, "upload", None):
+            self.upload.cleanup()
 
 
 def view(path, settings, port):

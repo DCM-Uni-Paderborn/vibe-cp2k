@@ -3,45 +3,30 @@
 import hashlib
 import json
 import shutil
+import sqlite3
 import tempfile
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from uuid import uuid4
-from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
+from zipfile import ZIP_DEFLATED, BadZipFile
 
 import ijson
 import numpy as np
 
+from . import orbital_index
 from .dynamics import array, cell_metrics
 from .mdsource import VECTORS, Checked, QVFSource
+from .orbital_index import encoded
+from .zipindex import IndexedZip
 
 TRAJ = "trajectory"
 REPORT = "cp2k_results"
 
 
-def encoded(obj):
-    return json.dumps(obj, allow_nan=False, separators=(",", ":")).encode()
-
-
 def header(archive):
     """Keep the small header, reducing the step list to a checked range."""
-    builder = ijson.ObjectBuilder()
-    first = None
-    count = 0
-    with archive.open("manifest.json") as f:
-        for path, event, val in ijson.parse(f, use_float=True):
-            if path == "sections.item.x_wavefunction_frames":
-                raise ValueError("Cannot mix electronic and ordinary MD archives")
-            if path == "sections.item.x_cp2k_steps.item":
-                if first is None:
-                    first = val
-                if type(val) is not int or val != first + count:
-                    raise ValueError("Expected contiguous CP2K MD frames")
-                count += 1
-            else:
-                builder.event(event, val)
-    root = builder.value
+    root, first, count = orbital_index.index(archive)
     sections = {s["id"]: s for s in root["sections"]}
     kinds = {"structure": "structure", TRAJ: TRAJ, REPORT: "x_cp2k.analysis"}
     if len(sections) != len(root["sections"]) or any(
@@ -79,7 +64,12 @@ def header(archive):
             ):
                 raise ValueError("Invalid or duplicate restart member")
             names.add(name)
-    if names != set(archive.namelist()):
+    for name in names:
+        if not archive.db.execute(
+            "UPDATE entry SET used=1 WHERE name=? AND used=0", (name,)
+        ).rowcount:
+            raise ValueError("Missing or repeated MD member")
+    if archive.db.execute("SELECT 1 FROM entry WHERE used=0 LIMIT 1").fetchone():
         raise ValueError("Join original MD archives before editing")
     return root, sections, first, count
 
@@ -172,7 +162,11 @@ def endpoints(src):
     if src.static is not None:
         cell_metrics(src.static[None])
     block = min(256, max(2, 65536 // len(src.symbols)))
+    offset = 0
     for batch in src.batches(list(src.members), 0, src.n, block):
+        if "orbitals" in src.flags:
+            orbital_index.check_geometry(src, batch, offset)
+        offset += len(batch["coords"])
         times = batch["times"]
         if np.any(np.diff(times) <= 0) or (end and times[0] <= end["times"]):
             raise ValueError("Expected increasing MD times")
@@ -208,12 +202,12 @@ def boundary(previous, first, traj, start, dt):
     return 1
 
 
-def prepare(sources, folder, columns):
+def prepare(sources, folder, columns, output):
     previous = signature = None
     total = 0
     with (folder / "plan").open("xb") as plan:
         for path in sources:
-            with ZipFile(path) as archive:
+            with IndexedZip(path, scratch=folder) as archive:
                 root, sections, first, n = header(archive)
                 src = QVFSource(archive)
                 if src.n != n:
@@ -226,7 +220,11 @@ def prepare(sources, folder, columns):
                 ):
                     raise ValueError("Invalid structure")
                 traj = sections[TRAJ]
+                kind = (
+                    orbital_index.parts(archive, 0)[2] if "x_wavefunction_frames" in traj else None
+                )
                 layout = (
+                    kind,
                     src.symbols.tolist(),
                     src.pbc,
                     {k: v["dtype"] for k, v in src.members.items()},
@@ -239,6 +237,10 @@ def prepare(sources, folder, columns):
                     raise ValueError("Restart atoms, cells or member layouts differ")
                 start, end, dt = endpoints(src)
                 skip = boundary(previous, first, traj, start, dt)
+                if kind:
+                    if previous is not None and not skip:
+                        raise ValueError("Electronic segments must share one boundary frame")
+                    orbital_index.append(archive, output, folder, total, skip, n, kind)
                 static, fields = {}, {}
                 for section in (TRAJ, REPORT):
                     if section in sections:
@@ -259,7 +261,7 @@ def prepare(sources, folder, columns):
     traj.pop("x_cp2k_previous", None)
     if predecessor:
         traj["x_cp2k_previous"] = predecessor
-    traj["label"] = f"CP2K MD · {total} frames"
+    traj["label"] = f"CP2K MD · {total} " + ("wavefunctions" if kind else "frames")
     static[TRAJ]["n_frames"] = total
     root["metadata"] = {
         "created_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -290,7 +292,7 @@ def binary(folder, out, role):
         for row in plan:
             path, skip, members = json.loads(row)
             m = members[role]
-            with ZipFile(path) as src, src.open(m["path"]) as data:
+            with IndexedZip(path, scratch=folder) as src, src.open(m["path"]) as data:
                 checked = Checked(data, m)
                 if skip:
                     stride = src.getinfo(m["path"]).file_size // m["shape"][0]
@@ -313,38 +315,49 @@ def write_metadata(out, static, columns):
     out.write(b"}")
 
 
-def write_archive(dest, folder, root, sections, structure, static, steps, columns):
-    with ZipFile(dest, "x", compression=ZIP_DEFLATED, compresslevel=2) as z:
-        for key, sec in sections.items():
-            for name, m in sec["members"].items():
-                with z.open(m["path"], "w", force_zip64=True) as f:
-                    out = Sink(f)
-                    if key == "structure":
-                        out.write(encoded(structure))
-                    elif name == "metadata":
-                        write_metadata(out, static[key], columns[key])
-                    else:
-                        role = next((k for k, v in VECTORS.items() if v == name), name)
-                        binary(folder, out, role)
-                        m["shape"][0] = len(steps)
-                    m["sha256"] = out.digest.hexdigest()
-        with z.open("manifest.json", "w", force_zip64=True) as f:
-            root.pop("sections")
-            f.write(encoded(root)[:-1] + b',"sections":[')
-            for i, (key, sec) in enumerate(sections.items()):
-                if i:
-                    f.write(b",")
-                if key != TRAJ:
-                    f.write(encoded(sec))
-                    continue
-                sec.pop("x_cp2k_steps")
+def write_archive(z, folder, root, sections, structure, static, steps, columns):
+    for key, sec in sections.items():
+        for name, m in sec["members"].items():
+            if m["path"] in z.NameToInfo:
+                raise ValueError("Duplicate trajectory member")
+            with z.open(m["path"], "w", force_zip64=True) as f:
+                out = Sink(f)
+                if key == "structure":
+                    out.write(encoded(structure))
+                elif name == "metadata":
+                    write_metadata(out, static[key], columns[key])
+                else:
+                    role = next((k for k, v in VECTORS.items() if v == name), name)
+                    binary(folder, out, role)
+                    m["shape"][0] = len(steps)
+                m["sha256"] = out.digest.hexdigest()
+    with z.open("manifest.json", "w", force_zip64=True) as f:
+        root.pop("sections")
+        f.write(encoded(root)[:-1] + b',"sections":[')
+        for i, (key, sec) in enumerate(sections.items()):
+            if i:
+                f.write(b",")
+            if key != TRAJ:
+                f.write(encoded(sec))
+                continue
+            sec.pop("x_cp2k_steps")
+            if "x_wavefunction_frames" in sec:
+                sec.pop("x_wavefunction_frames")
+                f.write(encoded(sec)[:-1] + b',"x_wavefunction_frames":[')
+                with (folder / "links").open("rb") as links:
+                    shutil.copyfileobj(links, f)
+                f.write(b'],"x_cp2k_steps":[')
+            else:
                 f.write(encoded(sec)[:-1] + b',"x_cp2k_steps":[')
-                for j in range(0, len(steps), 4096):
-                    if j:
-                        f.write(b",")
-                    f.write(encoded(list(steps[j : j + 4096]))[1:-1])
-                f.write(b"]}")
+            for j in range(0, len(steps), 4096):
+                if j:
+                    f.write(b",")
+                f.write(encoded(list(steps[j : j + 4096]))[1:-1])
             f.write(b"]}")
+        if (folder / "parts").exists():
+            with (folder / "parts").open("rb") as rows:
+                shutil.copyfileobj(rows, f)
+        f.write(b"]}")
 
 
 def join_md(sources, output):
@@ -353,13 +366,21 @@ def join_md(sources, output):
             folder = Path(tmp)
             dest = folder / "joined.qvf"
             columns = {}
-            root, sections, structure, static, steps = prepare(sources, folder, columns)
-            write_archive(dest, folder, root, sections, structure, static, steps, columns)
-            with ZipFile(dest) as z:
+            with IndexedZip(
+                dest, "x", scratch=folder, compression=ZIP_DEFLATED, compresslevel=2
+            ) as z:
+                root, sections, structure, static, steps = prepare(sources, folder, columns, z)
+                write_archive(z, folder, root, sections, structure, static, steps, columns)
+            with IndexedZip(dest, scratch=folder) as z:
                 _, _, first, n = header(z)
                 src = QVFSource(z)
                 if first != steps.start or n != src.n or n != len(steps):
                     raise ValueError("Incorrect merged step range")
+                if "orbitals" in src.flags:
+                    for i in range(n):
+                        _, parts, _ = orbital_index.parts(z, i)
+                        for section in parts:
+                            orbital_index.copy(z, section, None)
                 for name in src.members:
                     src.layout(name)
                     with src.open(src.members[name]):
@@ -369,5 +390,13 @@ def join_md(sources, output):
                         pass
             output.hardlink_to(dest)
             return len(steps)
-    except (BadZipFile, ijson.JSONError, KeyError, IndexError, TypeError, StopIteration) as exc:
+    except (
+        BadZipFile,
+        sqlite3.Error,
+        ijson.JSONError,
+        KeyError,
+        IndexError,
+        TypeError,
+        StopIteration,
+    ) as exc:
         raise ValueError(f"Invalid MD segment: {exc}") from exc

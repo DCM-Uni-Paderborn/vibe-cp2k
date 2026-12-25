@@ -3,6 +3,8 @@
 import asyncio
 import math
 import tempfile
+from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 from weakref import WeakKeyDictionary
 
@@ -17,6 +19,16 @@ from .spinor import COMPONENTS
 _sessions = WeakKeyDictionary()
 
 
+@contextmanager
+def _field_source(reader):
+    if hasattr(reader, "field_source"):
+        with reader.field_source() as source:
+            yield source
+    else:
+        with reader.open_archive_copy() as stream, QVFReader(stream) as source:
+            yield source
+
+
 class Cache:
     """One field selection per plotter. Keep grids on disk, never in the browser."""
 
@@ -25,23 +37,23 @@ class Cache:
         self.sid = sid
         self.request = request
         self.temp = tempfile.TemporaryDirectory(prefix="qvf-grids-")
-        self.done = set()
+        self.completed = 0
         self.stopped = False
-        self.notes = {}
 
     def path(self, frame):
         return Path(self.temp.name) / f"{frame}.npz"
 
-    def save(self, frame, result):
+    def save(self, frame, result, note=""):
         grid, values, aux = result
         np.savez(
             self.path(frame),
             values=values,
+            note=note,
             origin=grid.origin,
             vectors=grid.voxel_vectors,
             aux=[] if aux is None else aux,
         )
-        self.done.add(frame)
+        self.completed += 1
 
 
 def clear(plotter, state):
@@ -148,7 +160,7 @@ def _draw(plotter, state, cache, frame, section):
     from vibeviewer.renderers.volume import build_isosurface_mesh
 
     host.clear_surfaces(plotter)
-    if frame not in cache.done:
+    if not cache.path(frame).is_file():
         state.series_note = "No computed grid for this step"
         return
     host.clear_surfaces(plotter, bloch=True)
@@ -158,6 +170,7 @@ def _draw(plotter, state, cache, frame, section):
         raise ValueError("Isovalue must be positive")
     with np.load(cache.path(frame), allow_pickle=False) as data:
         val, aux = data["values"], data["aux"]
+        tracking_note = str(data["note"])
         grid = GridData(
             origin=data["origin"], voxel_vectors=data["vectors"], shape=val.shape, units="angstrom"
         )
@@ -195,8 +208,8 @@ def _draw(plotter, state, cache, frame, section):
     note = FIELDS[field]
     if frames(section):
         note += f" · step {frames(section)[frame]['step']}"
-    if frame in cache.notes:
-        note += " · " + cache.notes[frame]
+    if tracking_note:
+        note += " · " + tracking_note
     if field == "spinor":
         note += f" · {cache.request.component}"
     if field in ("spin", "density", "mx", "my", "mz"):
@@ -290,9 +303,9 @@ async def compute(viewer, whole):
             tracker = None
             order = [current]
         if whole and not req.track:
-            order.extend(i for i in range(count) if i != current)
+            order = chain([current], range(current), range(current + 1, count))
         _redraw(viewer)
-        with reader.open_archive_copy() as stream, QVFReader(stream) as source:
+        with _field_source(reader) as source:
             original = source.get_section(sid)
             for idx in order:
                 if cache.stopped or _sessions.get(plotter) is not cache:
@@ -312,7 +325,7 @@ async def compute(viewer, whole):
                         if not path:
                             source.drop_cached(wf.id)
                         continue
-                if i not in cache.done:
+                if not cache.path(i).is_file():
                     state.series_progress = f"Computing frame {i + 1} of {count}"
                     state.flush()
                     from vibeviewer.engine_plugins import sample
@@ -327,17 +340,15 @@ async def compute(viewer, whole):
                         or reader.has_edit_overlay
                     ):
                         break
-                    cache.save(i, result)
-                    if tracked:
-                        cache.notes[i] = tracked.note
+                    cache.save(i, result, tracked.note if tracked else "")
                 source.drop_cached(wf.id)
                 if i == (int(state.trajectory_frame) if links else 0):
                     _redraw(viewer)
-                state.series_progress = f"{len(cache.done)} / {count} grids ready"
+                state.series_progress = f"{cache.completed} / {count} grids ready"
                 state.flush()
                 await asyncio.sleep(0)
         if cache.stopped and _sessions.get(plotter) is cache:
-            state.series_progress = f"Stopped · {len(cache.done)} / {count} grids ready"
+            state.series_progress = f"Stopped · {cache.completed} / {count} grids ready"
     except (
         ValueError,
         TypeError,
