@@ -348,13 +348,15 @@ def _echo(inp):
 
 
 def inventory(inp):
-
     text, sources = _expand(inp)
+    # _expand resolves each source. Relativize from the same physical directory
+    # so a symlink in the job path does not leak staging paths into the record.
+    base = inp.parent.resolve(strict=True)
     _, materials = _material(text, inp.parent)
     return {
         "format": 1,
         "input": inp.name,
-        "sources": {os.path.relpath(k, inp.parent): v for k, v in sources.items()},
+        "sources": {os.path.relpath(k, base): v for k, v in sources.items()},
         "expanded_sha256": hashlib.sha256(text.encode()).hexdigest(),
         "materials": materials,
         "program": _program(inp),

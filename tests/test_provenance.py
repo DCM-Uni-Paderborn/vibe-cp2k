@@ -28,6 +28,16 @@ class JobArchive(unittest.TestCase):
         )
         self.enterContext(patch.object(jobs, "_echo", side_effect=lambda p: jobs._expand(p)[0]))
 
+    def test_relocate_from_symlinked_parent(self):
+        # macOS can expose the same temporary directory under /var and /private/var.
+        alias = Path(self.enterContext(TemporaryDirectory())) / "via-link"
+        alias.symlink_to(self.root.resolve(), target_is_directory=True)
+        source = alias / self.source.name
+        self.assertEqual(set(jobs.inventory(source)["sources"]), {"calculation.inp", "force.inc"})
+        bundle = jobs.archive_job(source, alias / "export")
+        dest = bundle.rename(self.root.resolve() / "moved")
+        self.assertEqual(set(jobs.verify(dest)["sources"]), {"calculation.inp"})
+
     def test_move_and_change(self):
         bundle = jobs.archive_job(self.source, self.root / "export")
         dest = bundle.rename(self.root / "moved")
