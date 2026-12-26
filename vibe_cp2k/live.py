@@ -37,7 +37,10 @@ def last_data(path, n):
 
 
 def snapshot(folder):
-    text = tail(folder / "calculation.out")
+    log = folder / "calculation.out"
+    if not log.exists() and not log.is_symlink() and not (folder / "calculation.inp").exists():
+        log = folder / "cp2k.out"
+    text = tail(log) if not log.is_symlink() else ""
     rows = []
     inside = False
     for line in text.splitlines():

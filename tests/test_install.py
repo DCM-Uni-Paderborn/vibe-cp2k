@@ -12,6 +12,54 @@ from vibe_cp2k.runtime import main
 
 
 class Installation(unittest.TestCase):
+    def test_magnetic_settings_are_not_silently_discarded(self):
+        from vibe_cp2k import generator
+
+        with (
+            patch.object(generator, "installed_fields", return_value=[]),
+            patch.object(generator, "FIELDS", [{"options": []}]),
+            self.assertRaisesRegex(ValueError, "SITE_MOMENT"),
+        ):
+            generator.options(
+                {"method": "SIRIUS", "sirius_spin": "Noncollinear", "site_moments": "0 1 0"}
+            )
+
+    def test_sirius_schema_follows_the_selected_executable(self):
+        from vibe_cp2k import runtime, schema
+
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            main, other = folder / "main", folder / "special"
+            for path in (main, other):
+                path.touch(mode=0o700)
+            moment = "FORCE_EVAL/PW_DFT/SITE_MOMENT"
+
+            def emit(args, *, cwd, **kwargs):
+                key = "SITE_MOMENT" if Path(args[0]) == other else "OTHER_KEY"
+                text = (
+                    "<CP2K_INPUT><SECTION><NAME>GLOBAL</NAME>"
+                    "<KEYWORD><NAME>RUN_TYPE</NAME></KEYWORD></SECTION>"
+                    "<SECTION><NAME>FORCE_EVAL</NAME><SECTION><NAME>PW_DFT</NAME>"
+                    f"<KEYWORD><NAME>{key}</NAME></KEYWORD></SECTION></SECTION></CP2K_INPUT>"
+                )
+                (Path(cwd) / "cp2k_input.xml").write_text(text)
+
+            def banner(args, **kwargs):
+                return "cp2kflags: parallel" + (" sirius" if Path(args[0]) == other else "") + "\n"
+
+            with (
+                patch.multiple(runtime, ENGINE=main, SIRIUS=other, LOCAL=False),
+                patch.multiple(schema, ENGINE=main, CACHE=folder, LOCAL=False),
+                patch.object(schema.subprocess, "run", side_effect=emit),
+                patch.object(runtime.subprocess, "check_output", side_effect=banner),
+                patch.dict(os.environ, {"CP2K_SPINOR_EXECUTABLE": ""}),
+            ):
+                self.assertIn(moment, schema.catalog()["paths"])
+                self.assertTrue(runtime.capabilities()["site_moments"])
+                with patch.object(runtime, "SIRIUS", main):
+                    self.assertNotIn(moment, schema.catalog()["paths"])
+                    self.assertFalse(runtime.capabilities()["site_moments"])
+
     def test_cli_uses_distribution_version(self):
         with (
             patch("sys.argv", ["vibe-cp2k", "--version"]),

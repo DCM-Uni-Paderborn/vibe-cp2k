@@ -102,7 +102,7 @@ def native_frame(frame, sid, ref, st, source):
                     frame.add_json(target, sec["kind"], role, value, section_extra=props)
 
 
-def _prepare(log, xyz, work, reported, cell_name, *, optimization=None):
+def _prepare(log, xyz, work, reported, cell_name, *, optimization=None, native_steps=False):
     """Spool the coordinates; only step metadata and cells scale with frame count."""
     from itertools import chain
 
@@ -143,7 +143,10 @@ def _prepare(log, xyz, work, reported, cell_name, *, optimization=None):
     if optimization:
         observed = [int(i) for i in re.findall(r"OPT\| Step number\s+(\d+)", log.read_text())]
         repeated = False
-        if observed != steps and observed != [0, *steps]:
+        if native_steps:
+            if observed != [step - 1 for step in steps]:
+                raise ValueError("Native EXTXYZ and optimization steps differ")
+        elif observed != steps and observed != [0, *steps]:
             repeated = (
                 len(steps) > 1
                 and observed in (steps[:-1], [0, *steps[:-1]])
@@ -286,7 +289,7 @@ def _md_summary(log, target):
                 table = False
 
 
-def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
+def pack(log, xyz, output, *, density=False, positions_only=False, body="", native_steps=False):
     """Publish a validated, complete archive; keep one electronic frame in RAM."""
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -307,7 +310,13 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
             else [int(x) for x in re.findall(r"MD\| Step number\s+(\d+)", text)]
         )
         steps, builder, structure, cells = _prepare(
-            summary, xyz, work, reported, f"{project}-{run}.cell", optimization=optimization
+            summary,
+            xyz,
+            work,
+            reported,
+            f"{project}-{run}.cell",
+            optimization=optimization,
+            native_steps=native_steps,
         )
         dest = work / "frames.qvf"
         with (work / "coords.bin").open("rb") as spool:

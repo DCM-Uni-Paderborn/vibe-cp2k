@@ -119,9 +119,9 @@ def _result_priority(path):
         return 0
     if "-centroid-pos-" in path.name or path.name == "calculation-band.qvf":
         return 3
-    if "-pos-" in path.name:
+    if "-pos-" in path.name or path.name == "embedded.qvf":
         return 2
-    return int(path.name in {"calculation.qvf", "embedded.qvf"})
+    return int(path.name in {"calculation.qvf", "cp2k.qvf"})
 
 
 def launcher():

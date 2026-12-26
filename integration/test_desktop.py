@@ -174,8 +174,14 @@ class Desktop(unittest.TestCase):
                 self.assertFalse(features["viewer_fields"])
                 self.assertFalse(info["desktop_ready"])
         if "engine_settings" in JobSpec.model_fields:
+            from vibe_cp2k.sketch import installed_writer
+
             self.assertTrue(features["sketcher_panel"])
-            self.assertIn("mount", get_writer("cp2k").module())
+            provider = installed_writer()
+            self.assertIn("mount", provider.module())
+            self.assertEqual(sum(w.name == "cp2k" for w in writers()), 1)
+            if getattr(get_writer("cp2k"), "accepts_panel", False):
+                self.assertIsNot(provider, get_writer("cp2k"))
 
     def test_both_hosts_generate_checked_input(self):
         entries = entry_points(group="vibesketcher.input_writers", name="cp2k")

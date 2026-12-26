@@ -141,6 +141,25 @@ class JobArchive(unittest.TestCase):
         ):
             self.assertEqual(runtime.engine(self.source), self.root)
 
+    def test_legacy_spinors_do_not_redirect_sirius_or_an_explicit_engine(self):
+        from vibe_cp2k import runtime
+
+        old = self.root / "libexec/cp2k-legacy-spinors/cp2k.psmp"
+        old.parent.mkdir(parents=True)
+        old.touch(mode=0o700)
+        engine = self.root / "bin/cp2k"
+        with (
+            patch.multiple(runtime, LOCAL=True, SUITE=self.root, ENGINE=engine, SIRIUS=engine),
+            patch.dict("os.environ", {"CP2K_SIRIUS_EXECUTABLE": ""}),
+            patch.object(runtime.subprocess, "check_output", return_value="cp2kflags: sirius"),
+        ):
+            self.source.write_text("METHOD SIRIUS\n@IF 0\n&SOC_SPINORS\n&END\n@ENDIF\n")
+            self.assertEqual(runtime.engine(self.source), engine)
+            self.source.write_text("&SOC_SPINORS ON\n&END\n")
+            self.assertEqual(runtime.engine(self.source), old)
+            with patch.dict("os.environ", {"CP2K_SIRIUS_EXECUTABLE": str(engine)}):
+                self.assertEqual(runtime.engine(self.source), engine)
+
     def test_only_loaded_cp2k_libraries_are_fingerprinted(self):
         mac = self.root / "libcp2k.2026.2.dylib"
         linux = self.root / "libcp2k.so.2026"

@@ -4,7 +4,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.24.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.25.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -63,6 +63,12 @@ spinor executable with `vibe-cp2k --capabilities`. To override a specific route,
 `CP2K_SPINOR_EXECUTABLE`, `CP2K_SIRIUS_EXECUTABLE` or `CP2K_TORCH_EXECUTABLE` to the
 appropriate absolute path. Existing QVF data can be evaluated without launching
 CP2K.
+
+The generator reads the XML reference of the selected SIRIUS executable before
+offering per-atom starting moments. Noncollinear input with site moments needs
+a CP2K build that exposes `FORCE_EVAL/PW_DFT/SITE_MOMENT`. Check `site_moments`
+in `vibe-cp2k --capabilities`. If that extension is missing, a saved noncollinear
+configuration is rejected to avoid running a paired calculation.
 
 To remove the integration, run `python -m pip uninstall vibe-cp2k` after any running jobs have
 finished. The host applications and existing calculation data remain installed. Reinstall the wheel
@@ -427,7 +433,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.24.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.25.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~

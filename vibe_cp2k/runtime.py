@@ -96,6 +96,11 @@ def native_executable(path):
     return path
 
 
+def sirius_engine():
+    """The executable used for PW_DFT, including an explicit companion build."""
+    return SIRIUS.absolute() if SIRIUS.is_file() and os.access(SIRIUS, os.X_OK) else ENGINE
+
+
 def engine(inp):
     text = input_text(inp)
     if (
@@ -105,7 +110,18 @@ def engine(inp):
     ):
         return special
     if re.search(r"(?im)^\s*(?:METHOD\s+SIRIUS|&SOC_SPINORS)\b", text):
-        candidate = SIRIUS if os.access(SIRIUS, os.X_OK) else ENGINE
+        candidate = sirius_engine()
+        # Older decks used a separate print key. Only the local suite may
+        # supply its compatibility binary, never override an explicit engine.
+        if (
+            LOCAL
+            and ENGINE == SUITE / "bin/cp2k"
+            and not os.environ.get("CP2K_SIRIUS_EXECUTABLE")
+            and re.search(r"(?im)^\s*&SOC_SPINORS\b", text)
+        ):
+            legacy = SUITE / "libexec/cp2k-legacy-spinors/cp2k.psmp"
+            if legacy.is_file() and os.access(legacy, os.X_OK):
+                candidate = legacy
         flags = subprocess.check_output([str(candidate), "--version"], text=True)
         if not re.search(r"(?im)^\s*cp2kflags:.*\bsirius\b", flags):
             raise ValueError("This CP2K build has no SIRIUS. Select CP2K_SIRIUS_EXECUTABLE.")
@@ -305,11 +321,16 @@ def capabilities():
     flags = next(
         line.split(":", 1)[1].split() for line in version.splitlines() if "cp2kflags:" in line
     )
-    magnetic = (
-        LOCAL
-        and ENGINE == SUITE / "bin/cp2k"
-        and (SUITE / "libexec/cp2k-magnetic/cp2k.psmp").is_file()
-    )
+    pw = sirius_engine()
+    sirius = "sirius" in flags
+    if pw != ENGINE:
+        banner = subprocess.check_output(
+            [str(pw), "--version"],
+            text=True,
+            timeout=15,
+            env={**os.environ, "OMP_NUM_THREADS": "1"},
+        )
+        sirius = bool(re.search(r"(?im)^\s*cp2kflags:.*\bsirius\b", banner))
     native = "qvf" in flags and "FORCE_EVAL/DFT/PRINT/&QVF" in paths
     return {
         "executable": str(ENGINE),
@@ -331,8 +352,8 @@ def capabilities():
         if "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS" in paths
         else None,
         "spinor_export": "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS" in paths,
-        "sirius": magnetic or "sirius" in flags,
-        "site_moments": magnetic or "FORCE_EVAL/PW_DFT/SITE_MOMENT" in paths,
+        "sirius": sirius,
+        "site_moments": sirius and "FORCE_EVAL/PW_DFT/SITE_MOMENT" in paths,
         "soc_data": (DATA / "GTH_SOC_POTENTIALS").is_file(),
     }
 

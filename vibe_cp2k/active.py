@@ -205,6 +205,18 @@ def worker_command(name, text):
     return args + suffix
 
 
+def worker_environment(command, env):
+    """Keep the one socket client outside the CP2K MPI world."""
+    worker = env | {"OMP_NUM_THREADS": "1"}
+    if Path(command[0]).name == "srun":
+        # A batch shell may advertise PROCID=0 and STEP_ID=batch. Neither
+        # describes this standalone Python process. Keep the allocation and
+        # its CPU/GPU visibility, and pass the server its original environment.
+        for key in ("SLURM_PROCID", "SLURM_LOCALID", "SLURM_STEP_ID", "SLURM_STEP_NUM_TASKS"):
+            worker.pop(key, None)
+    return worker
+
+
 def launch(command, env, out, text):
     name = selected(text)
     args = worker_command(name, text)
@@ -225,7 +237,7 @@ def launch(command, env, out, text):
         processes.append(server)
         worker = subprocess.Popen(
             args,
-            env=env | {"OMP_NUM_THREADS": "1"},
+            env=worker_environment(command, env),
         )
         processes.append(worker)
         while server.poll() is None and worker.poll() is None:

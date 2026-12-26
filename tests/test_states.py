@@ -73,3 +73,25 @@ Transition dipole (a.u.)
         for corrupted in ({"rdm1s": d[::-1]}, {"rdm2": g + 0.2}, {"rdm1": d * 2}):
             with self.assertRaises(ValueError):
                 validate_state(state | corrupted, inp, log)
+
+
+class SocketWorker(unittest.TestCase):
+    def test_batch_launcher_and_native_client_have_distinct_rank_environments(self):
+        from vibe_cp2k.active import worker_environment
+
+        batch = {
+            "SLURM_PROCID": "0",
+            "SLURM_LOCALID": "0",
+            "SLURM_STEP_ID": "batch",
+            "SLURM_STEP_NUM_TASKS": "8",
+            "SLURM_JOB_ID": "30",
+            "CUDA_VISIBLE_DEVICES": "2",
+            "OMP_NUM_THREADS": "4",
+        }
+        original = batch.copy()
+        worker = worker_environment(["/usr/bin/srun", "cp2k.psmp"], batch)
+        self.assertEqual(
+            worker, {"OMP_NUM_THREADS": "1", "SLURM_JOB_ID": "30", "CUDA_VISIBLE_DEVICES": "2"}
+        )
+        self.assertEqual(batch, original)
+        self.assertEqual(worker_environment(["cp2k"], batch), original | {"OMP_NUM_THREADS": "1"})

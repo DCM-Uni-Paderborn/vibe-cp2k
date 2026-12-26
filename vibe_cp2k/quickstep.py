@@ -18,6 +18,22 @@ def section(name, *lines):
     return f"&{name}\n" + indent(body, "  ") + f"\n&END {name.split()[0]}"
 
 
+def orbital_print(*, kpoints, series=None, virtual=0, legacy=False, spinors=False, last=False):
+    """Use one portable print contract for the editor and native Sketcher jobs."""
+    file = "orbitals" if series else ("=calculation.mokp" if kpoints else "=calculation.molden")
+    return section(
+        "MO_KP ON" if kpoints else "MO_MOLDEN ON",
+        "FILENAME " + file,
+        "ADD_LAST SYMBOLIC" if last else "",
+        "" if legacy else "UNIT BOHR",
+        "NDIGITS 16",
+        "SPINORS T" if spinors else "",
+        "AO_EXPORT_TYPE GTO_BASIS" if kpoints else "GTO_KIND SPHERICAL",
+        "" if kpoints or legacy else f"MARK_GHOST T\nWRITE_CELL T\nWRITE_PSEUDO T\nNLUMO {virtual}",
+        section("EACH", f"{series} 1") if series else "",
+    )
+
+
 def token(value):
     if not re.fullmatch(r"[A-Za-z0-9_+*(),.:=-]+", value):
         raise ValueError(f"Invalid CP2K name {value!r}")

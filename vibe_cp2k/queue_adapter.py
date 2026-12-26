@@ -10,9 +10,20 @@ from .provenance import input_text
 from .runtime import ENGINE
 
 
-def results(inp=Path("calculation.inp"), log=Path("calculation.out"), *, density=False):
+def results(inp=None, log=None, *, density=False):
     """Single post-run entry for the CLI, vq and desktop. Never fail a finished job."""
     try:
+        if (
+            inp is None
+            and log is None
+            and not any(os.path.lexists(name) for name in ("calculation.inp", "calculation.out"))
+        ):
+            from .sketch_results import export
+
+            export(Path("cp2k.out"))
+            return
+        inp = Path("calculation.inp") if inp is None else Path(inp)
+        log = Path("calculation.out") if log is None else Path(log)
         if inp.is_file() and log.is_file() and not log.is_symlink():
             collect(inp, log, density=density)
     except Exception as exc:  # noqa: BLE001 - optional postprocessing cannot fail a finished job
@@ -76,6 +87,11 @@ def collect(inp, log, *, density=False):
     if done != 1 or failed:
         return
     project = project or "calculation"
+    if re.fullmatch(r"vsk_[0-9a-f]{32}", project) and any(folder.glob("*_cp2k_pbe_*.inp")):
+        from .sketch_results import export
+
+        export(log, expected=body)
+        return
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", project):
         raise ValueError("Use simple project names for automatic QVF conversion")
     if (
@@ -176,4 +192,8 @@ def runner():
             [command, "--mpi", args[1], "--omp", args[2], *args[3:]], check=False
         )
         return result.returncode
+    if "-i" in args:
+        from .sketch_orbitals import arguments
+
+        args = arguments(args)
     os.execv(ENGINE, [str(ENGINE), *args])

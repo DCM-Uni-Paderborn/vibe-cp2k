@@ -15,6 +15,7 @@ from .fields import DEFAULTS, FIELDS, GRID, RUN_ALIASES, RUNS, installed_fields
 from .quickstep import (
     basis_sections,
     library,
+    orbital_print,
     quoted,
     scf_section,
     section,
@@ -77,6 +78,10 @@ def options(values):
             result[key] = v
         except (ValueError, TypeError, OverflowError) as error:
             raise ValueError(f"{f['label']}: {error}") from None
+    if raw["method"] == "SIRIUS" and raw["sirius_spin"] != result["sirius_spin"]:
+        raise ValueError(
+            "This SIRIUS build does not support SITE_MOMENT. Check CP2K_SIRIUS_EXECUTABLE."
+        )
     return SimpleNamespace(**result)
 
 
@@ -386,19 +391,13 @@ def electronic(o, symbols, axes, charge, mult):
         vdw = section("VDW_POTENTIAL", "POTENTIAL_TYPE PAIR_POTENTIAL", pair)
     results = []
     if export != "Off":
-        file = "orbitals" if series else ("=calculation.mokp" if o.kmesh else "=calculation.molden")
         results.append(
-            section(
-                "MO_KP ON" if o.kmesh else "MO_MOLDEN ON",
-                "FILENAME " + file,
-                "" if legacy_molden else "UNIT BOHR",
-                "NDIGITS 16",
-                "SPINORS T" if soc and inline_spinors else "",
-                "AO_EXPORT_TYPE GTO_BASIS" if o.kmesh else "GTO_KIND SPHERICAL",
-                ""
-                if o.kmesh or legacy_molden
-                else f"MARK_GHOST T\nWRITE_CELL T\nWRITE_PSEUDO T\nNLUMO {virtual}",
-                section("EACH", f"{o.run} 1") if series else "",
+            orbital_print(
+                kpoints=bool(o.kmesh),
+                series=o.run if series else None,
+                virtual=virtual,
+                legacy=legacy_molden,
+                spinors=soc and inline_spinors,
             )
         )
         if o.wf_writer == "Portable + density matrix":

@@ -113,6 +113,9 @@ jobs:
       - name: Check parallel energies, QVF matrices and three MD frames
         run: python -u integration/ci_cp2k.py
 
+      - name: Compare FIST energies and forces with direct pair sums across an MD restart
+        run: python -u integration/nve_reference.py
+
       - name: Compare density, orbital, spin and ELF with CP2K cubes
         run: python -u integration/reference_fields.py
 

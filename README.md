@@ -9,7 +9,25 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.24.0
+## New in 0.25.0
+
+* Import native Sketcher Quickstep runs with large output logs. The queue
+  hook checks the full log and writes a compact final result for Sketcher.
+  The QVF archive preserves printed optimization steps and periodic cells.
+* Use the same orbital print settings for native and generated inputs.
+  For supported native PBE jobs the queue runner keeps the original input
+  and adds molecular or k-point orbital output to a separate working copy.
+* Open the embedded QVF after an active-space run. A standalone client
+  started alongside an srun calculation now has its own process context.
+* Check a parallel FIST trajectory, its restart and both QVF archives
+  against a serial run and an independent Lennard-Jones calculation.
+
+Native Sketcher jobs require the host's CP2K writer and result reader.
+The [workbench](#start-the-workbench) also runs on the public app versions
+listed below. Site-specific queue configurations and compute engines are
+installed separately.
+
+## Also in the workbench
 
 * [Archive a calculation](PLUGIN.md#reproducible-jobs) with its inputs, basis
   sets, potentials, models and version records. Run `vibe-cp2k --verify-job`
@@ -24,7 +42,7 @@ and active-space diagnostics. These records are also available with
 
 ## Start the workbench
 
-After [installation](#install-0240), start the workbench with the public apps.
+After [installation](#install-0250), start the workbench with the public apps.
 
 ```sh
 vibe-cp2k-viewer structure.qvf
@@ -77,13 +95,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.24.0
+## Install 0.25.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.24.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.25.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.24.0/vibe_cp2k-0.24.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.25.0/vibe_cp2k-0.25.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -91,8 +109,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.24.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.24.0/vibe_cp2k-0.24.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.25.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.25.0/vibe_cp2k-0.25.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -101,7 +119,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.24.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.25.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 0.8.14 and Viewer 4.1.9 support input generation. Use
@@ -149,6 +167,28 @@ virtual orbitals through SCF diagonalization. K-point export needs a CP2K build 
 `MO_KP`. Check `mo_kp_export` and `mo_molden_nlumo` with `--doctor`.
 Use `--no-qvf` to skip automatic post-processing on a direct CLI run. Use a fresh job
 directory for each calculation. Existing archives and CP2K raw files are preserved.
+
+With a Sketcher that includes the native Quickstep writer and its CP2K result
+reader, the optional `vibe-cp2k-results` queue hook also recognizes `cp2k.out`.
+It verifies the Sketcher project fingerprint against the original input name
+and contents before writing `cp2k.qvf`. For `GEO_OPT` and `CELL_OPT` it keeps
+the printed EXTXYZ steps, energies in hartree and periodic cells in angstrom.
+These are optimization steps without a physical time axis. The result hook
+scans the entire log, checks convergence and completion, and spools the
+coordinates to disk. For logs larger than Sketcher's direct upload limit it
+also writes `cp2k-result.out`. Select that verified excerpt in Sketcher to
+import the final result. Keep the original log for the full calculation.
+Individual CP2K records must fit in 1 MiB. The native writer input and the
+compact final result still need to fit Sketcher's size limit.
+
+Register `vibe-cp2k-runner` as the queue's CP2K executable to include occupied
+orbitals with native Quickstep results. When the XML schema supports the
+print keys, the runner adds `MO_MOLDEN` or `MO_KP` to a separate
+`vsk-orbitals.inp` and keeps the original input unchanged. The result hook
+verifies both files. The last SCF receives its own symbolic filename so that
+two evaluations at the same optimized geometry remain distinguishable.
+Set `VIBE_CP2K_NATIVE_ORBITALS=off` in the runner environment to skip this
+extra output. Use the editor for virtual orbitals or additional print keys.
 
 Select **Portable + density matrix** to include the scalar AO density in addition to
 the orbitals. This setting is recorded as a CP2K comment for the postprocessor.
@@ -218,7 +258,8 @@ The Python wheel leaves the CP2K installation unchanged.
 
 Full SOC analysis requires a CP2K executable exposing `MO_KP / SPINORS` (see
 [CP2K #7404](https://github.com/cp2k/cp2k/pull/7404)). The generator checks the input
-schema. Set `CP2K_SPINOR_EXECUTABLE` to use a separate build for these inputs.
+schema. A build from master including that change can export spinors directly.
+Set `CP2K_SPINOR_EXECUTABLE` only when selecting a different executable.
 A standard build without this keyword can still write scalar reference orbitals
 and selected spinor cubes. Scalar reference data alone do not determine the spinor
 coefficients. The reader also supports previous paired `.sokp` files and existing
@@ -269,8 +310,16 @@ python -m pip install . -r integration/requirements-ci.txt
 python -m unittest discover -s tests
 (cd integration && python -m unittest test_models test_desktop test_cell_api test_plugins.PluginTests test_portable)
 python integration/ci_cp2k.py
+python integration/nve_reference.py
 python integration/reference_fields.py
 ```
+
+The FIST check compares endpoint energies and forces with direct pair sums
+for shifted, truncated Lennard-Jones interactions. It compares all positions,
+velocities, forces, energies and cell data before and after a restart. To run
+a larger case on eight available cores, use
+`python integration/nve_reference.py --side 12 --steps 16 --mpi 4 --omp 2`
+for 1,728 argon atoms.
 
 With the additional desktop interfaces, the MD test also checks the field provider
 and generated coordinates on each paused frame. Set `VIBE_CP2K_REQUIRE_DESKTOP=1`

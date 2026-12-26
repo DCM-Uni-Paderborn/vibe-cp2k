@@ -44,16 +44,15 @@ def applications():
     if versions["vibesketcher"]:
         try:
             from vibesketcher.document import JobSpec
-            from vibesketcher.inputs import writers
 
-            from .sketch import writer
+            from .sketch import installed_writer, writer
 
-            present = next((w for w in writers() if w.name == "cp2k"), None)
-            if present is not None and type(present).__module__ != writer.__module__:
-                raise ValueError("cp2k is already registered by a different package")
+            present = installed_writer()
             support["sketcher_writer"] = (present or writer()).name == "cp2k"
             support["sketcher_panel"] = (
-                present is not None and "engine_settings" in JobSpec.model_fields
+                getattr(present, "panel_api", None) == 1
+                and callable(getattr(present, "module", None))
+                and "engine_settings" in JobSpec.model_fields
             )
             if not support["sketcher_panel"]:
                 problems["sketcher"] = "No native engine panel. Use vibe-cp2k-sketcher studio."

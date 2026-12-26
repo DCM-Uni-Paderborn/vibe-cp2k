@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from .runtime import ENGINE, LOCAL, SUITE, spinor_engine
+from .runtime import ENGINE, LOCAL, SUITE, sirius_engine, spinor_engine
 
 MO_KP_SPINORS = "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS"
 
@@ -42,10 +42,19 @@ EXAMPLES = (
 def fingerprint():
     if not ENGINE.is_file():
         raise ValueError("Select an installed CP2K with CP2K_EXECUTABLE")
+    companion = sirius_engine()
+    overlay = []
+    if companion != ENGINE:
+        paths = [companion, *sorted(companion.parent.glob("libcp2k.*"))]
+        for path in paths:
+            if path.is_file():
+                stat = path.stat()
+                overlay.extend((str(path), stat.st_mtime_ns, stat.st_size))
     if not LOCAL or not (PREFIX / "CP2K_REVISION").is_file() or ENGINE != SUITE / "bin/cp2k":
         special = spinor_engine()
         return [
-            4,
+            6,
+            *overlay,
             str(ENGINE),
             ENGINE.stat().st_mtime_ns,
             ENGINE.stat().st_size,
@@ -53,13 +62,11 @@ def fingerprint():
             special.stat().st_mtime_ns if special else None,
         ]
     files = [ENGINE, PREFIX / "bin/cp2k.psmp", PREFIX / "lib/libcp2k.dylib"]
-    overlay = SUITE / "libexec/cp2k-magnetic"
-    if overlay.is_dir():
-        files.extend([overlay / "cp2k.psmp", *overlay.glob("libcp2k.*.dylib")])
     if special := spinor_engine():
         files.append(special)
     return [
-        5,
+        7,
+        *overlay,
         *(p.stat().st_mtime_ns for p in files),
         (PREFIX / "CP2K_REVISION").read_text().strip(),
     ]
@@ -145,13 +152,8 @@ def _load(signature):
             env={**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
         )
         data = read_xml(Path(work) / "cp2k_input.xml")
-        special = SUITE / "libexec/cp2k-magnetic/cp2k.psmp"
-        if (
-            LOCAL
-            and ENGINE == SUITE / "bin/cp2k"
-            and special.is_file()
-            and "FORCE_EVAL/DFT/PRINT/&SOC_SPINORS" not in data["paths"]
-        ):
+        special = sirius_engine()
+        if special != ENGINE:
             other = Path(work) / "magnetic"
             other.mkdir()
             subprocess.run(
@@ -163,6 +165,8 @@ def _load(signature):
                 env={**os.environ, "OMP_NUM_THREADS": "1"},
             )
             extra = read_xml(other / "cp2k_input.xml")
+            # A different PW_DFT engine must advertise its own magnetic extension.
+            data["paths"].pop("FORCE_EVAL/PW_DFT/SITE_MOMENT", None)
             for key, idx in extra["paths"].items():
                 if key not in data["paths"] and key.startswith(
                     (

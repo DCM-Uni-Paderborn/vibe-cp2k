@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from local_portable import CLI
 from vibesketcher.document import Conformer, JobSpec, Species
-from vibesketcher.inputs import get_writer, register, writers
+from vibesketcher.inputs import register, writers
 from vibeviewer.input_generators import get_input_generator
 from vibeviewer.input_writers import InputSettings
 from vibeviewer.qvf import QVFReader
@@ -19,6 +19,7 @@ from vibe_cp2k.archive import validate_archive
 from vibe_cp2k.core import Atom, Structure
 from vibe_cp2k.generator import build
 from vibe_cp2k.observables import lines, read
+from vibe_cp2k.sketch import installed_writer
 
 
 def sketch(st, task, settings):
@@ -40,7 +41,7 @@ def sketch(st, task, settings):
     )
     kw = {"engine_settings": {"cp2k": settings}} if extended else {}
     spec = JobSpec(task=task, method="PBE", basis="DZVP-MOLOPT-SR-GTH", **kw)
-    return get_writer("cp2k").write(molecule, spec).files[0].content
+    return installed_writer().write(molecule, spec).files[0].content
 
 
 def run(root, name, text, output="calculation.qvf"):

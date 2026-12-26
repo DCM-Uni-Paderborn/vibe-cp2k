@@ -13,6 +13,25 @@ from .runtime import Plan
 TASKS = {"sp": "single_point", "opt": "optimization", "freq": "frequencies"}
 
 
+def installed_writer():
+    """Return our provider, or the native writer when it has no panel attached."""
+    from vibesketcher.inputs import writers
+
+    current = next((w for w in writers() if w.name == "cp2k"), None)
+    if current is None or type(current).__module__ == __name__:
+        return current
+    if type(current).__module__ == "vibesketcher.inputs.cp2k":
+        from vibesketcher.inputs import registry
+
+        panels = getattr(registry, "registered_panels", None)
+        provider = panels().get("cp2k") if callable(panels) else None
+        if provider is None:
+            return current
+        if type(provider).__module__ == __name__:
+            return provider
+    raise ValueError("cp2k is already registered by a different package")
+
+
 def parameters(spec):
     data = getattr(spec, "engine_settings", None)
     if data is not None:

@@ -28,6 +28,7 @@ class PluginTests(unittest.TestCase):
         self.assertGreater(
             _result_priority(Path("calculation-band.qvf")), _result_priority(files[2])
         )
+        self.assertGreater(_result_priority(Path("embedded.qvf")), _result_priority(files[2]))
 
     def test_writer_keeps_the_builtin_name_free_and_maps_frozen_atoms(self):
         from vibeviewer.input_writers import PROGRAMS, InputSettings

@@ -67,15 +67,16 @@ def sketcher_main():
     import sys
 
     from vibesketcher.cli import main
-    from vibesketcher.inputs import register, writers
+    from vibesketcher.inputs import register
 
-    from .sketch import writer
+    from .sketch import installed_writer, writer
 
-    existing = next((w for w in writers() if w.name == "cp2k"), None)
+    try:
+        existing = installed_writer()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if existing is None:
         register(writer())
-    elif type(existing).__module__ != writer.__module__:
-        raise SystemExit("Another package has already registered the cp2k writer")
     if sys.argv[1:2] == ["studio"]:
         from .portable import sketch_main
 
