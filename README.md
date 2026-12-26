@@ -9,7 +9,18 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.25.0
+## New in 0.26.0
+
+* Prepare periodic aqueous NaCl with flexible TIP3P water for FIST or QM/MM.
+  Check restart continuity and production averages with [MD audits](PLUGIN.md#restart-audits).
+* Select the SIRIUS CPU or GPU processing unit in the shared editor. Compare
+  energies, forces and stress from different builds before timing a model.
+* Estimate determinant counts and array sizes with `vibe-cp2k --space-plan 10 10`.
+  Automatic exact CI selects a concrete socket solver in the generated input.
+* Install from verified desktop sources and run the [public tests](TESTING.md)
+  without a checkout of the desktop development branches.
+
+## Changes in 0.25.0
 
 * Import native Sketcher Quickstep runs with large output logs. The queue
   hook checks the full log and writes a compact final result for Sketcher.
@@ -95,13 +106,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.25.0
+## Install 0.26.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.25.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.26.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.25.0/vibe_cp2k-0.25.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.26.0/vibe_cp2k-0.26.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -109,8 +120,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.25.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.25.0/vibe_cp2k-0.25.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.26.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.26.0/vibe_cp2k-0.26.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -119,10 +130,10 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.25.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.26.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
-Public Sketcher 0.8.14 and Viewer 4.1.9 support input generation. Use
+Public Sketcher 0.8.15 and Viewer 4.1.10 support input generation. Use
 `vibe-cp2k-sketcher writers` to check the Sketcher CLI registration. The built-in engine menu, queue and live field layers require the host APIs. On these public releases, use the workbench launch commands above.
 The diagnostic lists detected versions, actual plugin registrations, the MPI launcher,
 missing basis or potential files, CP2K builds and the method and run-type choices in the

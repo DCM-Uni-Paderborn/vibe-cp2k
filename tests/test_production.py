@@ -1,0 +1,113 @@
+"""Restart streams, solvated cells and solver choices without a CP2K installation."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+from vibe_cp2k.active import block, dimensions, space_plan
+from vibe_cp2k.core import Atom, Structure
+from vibe_cp2k.fields import AUTO_CI, FIELDS
+from vibe_cp2k.generator import build, options
+from vibe_cp2k.mdstats import audit_energy
+from vibe_cp2k.methods import sirius
+
+
+class Production(unittest.TestCase):
+    def test_equilibration_and_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "first.ener", Path(tmp) / "second.ener"
+            a.write_text("# header\n0 0 1 800 -1 0 0\n2 1 1 290 -2 0.001 0.2\n")
+            b.write_text("2 1 1 290 -2 0.001 0\n4 2 1 310 -3 0.002 0.1\n")
+            summary = audit_energy([a, b], 1)
+            self.assertEqual(summary["samples"], 3)
+            self.assertEqual(summary["production_samples"], 2)
+            self.assertEqual(summary["repeated_boundaries"], 1)
+            self.assertEqual(summary["temperature_mean_K"], 300.0)
+            self.assertAlmostEqual(summary["conserved_drift_Ha_per_ps"], 1.0)
+            with self.assertRaises(ValueError):
+                audit_energy([a, b], 2)
+            for record in (
+                "",
+                "2 1 1 310 -2 0.001 0",
+                "6 3 1 310 -2 0 0",
+                "4 1 1 320 -2 0 0",
+                "4 2 1 nan 0 0 0",
+                "4 2 1 300 0",
+            ):
+                with self.subTest(record=record), self.assertRaises(ValueError):
+                    b.write_text(record)
+                    audit_energy([a, b])
+
+    def test_automatic_solver_is_concrete(self):
+        for n, solver in ((2, "vibe-qc CASCI"), (8, "PySCF FCI")):
+            o = options(
+                {
+                    "active": AUTO_CI,
+                    "run": "ENERGY",
+                    "as_electrons": n,
+                    "as_indices": " ".join(map(str, range(1, n + 1))),
+                }
+            )
+            with patch("vibe_cp2k.schema.catalog", return_value={"paths": {}}):
+                text = block(o, n, "NONE", 1, n)
+            self.assertIn(f"# vibe-cp2k solver = {solver}\n", text)
+            self.assertIn("bytes per real vector", text)
+        self.assertEqual(space_plan(10, 10)["determinants"], 63504)
+        self.assertEqual(space_plan(10, 10)["ci_vector_bytes"], 508032)
+        self.assertEqual(space_plan(7, 7, 2)["determinants"], 1225)
+        self.assertEqual(space_plan(32, 1, 2)["solver"], "PySCF FCI")
+        with self.assertRaisesRegex(ValueError, "2500"):
+            dimensions(8, 8)
+        with self.assertRaises(ValueError):
+            space_plan(8, 7)
+
+    def test_electrolyte(self):
+        atoms = [
+            Atom(s, np.asarray(p, float))
+            for s, p in (
+                ("O", (1, 1, 1)),
+                ("H", (1.96, 1, 1)),
+                ("H", (0.76, 1.93, 1)),
+                ("Na", (4, 3, 3)),
+                ("Cl", (8, 8, 8)),
+            )
+        ]
+        cell = Structure(atoms, (True,) * 3, np.eye(3) * 16)
+        settings = {"method": "FIST", "potential": "NaCl · flexible TIP3P", "run": "ENERGY_FORCE"}
+        inp = build(cell, settings)
+        md = dict(
+            settings,
+            run="MD",
+            ensemble="NPT_I",
+            steps=100,
+            md_stride=20,
+            force_history="On",
+            vel_history="On",
+        )
+        self.assertEqual(build(cell, md).count("MD 20\n"), 5)
+        with self.assertRaisesRegex(ValueError, "divides"):
+            build(cell, dict(md, steps=103))
+        self.assertIn("CHARGE -0.834", inp)
+        self.assertIn("ATOMS Na Cl", inp)
+        self.assertIn("ATOMS 1 3", inp)
+        self.assertIn("EWALD_TYPE SPME", inp)
+        self.assertEqual(inp.count("&LENNARD-JONES"), 10)
+        with self.assertRaisesRegex(ValueError, "cell height"):
+            build(cell, dict(settings, rcut=8))
+        with self.assertRaisesRegex(ValueError, "equal numbers"):
+            build(Structure(atoms[:-1], cell.pbc, cell.lattice_vectors), settings)
+
+    def test_sirius_device(self):
+        with (
+            patch(
+                "vibe_cp2k.generator.installed_fields",
+                return_value=[f for f in FIELDS if f["key"] != "method"],
+            ),
+            patch("vibe_cp2k.methods._index", return_value={("Fe", "GTH-PBE")}),
+        ):
+            for device in ("CPU", "GPU"):
+                o = options({"method": "SIRIUS", "pw_device": device})
+                self.assertIn("PROCESSING_UNIT " + device, sirius(o, ["Fe"], "XYZ")[0])

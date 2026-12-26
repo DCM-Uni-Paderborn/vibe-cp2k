@@ -10,8 +10,10 @@ import sys
 import time
 from pathlib import Path
 
-from .fields import SOLVERS
+from .fields import AUTO_CI, SOLVERS
 from .runtime import SOURCE, SUITE
+
+DENSE_LIMIT = 2500
 
 MARKER = "# vibe-cp2k solver = vibe-qc CASCI"
 CLIENTS = Path(os.environ.get("CP2K_ACTIVE_SPACE_TOOLS", SOURCE / "tools/active_space"))
@@ -39,11 +41,28 @@ def dimensions(n, nel, solver="vibe-qc CASCI", mult=1, unrestricted=False):
     if unrestricted and solver == SOLVERS[0] and 2 * n > 63:
         raise ValueError("Use PySCF FCI for more than 31 separate alpha/beta orbitals")
     size = math.comb(n, na) * math.comb(n, nb)
-    if solver == SOLVERS[0] and size > 2500:
-        raise ValueError(f"{size} determinants exceed this local dense CASCI setup (2500)")
+    if solver == SOLVERS[0] and size > DENSE_LIMIT:
+        raise ValueError(f"{size} determinants exceed this local dense CASCI setup ({DENSE_LIMIT})")
     if solver == "Qiskit VQE" and n > 8:
         raise ValueError("Use up to eight spatial orbitals for the local VQE statevector")
     return size
+
+
+def space_plan(n, nel, mult=1, unrestricted=False):
+    """Report exact fixed-Ms dimensions. Storage figures are per array, not peak memory."""
+    separate = unrestricted or mult != 1
+    count = dimensions(n, nel, "PySCF FCI", mult, separate)
+    dense = count <= DENSE_LIMIT and (not separate or 2 * n <= 63)
+    return {
+        "electrons": nel,
+        "orbitals": n,
+        "multiplicity": mult,
+        "determinants": count,
+        "ci_vector_bytes": 8 * count,
+        "dense_hamiltonian_bytes": 8 * count * count,
+        "spatial_two_body_block_bytes": 8 * n**4,
+        "solver": SOLVERS[0] if dense else "PySCF FCI",
+    }
 
 
 def block(o, total, axes, mult, natoms=None):
@@ -54,7 +73,11 @@ def block(o, total, axes, mult, natoms=None):
             "Select molecular HF with default XC and no dispersion or +U for active-space CI."
         )
     unrestricted = mult != 1 or o.spin == "UKS"
-    if unrestricted and o.active not in (SOLVERS[0], "PySCF FCI", "Qiskit VQE"):
+    chosen = o.active
+    if chosen == AUTO_CI and o.as_selection == "AVAS":
+        # The number of selected orbitals is known only after projection.
+        chosen = "PySCF FCI"
+    if unrestricted and chosen not in (AUTO_CI, SOLVERS[0], "PySCF FCI", "Qiskit VQE"):
         raise ValueError("Choose vibe-qc CASCI, PySCF FCI or Qiskit VQE for separate spin orbitals")
     nel = o.as_electrons
     if o.as_selection == "AVAS":
@@ -87,7 +110,9 @@ def block(o, total, axes, mult, natoms=None):
             not ids or len(ids) != n or len(set(ids)) != n or min(ids) < 1 for ids in lists
         ):
             raise ValueError("Use one unique active orbital list per spin with matching sizes")
-        dimensions(n, nel, o.active, mult, unrestricted)
+        if chosen == AUTO_CI:
+            chosen = space_plan(n, nel, mult, unrestricted)["solver"]
+        count = dimensions(n, nel, chosen, mult, unrestricted)
         inactive = (total - nel) // 2
         occupied = [(total + mult - 1) // 2]
         if unrestricted:
@@ -107,7 +132,9 @@ def block(o, total, axes, mult, natoms=None):
         o.active == "vibe-qc SCI" and o.as_target < 1
     ):
         raise ValueError("Check the active electron count or determinant target")
-    solver = "# vibe-cp2k solver = " + o.active
+    solver = "# vibe-cp2k solver = " + chosen
+    if o.active == AUTO_CI and o.as_selection == "Manual":
+        solver += f"\n# Exact CI: {count} determinants, {count * 8} bytes per real vector"
     if o.active == "vibe-qc SCI":
         solver += f"\n# vibe-cp2k determinants = {o.as_target}"
     from .schema import catalog

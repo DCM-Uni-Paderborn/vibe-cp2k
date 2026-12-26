@@ -1,6 +1,7 @@
 """Compare CP2K exports to external energies, atomic forces and Cauchy stresses."""
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,10 @@ def compare_sample(reader, ref):
 
     data = read(reader)
     method = ref["method"].upper()
-    if method not in ("MACE", "DEEPMD") or data.get("potential") != method:
+    if method == "SIRIUS":
+        if data.get("method") != method:
+            raise ValueError("Reference and archive must both use SIRIUS")
+    elif method not in ("MACE", "DEEPMD") or data.get("potential") != method:
         raise ValueError("Reference potential and archive differ")
     if ref.get("model_sha256") and data.get("model_sha256") != ref["model_sha256"]:
         raise ValueError("Different model checksum")
@@ -52,6 +56,49 @@ def compare_sample(reader, ref):
     if not all(np.isfinite(v).all() for v in differences):
         raise ValueError("Nonfinite residual")
     return differences
+
+
+def compare_backends(reference, candidate):
+    """Compare two periodic exports without inferring which hardware was used."""
+    from .observables import read
+
+    data = read(reference)
+    method = data.get("potential") or data.get("method")
+    digest = data.get("model_sha256")
+    if method not in ("MACE", "DEEPMD", "SIRIUS"):
+        raise ValueError("Choose MACE, DeepMD or SIRIUS results")
+    if method != "SIRIUS" and (
+        not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
+    ):
+        raise ValueError("Need a reference model checksum")
+    st = reference.read_structure()
+    e = reference.manifest_json()["energies"]["total"]
+    forces = reference.read_forces("forces")
+    if (
+        not all(st.pbc)
+        or e["units"] != "hartree"
+        or forces.gradient is None
+        or forces.stress is None
+    ):
+        raise ValueError("Need periodic reference energy, forces and stress")
+    ref = {
+        "method": method,
+        "model_sha256": digest,
+        "cell_A": st.lattice_vectors,
+        "symbols": [a.symbol for a in st.atoms],
+        "positions_A": [a.position for a in st.atoms],
+        "energy_Ha": e["value"],
+        "forces_Ha_bohr": -array(forces.gradient),
+        "stress_Ha_bohr3": forces.stress,
+    }
+    differences = compare_sample(candidate, ref)
+    return {
+        "method": method,
+        "atoms": len(st.atoms),
+        "max_abs": {
+            key: float(np.max(abs(value))) for key, value in zip(KEYS, differences, strict=True)
+        },
+    }
 
 
 def validate_models(manifest):

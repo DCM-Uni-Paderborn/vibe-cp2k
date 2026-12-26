@@ -4,7 +4,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.25.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.26.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -433,7 +433,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.25.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.26.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -859,3 +859,75 @@ densities or nonadiabatic couplings.
   magnitude of each Hann-windowed, weighted-mean-subtracted transform. This
   is not an absorption cross section. The time step limits the bandwidth and
   the total duration limits the resolution.
+
+## Restart audits
+
+Choose **NaCl · flexible TIP3P** for a neutral, three-dimensional periodic
+cell containing water and equal numbers of sodium and chloride ions.
+The water bonds and angles are flexible. The nonbonded parameters follow the
+OpenMM Amber14 TIP3P file, including its Na and Cl entries, with arithmetic
+mixing of diameters and geometric mixing of well depths. Use a cutoff shorter
+than half the smallest cell height. In QM/MM include complete neutral water
+molecules in the QM selection and keep the ions in the classical region.
+This preset is a starting point for validation at the intended state point.
+
+FIST's **Trajectory output interval** controls positions, cell, stress and
+requested velocities and forces together. Choose a divisor of the segment
+length. CP2K's energy table can retain its original sampling frequency.
+
+```sh
+vibe-cp2k --md-audit first/calculation-1.ener second/calculation-1.ener --equilibrate-fs 5000
+```
+
+The audit reads consecutive seven-column CP2K energy files in order with
+constant working memory. It checks every step and timestamp at one fixed
+stride, also during equilibration. A repeated boundary sample must match
+all physical columns. The reported temperature spread is the sample standard
+deviation. Drift is the fitted slope of CP2K's conserved quantity. The
+meaning of this quantity depends on the ensemble. Supply segments from
+the same physical calculation. The energy table alone cannot verify atom
+identities or detect gaps that preserve the apparent stride.
+
+## Comparing CPU and GPU exports
+
+In the SIRIUS editor choose **GPU** for a CUDA-capable SIRIUS build.
+The default is **CPU**. Configure the corresponding executable with
+`CP2K_SIRIUS_EXECUTABLE`. For MACE or DeepMD set `CP2K_TORCH_EXECUTABLE`
+to a build with the required model backend. Hardware selection for those
+models belongs to the backend and scheduler. Verify actual device use with
+runtime diagnostics or a profiler. CP2K, CUDA and model files are separate
+installations.
+
+Run ENERGY_FORCE with analytical stress using identical inputs and data.
+For periodic SIRIUS, MACE or DeepMD results, compare the two QVF exports.
+
+```sh
+vibe-cp2k --compare-backends cpu/calculation.qvf gpu/calculation.qvf
+```
+
+The command checks the method, ordered atoms, cell, periodic positions and,
+for ML models, matching model hashes. It reports absolute energy differences
+per atom, largest force component difference and largest stress component
+difference in atomic units. It compares total electronic energy for SIRIUS.
+Check the input, pseudopotentials, k-point grid and magnetic state separately.
+The archive does not prove which hardware ran a calculation.
+
+## Planning active spaces
+
+```sh
+vibe-cp2k --space-plan 10 10
+vibe-cp2k --space-plan 7 7 --multiplicity 2
+```
+
+The arguments are active electrons and spatial orbitals. Counts are for
+fixed spin projection. Array sizes assume real doubles and exclude solver
+workspace. CAS(10,10) needs 63,504 determinants in the singlet projection.
+One CI vector takes 508,032 bytes. A full dense Hamiltonian would take
+32,262,064,128 bytes. Check available memory before choosing a larger space.
+
+**Automatic exact CI** writes the concrete solver to the generated deck.
+It selects vibe-qc CASCI within its 2,500-determinant limit and supported
+spin indexing. Otherwise it selects PySCF FCI. AVAS selects PySCF FCI
+because the projection fixes the dimension at run time. Install the chosen
+client before launching. Explicit solver choices retain their existing
+validation. Selected CI remains a separate, approximate option.

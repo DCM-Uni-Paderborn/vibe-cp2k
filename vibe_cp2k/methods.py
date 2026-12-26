@@ -138,7 +138,7 @@ def sirius(o, symbols, axes):
         "CONTROL",
         "GEN_EVP_SOLVER_NAME LAPACK",
         "STD_EVP_SOLVER_NAME LAPACK",
-        "PROCESSING_UNIT CPU",
+        "PROCESSING_UNIT " + o.pw_device,
         "VERBOSITY 1",
     )
     pw = section(

@@ -484,10 +484,15 @@ def electronic(o, symbols, axes, charge, mult):
     ), kinds
 
 
-def water_checks(signs, xyz, cell, axes, qm):
+def water_checks(signs, xyz, cell, axes, qm, *, electrolyte=False):
     oxy = [i for i, s in enumerate(signs) if s == "O"]
     hyd = [i for i, s in enumerate(signs) if s == "H"]
-    if not oxy or len(hyd) != 2 * len(oxy) or len(signs) != 3 * len(oxy):
+    if electrolyte:
+        if set(signs) != {"Na", "Cl", "H", "O"} or signs.count("Na") != signs.count("Cl"):
+            raise ValueError("Provide water and equal numbers of sodium and chloride ions")
+        if axes != "XYZ" or any(signs[i - 1] in ("Na", "Cl") for i in qm):
+            raise ValueError("NaCl requires a periodic cell with both ions in the MM region")
+    if not oxy or len(hyd) != 2 * len(oxy) or (not electrolyte and len(signs) != 3 * len(oxy)):
         raise ValueError("The flexible H₂O force field only applies to neutral water molecules")
     inv = np.linalg.inv(cell)
     bonds = []
@@ -537,7 +542,8 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
         return section("MM", o.mm), o.topology, types
     if axes not in {"XYZ", "NONE"}:
         raise ValueError("Use custom MM electrostatics for partial periodicity")
-    water = o.potential == "Water · flexible"
+    electrolyte = o.potential == "NaCl · flexible TIP3P"
+    water = electrolyte or o.potential == "Water · flexible"
     clauses = []
     pairs = []
     use_ewald = False
@@ -590,22 +596,41 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
         if water:
             if charge:
                 raise ValueError("Flexible water requires total charge zero")
-            connectivity = water_checks(signs, xyz, cell, axes, set(qm))
+            connectivity = water_checks(signs, xyz, cell, axes, set(qm), electrolyte=electrolyte)
             params = {"O": (78.198, 3.166, -0.8476), "H": (0, 0, 0.4238)}
+            if electrolyte:
+                if qm and o.qm_charge:
+                    raise ValueError("Use a neutral QM region of complete water molecules")
+                heights = 1 / np.linalg.norm(np.linalg.inv(cell), axis=0)
+                if o.rcut <= 0 or 2 * o.rcut >= min(heights):
+                    raise ValueError(
+                        "NaCl requires a positive cutoff below half the smallest cell height"
+                    )
+                # OpenMM amber14/tip3p.xml. Convert kJ/mol to K and nm to angstrom.
+                # CP2K CHARMM uses k*(x-x0)^2, OpenMM uses k*(x-x0)^2/2.
+                gas = 0.00831446261815324
+                params = {
+                    "O": (0.635968 / gas, 3.150752406575124, -0.834),
+                    "H": (0, 0, 0.417),
+                    "Na": (0.3658460312 / gas, 2.439280690268249, 1),
+                    "Cl": (0.148912744 / gas, 4.477656957373345, -1),
+                }
             clauses.extend(
                 [
                     section(
                         "BOND",
                         "KIND CHARMM",
                         "ATOMS O H",
-                        "K [kcalmol*angstrom^-2] 450",
+                        "K [kcalmol*angstrom^-2] 553"
+                        if electrolyte
+                        else "K [kcalmol*angstrom^-2] 450",
                         "R0 [angstrom] 0.9572",
                     ),
                     section(
                         "BEND",
                         "KIND CHARMM",
                         "ATOMS H O H",
-                        "K [kcalmol*rad^-2] 55",
+                        "K [kcalmol*rad^-2] 100" if electrolyte else "K [kcalmol*rad^-2] 55",
                         "THETA0 [deg] 104.52",
                     ),
                 ]
@@ -767,14 +792,18 @@ def motion(o, ranks, locked, axes, blocks):
             )
         )
     if o.run in ("GEO_OPT", "CELL_OPT", "MD"):
+        stride = o.md_stride if o.run == "MD" and o.method == "FIST" else 1
+        if stride > 1 and o.steps % stride:
+            raise ValueError("Choose an MD output interval that divides the number of steps")
+        each = section("EACH", f"{o.run} {stride}")
         parts.append(
             section(
                 "PRINT",
-                section("TRAJECTORY", "FORMAT XYZ", section("EACH", o.run + " 1")),
-                section("VELOCITIES", "FORMAT XYZ", "UNIT bohr*au_t^-1", section("EACH", "MD 1"))
+                section("TRAJECTORY", "FORMAT XYZ", each),
+                section("VELOCITIES", "FORMAT XYZ", "UNIT bohr*au_t^-1", each)
                 if o.run == "MD" and o.vel_history == "On"
                 else "",
-                section("STRESS ON", section("EACH", o.run + " 1"))
+                section("STRESS ON", each)
                 if axes != "NONE"
                 and (
                     o.stress in ("ANALYTICAL", "NUMERICAL")
@@ -786,10 +815,8 @@ def motion(o, ranks, locked, axes, blocks):
                     )
                 )
                 else "",
-                section("FORCES", "FORMAT XYZ", section("EACH", o.run + " 1"))
-                if o.force_history == "On"
-                else "",
-                section("CELL ON", section("EACH", o.run + " 1")) if axes != "NONE" else "",
+                section("FORCES", "FORMAT XYZ", each) if o.force_history == "On" else "",
+                section("CELL ON", each) if axes != "NONE" else "",
             )
         )
     if locked:

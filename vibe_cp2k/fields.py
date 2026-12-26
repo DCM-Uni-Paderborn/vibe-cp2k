@@ -57,6 +57,8 @@ MD = {"method": "Quickstep|FIST|QMMM|NNP", "run": "MD"}
 RTP = {"method": "Quickstep", "electronic": "GPW", "run": "RT_PROPAGATION"}
 BAND = {"method": "Quickstep|FIST|QMMM|NNP", "run": "BAND"}
 SOLVERS = ("vibe-qc CASCI", "vibe-qc FCI", "vibe-qc SCI", "vibe-qc CISD", "Qiskit VQE", "PySCF FCI")
+AUTO_CI = "Automatic exact CI"
+ACTIVE_CHOICES = (*SOLVERS, AUTO_CI)
 CASCI = {
     "method": "Quickstep",
     "run": "ENERGY",
@@ -413,7 +415,7 @@ FIELDS = [
         "active",
         "Active-space solver · replaces XC with HF",
         "Off",
-        ("Off", *SOLVERS),
+        ("Off", *ACTIVE_CHOICES),
         **CASCI,
     ),
     field(
@@ -422,7 +424,7 @@ FIELDS = [
         2,
         kind="number",
         as_selection="Manual",
-        active="|".join(SOLVERS),
+        active="|".join(ACTIVE_CHOICES),
         **CASCI,
     ),
     field(
@@ -430,7 +432,7 @@ FIELDS = [
         "Orbital selection",
         "Manual",
         ("Manual", "AVAS"),
-        active="|".join(SOLVERS),
+        active="|".join(ACTIVE_CHOICES),
         **CASCI,
     ),
     field(
@@ -438,7 +440,7 @@ FIELDS = [
         "AVAS atoms · 1-based",
         "1 2",
         as_selection="AVAS",
-        active="|".join(SOLVERS),
+        active="|".join(ACTIVE_CHOICES),
         **CASCI,
     ),
     field(
@@ -446,7 +448,7 @@ FIELDS = [
         "AVAS STO-6G shells · shared or one per atom",
         "1s",
         as_selection="AVAS",
-        active="|".join(SOLVERS),
+        active="|".join(ACTIVE_CHOICES),
         **CASCI,
     ),
     field(
@@ -455,7 +457,7 @@ FIELDS = [
         0.2,
         kind="number",
         as_selection="AVAS",
-        active="|".join(SOLVERS),
+        active="|".join(ACTIVE_CHOICES),
         **CASCI,
     ),
     field("as_target", "SCI determinant target", 100, kind="number", active="vibe-qc SCI", **CASCI),
@@ -464,7 +466,7 @@ FIELDS = [
         "Active MO indices · 1-based · α | β for UKS, or one shared list",
         "1 2",
         as_selection="Manual",
-        active="|".join(SOLVERS),
+        active="|".join(ACTIVE_CHOICES),
         **CASCI,
     ),
     field(
@@ -472,7 +474,7 @@ FIELDS = [
         "Max. embedding iterations",
         30,
         kind="number",
-        active="|".join(SOLVERS),
+        active="|".join(ACTIVE_CHOICES),
         **CASCI,
     ),
     field("admm", "ADMM", "Off", ("Off", "On"), **ADMM),
@@ -587,6 +589,7 @@ FIELDS = [
     field("hill_height", "Hill height (hartree)", 0.0001, kind="number", metadyn="Distance", **MD),
     field("hill_steps", "Hill deposition interval", 20, kind="number", metadyn="Distance", **MD),
     field("hill_width", "Distance SCALE (bohr)", 0.2, kind="number", metadyn="Distance", **MD),
+    field("pw_device", "SIRIUS processing unit", "CPU", ("CPU", "GPU"), method="SIRIUS"),
     field("pw", "SIRIUS PW_CUTOFF (bohr⁻¹)", 20.0, kind="number", method="SIRIUS"),
     field("gk", "GK_CUTOFF (bohr⁻¹)", 6.0, kind="number", method="SIRIUS"),
     field("sirius_grid", "SIRIUS k-point grid", "1 1 1", method="SIRIUS"),
@@ -765,6 +768,7 @@ FIELDS = [
         "Water · flexible",
         (
             "Water · flexible",
+            "NaCl · flexible TIP3P",
             "Lennard-Jones",
             "CHARMM PSF",
             "AMBER topology",
@@ -792,7 +796,7 @@ FIELDS = [
         6,
         kind="number",
         method=MM,
-        potential="Lennard-Jones|Water · flexible",
+        potential="Lennard-Jones|Water · flexible|NaCl · flexible TIP3P",
     ),
     field(
         "model", "Model file · absolute path or CP2K data file", method=MM, potential="MACE|DeepMD"
@@ -839,6 +843,9 @@ FIELDS = [
         ("Off", "On"),
         method="FIST",
         run="MD|ENERGY|ENERGY_FORCE",
+    ),
+    field(
+        "md_stride", "Trajectory output interval (steps)", 1, kind="number", method="FIST", run="MD"
     ),
     field(
         "vel_history", "Save MD velocities for VACF", "Off", ("Off", "On"), method=DIRECT, run="MD"

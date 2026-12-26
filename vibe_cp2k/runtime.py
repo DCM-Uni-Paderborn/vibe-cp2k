@@ -367,6 +367,33 @@ def main():
     parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
     action.add_argument(
+        "--compare-backends",
+        type=Path,
+        nargs=2,
+        metavar=("REFERENCE_QVF", "CANDIDATE_QVF"),
+        help="Compare energies, forces and full stresses for two periodic ML or SIRIUS results",
+    )
+    action.add_argument(
+        "--space-plan",
+        type=int,
+        nargs=2,
+        metavar=("ELECTRONS", "ORBITALS"),
+        help="Estimate exact CI dimensions and per-array storage for the selected multiplicity",
+    )
+    action.add_argument(
+        "--md-audit",
+        type=Path,
+        nargs="+",
+        metavar="ENER",
+        help="Stream CP2K energy histories in restart order and verify step and time continuity",
+    )
+    parser.add_argument(
+        "--equilibrate-fs",
+        type=float,
+        default=0.0,
+        help="Exclude the initial duration from MD statistics",
+    )
+    action.add_argument(
         "--archive-job",
         type=Path,
         metavar="INPUT",
@@ -641,6 +668,8 @@ def main():
     parser.add_argument("-i", default="calculation.inp")
     parser.add_argument("-o", default="calculation.out")
     args = parser.parse_args()
+    if args.equilibrate_fs and not args.md_audit:
+        parser.error("--equilibrate-fs requires --md-audit")
     if args.ligand and not args.parameterize:
         parser.error("--ligand requires --parameterize host.pdb")
     try:
@@ -753,6 +782,43 @@ def main():
                         args.min_overlap,
                     )
                 )
+            return
+        if args.compare_backends:
+            import json
+
+            try:
+                from vibeviewer.qvf import QVFReader
+            except ImportError as exc:
+                raise ValueError(
+                    "Backend comparison requires the vibeviewer desktop package"
+                ) from exc
+            from .model_validation import compare_backends
+
+            a, b = args.compare_backends
+            try:
+                with QVFReader(a) as ref, QVFReader(b) as other:
+                    print(json.dumps(compare_backends(ref, other), indent=2, allow_nan=False))
+            except (KeyError, TypeError, AttributeError) as error:
+                raise ValueError("Invalid or incomplete backend result") from error
+            return
+        if args.space_plan:
+            import json
+
+            from .active import space_plan
+
+            nel, n = args.space_plan
+            print(json.dumps(space_plan(n, nel, args.multiplicity), indent=2))
+            return
+        if args.md_audit:
+            import json
+
+            from .mdstats import audit_energy
+
+            print(
+                json.dumps(
+                    audit_energy(args.md_audit, args.equilibrate_fs), indent=2, allow_nan=False
+                )
+            )
             return
         if args.doctor:
             import json

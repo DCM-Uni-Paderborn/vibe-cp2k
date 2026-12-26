@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vibe_cp2k.model_validation import KEYS, compare_sample, validate_models
+from vibe_cp2k.model_validation import KEYS, compare_backends, compare_sample, validate_models
 
 
 class Reference(unittest.TestCase):
@@ -43,6 +43,17 @@ class Reference(unittest.TestCase):
         )
         mock.start()
         self.addCleanup(mock.stop)
+
+    def test_pair(self):
+        results = compare_backends(self.reader, self.reader)
+        self.assertEqual(results["max_abs"], dict.fromkeys(KEYS, 0.0))
+        with patch("vibe_cp2k.observables.read", return_value={"method": "SIRIUS"}):
+            self.assertEqual(compare_backends(self.reader, self.reader)["method"], "SIRIUS")
+        with (
+            patch("vibe_cp2k.observables.read", return_value={"potential": "MACE"}),
+            self.assertRaisesRegex(ValueError, "checksum"),
+        ):
+            compare_backends(self.reader, self.reader)
 
     def test_records(self):
         self.assertTrue(all(not v.any() for v in compare_sample(self.reader, self.data)))

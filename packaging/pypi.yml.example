@@ -1,0 +1,36 @@
+# Inactive example. Review before placing in .github/workflows/pypi.yml.
+name: Publish a verified GitHub release to PyPI
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version without the v prefix
+        required: true
+        type: string
+permissions: {}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Fetch the two assets and check their published digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          wheel="vibe_cp2k-$VERSION-py3-none-any.whl"
+          source="vibe_cp2k-$VERSION.tar.gz"
+          mkdir dist
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p SHA256SUMS
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p "$wheel" -p "$source" -D dist
+          cd dist
+          for file in "$wheel" "$source"; do
+            test "$(awk -v f="$file" '$2 == f {print $1}' ../SHA256SUMS)" = "$(sha256sum "$file" | cut -d' ' -f1)"
+          done
+      - uses: pypa/gh-action-pypi-publish@release/v1
