@@ -525,9 +525,7 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
     if o.potential == "CHARMM PSF":
         from .forcefield import charmm
 
-        if qm:
-            raise ValueError("Select a dedicated QM/MM template for PSF link atoms")
-        return charmm(o, signs, axes, charge, xyz, cell)
+        return charmm(o, signs, axes, charge, xyz, cell, qm)
     if o.potential == "Custom MM":
         if not o.mm:
             raise ValueError("Supply the contents of &MM")
@@ -849,10 +847,16 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
         )
 
     cellblock = cell_section(cell, axes)
-    if o.method == "MIXED" and (o.mix_first or o.mix_second):
+    if o.method == "MIXED" and (o.mix_first or o.mix_second or o.mix_more or o.mix_weights):
         from .subsystems import mixed
 
         return apply(mixed(structure, o, charge, mult, ranks), o.xml_settings)
+    if o.method == "EMBED" and o.embed_indices and not o.embed_source:
+        from .subsystems import embed
+
+        if locked:
+            raise ValueError("Unfreeze atoms before generating EMBED")
+        return apply(embed(structure, o, charge, mult, ranks), o.xml_settings)
     if o.method == "EMBED" and o.embed_source:
         import json
 

@@ -10,3 +10,5 @@ include integration/test_partial.py integration/test_active_path.py integration/
 include integration/desktop_smoke.py integration/test_launchers.py integration/test_pint_stream.py
 include integration/model_references.py integration/test_model_validation.py integration/periodic_reference.py
 include integration/test_regions.py
+include integration/electronic_restart.py integration/magnetic_reference.py integration/model_quickstep.py
+include integration/test_mdvalidate.py integration/local_jobs.py integration/local_switch.py integration/local_upload.py

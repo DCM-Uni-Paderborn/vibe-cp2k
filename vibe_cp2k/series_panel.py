@@ -74,12 +74,22 @@ def k_items(points):
     ]
 
 
-def activate(reader, plotter, state, section):
-    clear(plotter, state)
+def reset_choices(state):
+    """Drop metadata from the previous electronic state, including hidden selectors."""
     state.series_enabled = False
-    state.series_md = False
     state.series_bloch = False
     state.series_unrestricted = False
+    state.series_soc = False
+    state.series_choices = []
+    state.series_kitems = []
+    state.series_summary = state.series_energy = state.series_group = ""
+    state.series_frame_error = ""
+
+
+def activate(reader, plotter, state, section):
+    clear(plotter, state)
+    reset_choices(state)
+    state.series_md = False
     links = frames(section)
     partial = section.kind == "wavefunction.gto" and reader.read_json_member(
         section.id, "mo_metadata"
@@ -103,15 +113,26 @@ def activate(reader, plotter, state, section):
     state.series_mo = 1
     state.series_track = bool(links)
     state.series_path = ""
-    update_choices(reader, state, section)
+    refresh_choices(reader, plotter, state, section)
+
+
+def refresh_choices(reader, plotter, state, section):
+    """A missing electronic step must not disable later frames or leave an old plot."""
+    try:
+        update_choices(reader, state, section)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError) as exc:
+        reset_choices(state)
+        state.series_frame_error = str(exc)
     state.series_enabled = bool(state.series_choices)
+    if not state.series_enabled:
+        host.clear_surfaces(plotter)
 
 
 def update_choices(reader, state, section):
     """Select the same wavefunction on activation and when the displayed frame changes."""
     links = frames(section)
     index = int(getattr(state, "trajectory_frame", 0) or 0) if links else 0
-    state.series_choices = []
+    reset_choices(state)
     if getattr(reader, "has_edit_overlay", False):
         return
     wf = resolve(reader, section, index) if links else section
@@ -368,6 +389,7 @@ async def compute(viewer, whole):
 
 def bind(viewer):
     state = viewer.server.state
+    reset_choices(state)
     state.series_enabled = state.series_busy = state.series_md = False
     state.series_k = state.series_mo = 1
     state.series_grid = 28
@@ -395,13 +417,11 @@ def bind(viewer):
 
     @host.watch(viewer, "trajectory_frame")
     def update_frame_fields(**kwargs):
-        if not state.series_enabled or not state.series_md:
+        if not state.series_md:
             return
-        try:
-            update_choices(viewer.reader, state, viewer.reader.get_section(state.selected_section))
-        except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
-            state.series_choices = []
-            state.series_note = str(exc)
+        section = viewer.reader.get_section(state.selected_section)
+        if section is not None:
+            refresh_choices(viewer.reader, viewer.plotter, state, section)
 
     def symmetry():
         state.series_operation = 0
@@ -512,6 +532,7 @@ def controls(v, html, ctrl):
         "disabled": ("series_busy",),
         "classes": "mb-2",
     }
+    html.Div("{{ series_frame_error }}", v_if=("series_frame_error",), classes="text-caption")
     with html.Div(v_if=("series_enabled",), classes="mt-2 mb-3"):
         html.Div("{{ series_summary }}", classes="text-caption mb-2")
         v.VSelect(

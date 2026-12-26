@@ -12,6 +12,23 @@ from vibe_cp2k.extensions import SpinorDetails, cp2k_importer, viewer_generator
 
 
 class PluginTests(unittest.TestCase):
+    def test_queue_prefers_the_centroid_or_band_over_static_auxiliary_files(self):
+        from vibe_cp2k.desktop import _result_priority
+
+        files = [
+            Path(name)
+            for name in (
+                "water-centroid-pos-1.qvf",
+                "water-pos-1.qvf",
+                "calculation.qvf",
+                "water-pos-1.xyz",
+            )
+        ]
+        self.assertEqual(sorted(files, key=_result_priority, reverse=True), files)
+        self.assertGreater(
+            _result_priority(Path("calculation-band.qvf")), _result_priority(files[2])
+        )
+
     def test_writer_keeps_the_builtin_name_free_and_maps_frozen_atoms(self):
         from vibeviewer.input_writers import PROGRAMS, InputSettings
 

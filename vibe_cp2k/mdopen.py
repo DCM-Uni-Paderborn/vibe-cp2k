@@ -134,11 +134,13 @@ def summary(path):
             if (
                 key == "sections.item.members.metadata.path"
                 and isinstance(val, str)
-                and val.startswith("sections/trajectory/")
+                and val.startswith(("sections/trajectory/", "trajectory/"))
             ):
                 meta = val
             if key == "sections.item.x_cp2k_run_type" and val in ("MD", "PINT", "i-PI"):
                 cp2k = True
+            if key == "sections.item.x_cp2k_run_type" and val in ("GEO_OPT", "CELL_OPT", "BAND"):
+                return None
             if key == "sections.item.label" and val in (
                 "PINT centroid",
                 "Ring polymers · replica links",
@@ -149,7 +151,9 @@ def summary(path):
                 return None
         if not cp2k and converted and meta:
             with archive.open(meta) as stream:
-                cp2k = any(k == "kind" and v == "md" for k, _, v in ijson.parse(stream))
+                # The original XYZ converter omitted kind on coordinate-only trajectories.
+                kind = next((v for k, _, v in ijson.parse(stream) if k == "kind"), None)
+                cp2k = kind == "md" or (kind is None and meta.startswith("trajectory/"))
         if cp2k:
             return dict(info, provenance=provenance, sections=preview, count=count)
     return None
@@ -188,8 +192,16 @@ class Transfer:
         self.work = None
         self.timeout = None
         self.key = None
+        self.partial = None
 
     def cancel(self):
+        if self.partial:
+            self.partial.cancel()
+        self.detach()
+
+    def detach(self):
+        """Release this page's handle, keeping a durable checkpoint for the next page."""
+        self.partial = None
         if self.timeout:
             self.timeout.cancel()
             self.timeout = None
@@ -205,10 +217,11 @@ class Transfer:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self.timeout = loop.call_later(300, self.cancel)
+        self.timeout = loop.call_later(300, self.detach)
 
-    def start(self, name, size):
+    def start(self, name, size, *, persistent=False, ticket=None):
         from .schema import CACHE
+        from .uploads import PartialUpload
 
         if (
             not isinstance(name, str)
@@ -220,23 +233,35 @@ class Transfer:
             raise ValueError("Invalid QVF or XYZ name")
         if type(size) is not int or size <= 0:
             raise ValueError("Choose a nonempty file")
-        self.cancel()
+        self.detach()
         CACHE.mkdir(parents=True, exist_ok=True)
         import shutil
 
+        if persistent is True:
+            self.partial = PartialUpload(CACHE, name, size, CHUNK, ticket)
+        self.offset = self.partial.offset if self.partial else 0
         free = shutil.disk_usage(CACHE).free
-        if size > free:
+        remaining = size - self.offset
+        if remaining > free:
+            if self.partial and not self.offset:
+                self.cancel()
             raise ValueError(
-                f"Upload requires {size / 2**20:.1f} MiB, only {free / 2**20:.1f} MiB free"
+                f"Upload requires {remaining / 2**20:.1f} MiB, only {free / 2**20:.1f} MiB free"
             )
-        self.work = tempfile.TemporaryDirectory(dir=CACHE, prefix="import-")
-        self.path = Path(self.work.name) / name
-        self.path.touch(exist_ok=False)
+        self.name = name
+        if self.partial:
+            self.path = self.partial.path
+        else:
+            self.work = tempfile.TemporaryDirectory(dir=CACHE, prefix="import-")
+            self.path = Path(self.work.name) / name
+            self.path.touch(exist_ok=False)
         self.size = size
-        self.offset = 0
         self.key = uuid4().hex
         self.wait()
-        return {"id": self.key, "block": CHUNK}
+        reply = {"id": self.key, "block": CHUNK, "offset": self.offset}
+        if self.partial:
+            reply.update(ticket=self.partial.ticket, prefix=self.partial.prefix.hex())
+        return reply
 
     def append(self, offset, data):
         if (
@@ -249,8 +274,11 @@ class Transfer:
         raw = base64.b64decode(data, validate=True)
         if not raw or len(raw) > min(CHUNK, self.size - self.offset):
             raise ValueError("Unexpected upload length")
-        with self.path.open("ab") as out:
-            out.write(raw)
+        if self.partial:
+            self.partial.append(raw)
+        else:
+            with self.path.open("ab") as out:
+                out.write(raw)
         self.offset += len(raw)
         self.wait()
         return {"offset": self.offset}
@@ -258,6 +286,13 @@ class Transfer:
     def finish(self):
         if self.offset != self.size or self.path.stat().st_size != self.size:
             raise ValueError("Incomplete trajectory upload")
+        if self.partial:
+            from .schema import CACHE
+
+            self.work = tempfile.TemporaryDirectory(dir=CACHE, prefix="import-")
+            self.path = Path(self.work.name) / self.name
+            self.partial.publish(self.path)
+            self.partial = None
         reader = load(self.path, self.work)
         self.work = None
         self.cancel()
@@ -313,19 +348,28 @@ def bind(viewer):
             return {"error": "Expired transfer"}
         try:
             if action == "start":
-                return transfer.start(data["name"], data["size"])
+                return transfer.start(
+                    data["name"],
+                    data["size"],
+                    persistent=data.get("persistent", False),
+                    ticket=data.get("ticket"),
+                )
             if action == "append":
                 return transfer.append(data["offset"], data["data"])
             if action == "pause":
+                if transfer.partial:
+                    transfer.partial.pause()
                 transfer.wait()
                 return {"offset": transfer.offset}
             if action == "finish":
                 adopt(transfer.finish(), transfer.path.name)
-            else:
+            elif action == "cancel":
                 transfer.cancel()
+            else:
+                raise ValueError("Unknown upload action")
             return {"ok": True}
         except errors as exc:
-            transfer.cancel()
+            transfer.detach()
             state.status_message = f"Cannot open file: {exc}"
             return {"error": state.status_message}
 

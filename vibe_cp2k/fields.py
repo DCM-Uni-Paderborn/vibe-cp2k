@@ -852,6 +852,17 @@ FIELDS = [
     field("mix_first", "First component settings · JSON", kind="area", method="MIXED"),
     field("mix_second", "Second component settings · JSON", kind="area", method="MIXED"),
     field("mix_fraction", "First component weight", "0.5", method="MIXED"),
+    field("mix_more", "Additional component settings · JSON list", kind="area", method="MIXED"),
+    field("mix_weights", "All component weights · sum to one", method="MIXED"),
+    field(
+        "embed_settings",
+        "EMBED without a template · common Quickstep settings (JSON)",
+        kind="area",
+        method="EMBED",
+    ),
+    field(
+        "embed_high", "EMBED cluster · higher level settings (JSON)", kind="area", method="EMBED"
+    ),
     field("embed_map", "EMBED mapping", "Native", ("Native", "Rebuild"), method="EMBED"),
     field(
         "embed_charges", "DFT charges in component order · JSON, null keeps native", method="EMBED"

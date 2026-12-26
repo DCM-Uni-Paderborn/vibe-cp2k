@@ -114,6 +114,11 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--without-plugin", action="store_true")
+    parser.add_argument(
+        "--chrome-executable",
+        type=Path,
+        help="Local Google Chrome or Chrome for Testing executable",
+    )
     parser.add_argument("--bin", type=Path, default=Path(sys.executable).parent)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
@@ -131,7 +136,12 @@ from importlib.metadata import entry_points
 from vibesketcher.document import new_document, Species, Conformer
 import sys
 installed=sys.argv[1]=="True"
-assert (find_spec("vibe_cp2k") is not None)==installed
+# On macOS pip can leave an empty namespace directory after removal.
+spec=find_spec("vibe_cp2k")
+assert bool(spec and spec.loader is not None)==installed
+if not installed and spec is not None:
+    for location in spec.submodule_search_locations or ():
+        assert not any(p.is_file() for p in Path(location).rglob("*"))
 assert bool(entry_points(group="vibeview.input_generators",name="vibe-cp2k"))==installed
 doc=new_document()
 doc.species.append(Species(id="water",conformers=[Conformer(method="input",symbols=list("OHH"),xyz_angstrom=[[0.,0.,0.],[.757,0,.586],[-.757,0,.586]])]))
@@ -142,7 +152,12 @@ Path("water.vsk").write_text(doc.model_dump_json(by_alias=True))
             cwd=folder,
             check=True,
         )
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        options = (
+            {"executable_path": str(args.chrome_executable)}
+            if args.chrome_executable
+            else {"channel": "chrome"}
+        )
+        browser = pw.chromium.launch(headless=True, **options)
         try:
             for sketch in (True, False):
                 exercise(browser, folder, args.bin, sketch, not args.without_plugin)

@@ -113,13 +113,29 @@ def _submit(viewer, queue, binary, folder, resources):
     return job
 
 
+def _result_priority(path):
+    """Activate the moving system over a static companion or an individual bead."""
+    if path.suffix.lower() != ".qvf":
+        return 0
+    if "-centroid-pos-" in path.name or path.name == "calculation-band.qvf":
+        return 3
+    if "-pos-" in path.name:
+        return 2
+    return int(path.name in {"calculation.qvf", "embedded.qvf"})
+
+
 def launcher():
     if not _available():
         return None
 
-    from vibeviewer.engine_plugins import LocalLauncher
+    from vibeviewer import engine_plugins as host
 
-    return LocalLauncher("CP2K", "cp2k", _resources, cp2k_resources, _submit)
+    args = ("CP2K", "cp2k", _resources, cp2k_resources, _submit)
+    if not hasattr(host, "JobOutput"):
+        return host.LocalLauncher(*args)
+
+    output = host.JobOutput(log="calculation.out", priority=_result_priority)
+    return host.LocalLauncher(*args, output=output)
 
 
 def _supports(reader, section, frame=None):
@@ -160,12 +176,18 @@ def fields():
     from vibeviewer.engine_plugins import FieldProvider
 
     from . import field_panel, mdopen, series_panel, volumes
+    from .evaluate import frames
 
     def bind(viewer):
         field_panel.bind(viewer)
         mdopen.bind(viewer)
         viewer.ctrl.set("scalar_open")(lambda: volumes.open_cube(viewer))
 
+    options = {}
+    if hasattr(FieldProvider, "supports_frame"):
+        options["supports_frame"] = _supports
+    if hasattr(FieldProvider, "has_frames"):
+        options["has_frames"] = lambda section: bool(frames(section))
     return FieldProvider(
         "CP2K",
         _supports,
@@ -176,4 +198,5 @@ def fields():
         series_panel.clear,
         series_panel.draw_frame,
         field_panel.reset_document,
+        **options,
     )

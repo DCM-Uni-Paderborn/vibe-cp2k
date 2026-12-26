@@ -102,16 +102,46 @@ def mixed(structure, o, charge, mult, ranks):
 
     if o.run not in ("ENERGY", "ENERGY_FORCE") or o.extra or o.multi:
         raise ValueError("Use component settings only for MIXED single points")
-    weight = float(o.mix_fraction)
-    if not 0 <= weight <= 1:
-        raise ValueError("First weight must be between zero and one")
+    more = json.loads(o.mix_more or "[]")
+    if not isinstance(more, list):
+        raise TypeError("Additional MIXED components must be a JSON list")
+    components = [json.loads(o.mix_first or "{}"), json.loads(o.mix_second or "{}"), *more]
+    if more or o.mix_weights:
+        weights = [float(w) for w in o.mix_weights.replace(",", " ").split()]
+        if (
+            len(weights) != len(components)
+            or not np.isfinite(weights).all()
+            or min(weights) < 0
+            or abs(sum(weights) - 1) > 1.0e-10
+        ):
+            raise ValueError("Provide one nonnegative weight per component with sum one")
+        variables = [f"x{i}" for i in range(1, len(weights) + 1)]
+        parameters = [f"w{i}" for i in range(1, len(weights) + 1)]
+        generic = section(
+            "GENERIC",
+            "MIXING_FUNCTION "
+            + "+".join(w + "*" + x for w, x in zip(parameters, variables, strict=True)),
+            "VARIABLES " + " ".join(variables),
+            "PARAMETERS " + " ".join(parameters),
+            "VALUES " + " ".join(f"{w:.15g}" for w in weights),
+        )
+    else:
+        weight = float(o.mix_fraction)
+        if not 0 <= weight <= 1:
+            raise ValueError("First weight must be between zero and one")
+        generic = section(
+            "GENERIC",
+            "MIXING_FUNCTION w*X+(1-w)*Y",
+            "VARIABLES X Y",
+            "PARAMETERS w",
+            f"VALUES {weight:.15g}",
+        )
     labels, xyz, cell, axes, _ = geometry(structure, o)
     all_ids = list(range(1, len(labels) + 1))
     groups = []
     coord = []
     blocks = []
-    for text in (o.mix_first or "{}", o.mix_second or "{}"):
-        settings = json.loads(text)
+    for settings in components:
         if (
             not isinstance(settings, dict)
             or settings.get("method", "Quickstep") not in ("FIST", "NNP", "Quickstep", "QMMM")
@@ -148,16 +178,7 @@ def mixed(structure, o, charge, mult, ranks):
     if set().union(*groups) != set(all_ids):
         raise ValueError("Every atom must belong to at least one MIXED component")
     coupling = section(
-        "MIXED",
-        "MIXING_TYPE GENMIX",
-        mapping(groups, "MIXED") if mapped else "",
-        section(
-            "GENERIC",
-            "MIXING_FUNCTION w*X+(1-w)*Y",
-            "VARIABLES X Y",
-            "PARAMETERS w",
-            f"VALUES {weight:.15g}",
-        ),
+        "MIXED", "MIXING_TYPE GENMIX", mapping(groups, "MIXED") if mapped else "", generic
     )
     common = (
         section(
@@ -174,7 +195,7 @@ def mixed(structure, o, charge, mult, ranks):
                 section("GLOBAL", "PROJECT calculation", "RUN_TYPE " + o.run, "PRINT_LEVEL MEDIUM"),
                 section(
                     "MULTIPLE_FORCE_EVALS",
-                    "FORCE_EVAL_ORDER 2 3",
+                    "FORCE_EVAL_ORDER " + " ".join(str(i + 2) for i in range(len(blocks))),
                     "MULTIPLE_SUBSYS T" if mapped else "MULTIPLE_SUBSYS F",
                 ),
                 section(
@@ -185,6 +206,160 @@ def mixed(structure, o, charge, mult, ranks):
                     section("PRINT", section("FORCES ON")) if o.run == "ENERGY_FORCE" else "",
                 ),
                 *blocks,
+            ]
+        )
+        + "\n"
+    )
+
+
+def embed(structure, o, charge, mult, ranks):
+    """Generate CP2K's environment, cluster, reference, high-level cluster sequence."""
+    from .core import Atom, Structure
+    from .generator import build, geometry, integer
+
+    if o.run != "ENERGY" or mult != 1 or o.multi or o.extra:
+        raise ValueError("Use a closed-shell ENERGY calculation for the two-fragment EMBED builder")
+    labels, xyz, cell, axes, _ = geometry(structure, o)
+    all_ids = list(range(1, len(labels) + 1))
+    groups = json.loads(o.embed_indices)
+    if not isinstance(groups, list) or len(groups) != 2:
+        raise ValueError("Select the environment and cluster as two ordered EMBED fragments")
+    env, cluster = [valid_group(ids, len(labels)) for ids in groups]
+    if sorted(env + cluster) != all_ids:
+        raise ValueError("EMBED fragments must partition all atoms without overlap")
+    charges = json.loads(o.embed_charges or "[0,0]")
+    if not isinstance(charges, list) or len(charges) != 2:
+        raise ValueError("Provide two EMBED fragment charges")
+    qe, qc = [0 if q is None else integer(q) for q in charges]
+    if qe + qc != integer(charge):
+        raise ValueError("EMBED fragment charges must match the system charge")
+    common = json.loads(o.embed_settings or "{}")
+    high = json.loads(o.embed_high or "{}")
+    if not isinstance(common, dict) or not isinstance(high, dict):
+        raise TypeError("Use JSON objects for EMBED settings")
+    convergence = []
+    for key in ("dens_conv_int", "dens_conv_max"):
+        if key in common:
+            limit = float(common.pop(key))
+            if not np.isfinite(limit) or limit <= 0:
+                raise ValueError("Use positive finite embedding density thresholds")
+            convergence.append(f"{key.upper()} {limit:.15g}")
+    allowed = {
+        "xc",
+        "basis",
+        "basis_file",
+        "basis_by_element",
+        "pseudo_file",
+        "gth",
+        "pseudo_xc",
+        "cutoff",
+        "rel_cutoff",
+        "eps",
+        "max_scf",
+        "scf",
+        "poisson",
+    }
+    if (set(common) | set(high)) - allowed:
+        raise ValueError(
+            "Unsupported EMBED options. Use standard molecular Quickstep basis, functional, SCF and grid settings."
+        )
+    from .inputs import _index
+
+    for symbol in set(labels):
+        if (symbol, "RI_TZ") not in _index("BASIS_RI_cc-TZ"):
+            raise ValueError(
+                f"No RI_TZ embedding auxiliary basis for {symbol}. Use a native EMBED input."
+            )
+    if "gth" not in common and common.get("basis", "cc-TZ") == "cc-TZ":
+        common.setdefault("pseudo_file", "GTH_POTENTIALS")
+        aliases = {}
+        for symbol in set(labels):
+            names = [
+                a
+                for s, a in _index(common["pseudo_file"])
+                if s == symbol and re.fullmatch("GTH-PBE-Q[0-9]+", a)
+            ]
+            if len(names) != 1:
+                raise ValueError(f"Specify a unique GTH potential for {symbol}")
+            aliases[symbol] = names[0].replace("-Q", "-q")
+        common["gth"] = json.dumps(aliases)
+    parts = []
+    ordered = [env, cluster, all_ids, cluster]
+    for i, (ids, q) in enumerate(zip(ordered, (qe, qc, charge, qc), strict=True)):
+        st = Structure(
+            [Atom(labels[j - 1], xyz[j - 1]) for j in ids], tuple(k in axes for k in "XYZ"), cell
+        )
+        opts = (
+            {"scf": "OT", "basis_file": "BASIS_RI_cc-TZ", "basis": "cc-TZ"}
+            | common
+            | (high if i == 3 else {})
+            | {"run": "ENERGY", "wavefunction": "Off"}
+        )
+        for key in ("gth", "basis_by_element"):
+            if key in opts:
+                table = json.loads(opts[key])
+                if not isinstance(table, dict) or set(table) - set(labels):
+                    raise ValueError(f"Bad EMBED settings for {key}")
+                opts[key] = json.dumps(
+                    {s: table[s] for s in {labels[j - 1] for j in ids} if s in table}
+                )
+        (fe,) = _blocks(parse(build(st, opts, q, 1, ranks=ranks)), "FORCE_EVAL")
+        (dft,) = _blocks(fe, "DFT")
+        (qs,) = _blocks(dft, "QS")
+        qs.children.extend(["EPS_DEFAULT 1.0E-15", "EPS_PGF_ORB 1.0E-30"])
+        if opts["basis_file"] != "BASIS_RI_cc-TZ":
+            dft.children.append("BASIS_SET_FILE_NAME BASIS_RI_cc-TZ")
+        for kind in _blocks(_blocks(fe, "SUBSYS")[0], "KIND"):
+            kind.children.append("BASIS_SET RI_AUX RI_TZ")
+        if i == 1:
+            qs.children.append("CLUSTER_EMBED_SUBSYS T")
+        if i == 2:
+            (system,) = _blocks(fe, "SUBSYS")
+            qs.children.append("REF_EMBED_SUBSYS T")
+            fe.children.extend(
+                parse(
+                    section(
+                        "PROPERTIES",
+                        section(
+                            "RESP",
+                            section(
+                                "SPHERE_SAMPLING",
+                                "AUTO_RMAX_SCALE 3.0",
+                                "AUTO_RMIN_SCALE 0.5",
+                                "AUTO_VDW_RADII_TABLE CAMBRIDGE",
+                            ),
+                        ),
+                    )
+                ).children
+            )
+            qs.children.append(
+                Block(
+                    "OPT_EMBED",
+                    children=[
+                        "N_ITER 50",
+                        "OPTIMIZER LEVEL_SHIFT",
+                        "POT_GUESS RESP",
+                        "GRID_OPT F",
+                        "REG_LAMBDA 0.00001",
+                        *convergence,
+                    ],
+                )
+            )
+        if i == 3:
+            qs.children.append("HIGH_LEVEL_EMBED_SUBSYS T")
+        parts.append("\n".join(fe.lines()))
+    return (
+        "\n\n".join(
+            [
+                section("GLOBAL", "PROJECT calculation", "RUN_TYPE ENERGY", "PRINT_LEVEL MEDIUM"),
+                section("MULTIPLE_FORCE_EVALS", "FORCE_EVAL_ORDER 2 3 4 5", "MULTIPLE_SUBSYS T"),
+                section(
+                    "FORCE_EVAL",
+                    "METHOD EMBED",
+                    section("EMBED", "NGROUPS 1", mapping(ordered, "EMBED")),
+                    "\n".join(system.lines()),
+                ),
+                *parts,
             ]
         )
         + "\n"
@@ -316,6 +491,17 @@ def archive(body, log, folder, project, path):
                 if abs(expected - float(total)) > 1.0e-8:
                     raise ValueError("MIXED energy and component sum disagree")
                 report["mixing_weight"] = w
+            if (
+                method == "MIXED"
+                and len(files) == 1
+                and keyword(body, "MIXING_FUNCTION")
+                == "+".join(f"w{i}*x{i}" for i in range(1, len(parts) + 1))
+            ):
+                weights = list(map(float, keyword(body, "VALUES").split()))
+                expected = sum(w * float(row[1]) for w, row in zip(weights, rows, strict=True))
+                if len(weights) != len(parts) or abs(expected - float(total)) > 1.0e-8:
+                    raise ValueError("MIXED energy and component sum disagree")
+                report["mixing_weights"] = weights
     forces = re.findall(r"(?m)^\s*FORCES\|\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+", log)
     if forces:
         if [int(row[0]) for row in forces] != list(range(1, len(atoms) + 1)):

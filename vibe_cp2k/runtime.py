@@ -12,6 +12,7 @@ from importlib import metadata
 from pathlib import Path
 
 from .discovery import commands, data_dir, mpi_command
+from .provenance import input_text
 
 SUITE = Path(os.environ.get("VIBYVERSE_HOME", Path(sys.prefix).parent))
 LOCAL = (SUITE / "vibyverse-suite.json").exists()
@@ -87,15 +88,23 @@ def spinor_engine():
     return None
 
 
+def native_executable(path):
+    """Resolve the suite's default shell launcher for version and library checks."""
+    binary = SUITE.parent / "cp2k-portable/bin/cp2k.psmp"
+    if LOCAL and path == SUITE / "bin/cp2k" and binary.is_file():
+        return binary
+    return path
+
+
 def engine(inp):
-    text = Path(inp).read_text()
+    text = input_text(inp)
     if (
         re.search(r"(?im)^[ \t]*SPINORS[ \t]+(?:T|TRUE|ON|YES|1)\b", text)
         and re.search(r"(?im)^\s*&MO_KP\b", text)
         and (special := spinor_engine())
     ):
         return special
-    if re.search(r"(?im)^\s*METHOD\s+SIRIUS\b", text):
+    if re.search(r"(?im)^\s*(?:METHOD\s+SIRIUS|&SOC_SPINORS)\b", text):
         candidate = SIRIUS if os.access(SIRIUS, os.X_OK) else ENGINE
         flags = subprocess.check_output([str(candidate), "--version"], text=True)
         if not re.search(r"(?im)^\s*cp2kflags:.*\bsirius\b", flags):
@@ -112,12 +121,21 @@ def engine(inp):
                 raise ValueError(
                     f"{section} requires a CP2K build with {feature}. Check CP2K_TORCH_EXECUTABLE."
                 )
-        for model in re.findall(r"(?im)^\s*POT_FILE_NAME[ \t]+([^\s#!]+)", text):
+        for value in re.findall(
+            r"""(?im)^\s*POT_FILE_NAME[ \t]+("[^"]+"|'[^']+'|[^\s#!]+)""", text
+        ):
+            model = value.strip("'\"")
             if "$" not in model and not any(
                 (d / model).is_file() for d in (Path(inp).parent, DATA)
             ):
                 raise ValueError(f"Model file not found: {model}")
         return TORCH
+    # The suite's shell launcher cannot distinguish inactive @IF branches.
+    # Do not let its second dispatch override our native preprocessor selection.
+    if native_executable(ENGINE) != ENGINE and re.search(
+        r"(?im)^\s*@IF\b", Path(inp).read_text(errors="replace")
+    ):
+        return native_executable(ENGINE)
     return ENGINE
 
 
@@ -125,7 +143,7 @@ def preflight(directory, filename="calculation.inp"):
     from .active import selected
     from .physics import inspect
 
-    text = (Path(directory) / filename).read_text()
+    text = input_text(Path(directory) / filename)
     notes = inspect(text)
     selected(text)
     exe = engine(Path(directory) / filename)
@@ -234,6 +252,9 @@ class Plan:
             MKL_NUM_THREADS="1",
             OMP_MAX_ACTIVE_LEVELS="1",
         )
+        from .provenance import record_md, seal_restart
+
+        manifest = record_md(inp, self)
         cmd = [str(engine(inp)), "-i", inp, "-o", out]
         if self.ranks > 1:
             if ENGINE.suffix in (".sopt", ".ssmp"):
@@ -241,10 +262,10 @@ class Plan:
             cmd = [*mpi_command(MPI, self.ranks), *cmd]
         from . import active
 
-        text = Path(inp).read_text()
+        text = input_text(inp)
         if active.selected(text):
             active.launch(cmd, env, out, text)
-        elif not convert:
+        elif not convert and manifest is None:
             os.execve(cmd[0], cmd, env)
         else:
             import signal
@@ -261,6 +282,7 @@ class Plan:
                     signal.signal(signal.SIGTERM, old)
             if status:
                 raise SystemExit(status if status > 0 else 128 - status)
+        seal_restart(manifest, self)
         if convert:
             from .queue_adapter import results
 
@@ -323,6 +345,18 @@ def main():
         release = "uninstalled"
     parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--archive-job",
+        type=Path,
+        metavar="INPUT",
+        help="Save an expanded, verified input with its material files in a new directory (-o)",
+    )
+    action.add_argument(
+        "--verify-job",
+        type=Path,
+        metavar="DIRECTORY",
+        help="Check local CP2K, data files and the saved input before a restart",
+    )
     action.add_argument(
         "--parameterize",
         type=Path,
@@ -444,6 +478,12 @@ def main():
         type=Path,
         metavar="QVF",
         help="Compare solver results for the same CP2K input and active space",
+    )
+    action.add_argument(
+        "--validate-md",
+        type=Path,
+        metavar="QVF",
+        help="Check all CP2K trajectory frames, hashes and orbital links in windows",
     )
     action.add_argument(
         "--index-md",
@@ -583,6 +623,24 @@ def main():
     if args.ligand and not args.parameterize:
         parser.error("--ligand requires --parameterize host.pdb")
     try:
+        if args.archive_job:
+            from .provenance import archive_job
+
+            if args.o == "calculation.out":
+                raise ValueError("Choose a new job directory with -o")
+            print(archive_job(args.archive_job, Path(args.o)))
+            return
+        if args.verify_job:
+            from .provenance import verify
+
+            record = verify(args.verify_job)
+            print(
+                "Verified",
+                len(record["materials"]),
+                "material files and CP2K",
+                record["program"]["version"],
+            )
+            return
         if args.no_qvf and (args.density_matrix or args.wavefunction):
             raise ValueError("--no-qvf conflicts with explicit QVF conversion")
         if args.delta_scf:
@@ -792,7 +850,7 @@ def main():
                 )
             )
             return
-        if args.ipi_beads or args.import_pint or args.index_md or args.view_md:
+        if args.ipi_beads or args.import_pint or args.index_md or args.view_md or args.validate_md:
             from time import monotonic
 
             updated = [0.0]
@@ -802,6 +860,13 @@ def main():
                     updated[0] = monotonic()
                     print(stage, f"{done}/{total}" if total else done, file=sys.stderr, flush=True)
 
+        if args.validate_md:
+            import json
+
+            from .mdvalidate import validate_md
+
+            print(json.dumps(validate_md(args.validate_md, progress=progress), indent=2))
+            return
         if args.ipi_beads:
             from .ipi import import_beads
 
@@ -826,7 +891,7 @@ def main():
 
             log = args.import_pint.resolve()
             inp = Path(args.i) if args.i != "calculation.inp" else log.with_suffix(".inp")
-            body = inp.read_text()
+            body = input_text(inp)
             project = None
             complete = 0
             with log.open(errors="replace") as f:

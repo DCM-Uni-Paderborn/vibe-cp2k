@@ -18,10 +18,19 @@ def _numbers(row, length):
     return values
 
 
+def text_stream(path):
+    """Keep offsets seekable for text checkpoints, also on compressed bead files."""
+    import bz2
+    import gzip
+
+    opener = {".gz": gzip.open, ".bz2": bz2.open}.get(path.suffix, open)
+    return opener(path, "rt", encoding="utf-8")
+
+
 def _xyz_frames(path):
     """Read one CP2K XMOL geometry at a time. Never load the XYZ history."""
 
-    with path.open() as stream:
+    with text_stream(path) as stream:
         for line in stream:
             if not line.strip():
                 continue

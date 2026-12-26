@@ -19,6 +19,8 @@ KEYS = {
     "mix_first",
     "mix_second",
     "mix_fraction",
+    "mix_more",
+    "mix_weights",
     "embed_source",
     "embed_indices",
     "embed_charges",
@@ -75,6 +77,26 @@ def model(structure, values, charge, mult, ranks=1, frozen=()):
             if 0.3 < r <= 1.2 * (radii[i] + radii[j]):
                 bonds.append([int(i) + 1, int(j) + 1, round(float(r), 5)])
     data["bonds"] = bonds
+    if (
+        values.get("potential") == "CHARMM PSF"
+        and values.get("psf_path")
+        and values.get("prm_path")
+    ):
+        from .dynamics import image
+        from .forcefield import psf_topology
+
+        _, _, _, charges, edges = psf_topology(options(values), symbols, axes, charge, xyz, cell)
+        data["charges"] = charges
+        data["bonds"] = []
+        for i, j in edges:
+            dr = xyz[j] - xyz[i]
+            if axes == "XYZ":
+                dr = image(dr[None], cell, np.ones(3, bool))[0]
+            data["bonds"].append([i + 1, j + 1, round(float(np.linalg.norm(dr)), 5)])
+        data.pop("revision")
+        data["revision"] = hashlib.sha256(
+            json.dumps(data, sort_keys=True, allow_nan=False).encode()
+        ).hexdigest()
     return data
 
 

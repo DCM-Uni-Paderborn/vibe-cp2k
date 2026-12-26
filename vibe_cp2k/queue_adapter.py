@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .provenance import input_text
 from .runtime import ENGINE
 
 
@@ -53,7 +54,7 @@ def collect(inp, log, *, density=False):
     from .trajectory import pack as pack_trajectory
     from .volumes import pack
 
-    body = inp.read_text(errors="replace")
+    body = input_text(inp)
     density = density or bool(re.search(r"(?im)^\s*#\s*VIBE_CP2K\s+DENSITY_MATRIX\s*$", body))
     # CP2K writes output files relative to the job working directory.
     folder = log.parent

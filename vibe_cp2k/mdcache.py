@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .checkpoint import checkpoint, digest, notify, resume, save, workspace
+from .checkpoint import checkpoint, notify, playback_digest, resume, save, workspace
 from .dynamics import cell_metrics
 from .mdsource import source
 from .orbital_index import Links, index
@@ -95,7 +95,7 @@ def _cached(path, folder, progress):
             for key, expected in meta["checks"].items():
                 if (
                     key not in ("geometry.qvf", "time_fs", "energy", "links.db")
-                    or digest(folder / key, progress) != expected
+                    or playback_digest(folder / key, progress) != expected
                 ):
                     return None
             if "geometry.qvf" in meta["checks"] and meta["n"] > 0:
@@ -147,7 +147,7 @@ def prepare(reader, progress):
                         if k in root
                     }
                 meta["checks"] = {
-                    name: digest(folder / name, progress)
+                    name: playback_digest(folder / name, progress)
                     for name in ("geometry.qvf", "time_fs", "energy", "links.db")
                     if (folder / name).is_file()
                 }

@@ -20,6 +20,37 @@ from vibe_cp2k.extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
 
 
 class FieldChoices(unittest.TestCase):
+    def test_legacy_electronic_playback(self):
+        from vibeviewer.engine_plugins import frame_fields
+
+        from vibe_cp2k.mdopen import load
+
+        for name in ("hi-spinor-md", "silicon-symmetry-md", "water-md-gto"):
+            with self.subTest(name=name), load(EXAMPLES / (name + ".qvf")) as reader:
+                section = reader.get_section("trajectory")
+                self.assertIn("density", frame_fields("CP2K", reader, section, 1))
+
+    def test_bad_electronic_step_clears_the_menu_and_the_next_step_recovers(self):
+        state = SimpleNamespace(trajectory_frame=0)
+        with (
+            QVFReader(EXAMPLES / "hi-spinor-md.qvf") as reader,
+            patch.object(series_panel.host, "clear_surfaces") as clear,
+        ):
+            section = reader.get_section("trajectory")
+            series_panel.activate(reader, reader, state, section)
+            self.assertTrue(state.series_enabled and state.series_soc)
+            state.trajectory_frame = 1
+            with patch.object(series_panel, "resolve", side_effect=ValueError("bad link")):
+                series_panel.refresh_choices(reader, reader, state, section)
+            clear.assert_called_with(reader)
+            self.assertEqual(state.series_frame_error, "bad link")
+            self.assertFalse(state.series_enabled or state.series_soc or state.series_choices)
+            self.assertTrue(state.series_md)
+            state.trajectory_frame = 2
+            series_panel.refresh_choices(reader, reader, state, section)
+            self.assertTrue(state.series_enabled and state.series_soc)
+            self.assertFalse(state.series_frame_error)
+
     def test_collinear_options_match_actual_evaluation(self):
         provider = fields()["CP2K"]
         for name, spin in (("silicon-bloch", False), ("oh-bloch", True)):

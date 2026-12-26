@@ -37,6 +37,45 @@ def stamp(paths):
     ]
 
 
+def playback_digest(path, progress=None):
+    """Reuse a previously hashed local file while its identity and change times match."""
+    from .schema import CACHE
+
+    path = Path(path).absolute()
+    before = stamp([path])
+    stat = path.stat()
+    if (
+        os.environ.get("VIBE_CP2K_VERIFY_CACHE") == "1"
+        or stat.st_uid != os.getuid()
+        or stat.st_mode & 0o022
+    ):
+        return digest(path, progress)
+    root = CACHE / "fingerprints"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        return digest(path, progress)
+    marker = root / (hashlib.sha256(os.fsencode(path)).hexdigest() + ".json")
+    try:
+        if not marker.is_symlink() and marker.stat().st_size < 1024:
+            data = json.loads(marker.read_text())
+            checksum = data["sha256"]
+            if (
+                data["stat"] == list(before[0])
+                and isinstance(checksum, str)
+                and len(checksum) == 64
+                and len(bytes.fromhex(checksum)) == 32
+            ):
+                notify(progress, "Reuse checksum " + path.name, stat.st_size, stat.st_size)
+                return checksum
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    checksum = digest(path, progress)
+    if stamp([path]) != before:
+        raise ValueError("File changed during verification")
+    save(marker, {"stat": before[0], "sha256": checksum})
+    return checksum
+
+
 def save(path, record):
     with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
         temp = Path(out.name)
@@ -47,7 +86,10 @@ def save(path, record):
         except BaseException:
             temp.unlink(missing_ok=True)
             raise
-    temp.replace(path)
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -59,7 +101,8 @@ def workspace(group, paths, settings, progress=None):
 
     paths = [Path(p).absolute() for p in paths]
     snapshot = stamp(paths)
-    inputs = [(str(p), digest(p, progress)) for p in paths]
+    checksum = playback_digest if group in ("frames", "ipi") else digest
+    inputs = [(str(p), checksum(p, progress)) for p in paths]
 
     def plain(value):
         if isinstance(value, Path):
@@ -109,9 +152,14 @@ def resume(directory, keys):
     return rec["frames"], hashes
 
 
-def checkpoint(directory, count, files, hashes):
+def checkpoint(directory, count, files, hashes, *, cursor=None):
     records = {}
     for key, f in files.items():
         f.flush()
+        if cursor is not None:
+            os.fsync(f.fileno())
         records[key] = (f.tell(), hashes[key].hexdigest())
-    save(directory / "checkpoint.json", {"frames": count, "files": records})
+    record = {"frames": count, "files": records}
+    if cursor is not None:
+        record["cursor"] = cursor
+    save(directory / "checkpoint.json", record)

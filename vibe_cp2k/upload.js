@@ -16,6 +16,37 @@
       reader.readAsDataURL(blob);
     });
   }
+  const hex = bytes => Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
+  async function checksum(bytes) {
+    return new Uint8Array(await window.crypto.subtle.digest("SHA-256", bytes));
+  }
+  async function receipt(file) {
+    if (file.size < 1024 * 1024 || !window.crypto?.subtle) return null;
+    try {
+      const key = "cp2k-upload-" + hex(await checksum(new TextEncoder().encode(
+        JSON.stringify([file.name, file.size, file.lastModified])
+      )));
+      const old = localStorage.getItem(key);
+      return {
+        ticket: old || null,
+        save(value) { localStorage.setItem(key, value); },
+        forget() { localStorage.removeItem(key); },
+      };
+    } catch { return null; }
+  }
+  async function prefix(file, start, progress, stopped) {
+    let hash = new Uint8Array(32);
+    for (let at = 0; at < start.offset; at += start.block) {
+      if (stopped()) throw Error("Upload cancelled");
+      const part = file.slice(at, Math.min(at + start.block, start.offset));
+      const block = new Uint8Array(hash.length + part.size);
+      block.set(hash);
+      block.set(new Uint8Array(await part.arrayBuffer()), hash.length);
+      hash = await checksum(block);
+      progress.value = at + part.size;
+    }
+    return hex(hash);
+  }
   async function send(file) {
     const t = window.trame;
     const call = async (data) => {
@@ -23,15 +54,20 @@
       if (!result || result.error) throw Error(result?.error || "No upload acknowledgement");
       return result;
     };
-    let id, panel, paused = false, cancelled = false;
+    let id, panel, saved, paused = false, cancelled = false;
     try {
       // Other formats in a mixed drop still use the host's normal converter.
       if (!supported(file)) {
         await t.trigger("load_file_from_bytes", [await read(file), file.name]);
         return;
       }
-      const start = await call({ action: "start", name: file.name, size: file.size });
+      saved = await receipt(file);
+      const start = await call({ action: "start", name: file.name, size: file.size,
+        persistent: !!saved, ticket: saved?.ticket });
       id = start.id;
+      if (saved && start.ticket) {
+        try { saved.save(start.ticket); } catch { saved = null; }
+      } else saved = null;
       const progress = document.createElement("progress");
       if (file.size > start.block * 2) {
         panel = document.createElement("div");
@@ -50,7 +86,15 @@
         panel.append(file.name.slice(-48), progress, toggle, cancel);
         document.body.append(panel);
       }
-      let offset = 0;
+      let offset = start.offset || 0;
+      if (offset > 0) {
+        progress.setAttribute("aria-label", "Checking previous upload");
+        if (offset > file.size || await prefix(file, start, progress, () => cancelled) !== start.prefix) {
+          cancelled = true;
+          throw Error("File changed since the pause. Select it again to start a new upload.");
+        }
+        progress.setAttribute("aria-label", "Upload progress");
+      }
       while (offset < file.size) {
         let last = 0;
         while (paused && !cancelled) {
@@ -72,8 +116,14 @@
       if (cancelled) throw Error("Upload cancelled");
       if (panel) panel.textContent = "Opening " + file.name.slice(-48);
       await call({ action: "finish", id });
+      saved?.forget();
     } catch (error) {
-      if (id) await call({ action: "cancel", id }).catch(() => {});
+      if (cancelled || !saved) {
+        if (id) await call({ action: "cancel", id }).catch(() => {});
+        saved?.forget();
+      } else if (/Damaged upload checkpoint|Incomplete upload checkpoint|Invalid upload ticket/.test(error.message)) {
+        saved.forget();
+      }
       t.state.set("status_message", String(error.message || error));
       t.state.flush();
     } finally {

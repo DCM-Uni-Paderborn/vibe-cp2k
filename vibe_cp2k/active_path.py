@@ -214,8 +214,52 @@ def _geometries(source):
 
 def solve_path(source, folder, settings, charge, mult, plan, indices=None, minimum=0.7):
     """Run isolated single points. Retain the last checked frame if continuation fails."""
+    import fcntl
+    import os
+
+    from .checkpoint import digest, save
+    from .runtime import ENGINE
+
+    source, folder = Path(source).absolute(), Path(folder).absolute()
+    identity = {
+        "format": 1,
+        "xyz": digest(source),
+        "settings": settings,
+        "charge": charge,
+        "multiplicity": mult,
+        "indices": indices,
+        "minimum": minimum,
+        "engine": digest(ENGINE),
+    }
+    manifest = folder / "path.json"
+    if folder.is_symlink():
+        raise ValueError("Use a regular path directory")
+    if not folder.exists():
+        folder.mkdir()
+        save(manifest, identity)
+    if (
+        manifest.is_symlink()
+        or not manifest.is_file()
+        or json.loads(manifest.read_text()) != identity
+    ):
+        raise ValueError(
+            "Active path input, settings, solver or executable changed. Choose a new directory."
+        )
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _solve(source, folder, settings, charge, mult, plan, indices, minimum, identity)
+    finally:
+        os.close(fd)
+
+
+def _solve(source, folder, settings, charge, mult, plan, indices, minimum, identity):
+    from uuid import uuid4
+
+    from .checkpoint import digest, save
     from .generator import build, options
     from .observables import read
+    from .provenance import inventory
     from .runtime import preflight
 
     config = options(settings)
@@ -250,20 +294,51 @@ def solve_path(source, folder, settings, charge, mult, plan, indices=None, minim
     else:
         offset = np.zeros(3)
     settings = dict(settings, wavefunction="All available")
-    folder.mkdir()
+    incomplete = False
     for i, st in enumerate(_geometries(source)):
         st = Structure([Atom(a.symbol, a.position + offset) for a in st.atoms])
         step = folder / f"step-{i:04d}"
-        step.mkdir()
+        marker = step / "verified.json"
+        if step.is_symlink() or marker.is_symlink():
+            raise ValueError("Invalid active path checkpoint")
+        reuse = marker.is_file()
+        files = (
+            "reference/calculation.inp",
+            "reference/calculation.qvf",
+            "calculation.inp",
+            "embedded.qvf",
+            "selection.json",
+        )
+        if reuse:
+            if (
+                incomplete
+                or (step / "reference").is_symlink()
+                or any((step / f).is_symlink() or not (step / f).is_file() for f in files)
+            ):
+                raise ValueError(f"Incomplete or noncontiguous active path checkpoint at {i}")
+            prior = json.loads(marker.read_text())
+            if prior.get("files") != {f: digest(step / f) for f in files} or prior.get(
+                "input"
+            ) != inventory(step / "calculation.inp"):
+                raise ValueError(f"Active path checkpoint changed at {i}")
+        else:
+            incomplete = True
+            if step.exists():
+                step.rename(folder / f"attempt-{i:04d}-{uuid4().hex}")
+            step.mkdir()
         for reference in (True, False):
             job = step / "reference" if reference else step
-            if reference:
+            if reference and not reuse:
                 job.mkdir()
             inp = build(st, settings, charge, mult, ranks=plan.ranks, hf_reference=reference)
-            (job / "calculation.inp").write_text(inp)
-            preflight(job)
-            with chdir(job):
-                plan.launch("calculation.inp", "calculation.out")
+            if reuse:
+                if (job / "calculation.inp").read_text() != inp:
+                    raise ValueError(f"Regenerated active input differs at frame {i}")
+            else:
+                (job / "calculation.inp").write_text(inp)
+                preflight(job)
+                with chdir(job):
+                    plan.launch("calculation.inp", "calculation.out")
             if reference:
                 with QVFReader(job / "calculation.qvf") as reader:
                     row = path.advance(reader, "wf")
@@ -284,13 +359,41 @@ def solve_path(source, folder, settings, charge, mult, plan, indices=None, minim
                     result = read(reader)
                     row["energy_Ha"] = result["energy"]
                     row["spin2"] = result["spin2"]
-                (step / "selection.json").write_text(
-                    json.dumps(row, indent=2, allow_nan=False) + "\n"
-                )
+                if reuse:
+                    if json.loads((step / "selection.json").read_text()) != json.loads(
+                        json.dumps(row, allow_nan=False)
+                    ):
+                        raise ValueError(f"Active space selection differs at frame {i}")
+                else:
+                    save(step / "selection.json", row)
+                    save(
+                        marker,
+                        {
+                            "files": {f: digest(step / f) for f in files},
+                            "input": inventory(step / "calculation.inp"),
+                        },
+                    )
     if not path.rows:
         raise ValueError("Empty XYZ path")
-    (folder / "tracking.json").write_text(json.dumps(path.rows, indent=2, allow_nan=False) + "\n")
-    return _archive(folder, path.rows)
+    if digest(source) != identity["xyz"]:
+        raise ValueError("XYZ changed during the calculation")
+    dest = folder / "active.qvf"
+    final = folder / "completed.json"
+    if final.exists():
+        if (
+            incomplete
+            or final.is_symlink()
+            or dest.is_symlink()
+            or digest(dest) != json.loads(final.read_text())["sha256"]
+        ):
+            raise ValueError("Changed active path result")
+        return dest
+    save(folder / "tracking.json", path.rows)
+    if dest.exists():
+        dest.rename(folder / f"unfinished-{uuid4().hex}.qvf")
+    _archive(folder, path.rows)
+    save(final, {"sha256": digest(dest)})
+    return dest
 
 
 def _archive(folder, rows):

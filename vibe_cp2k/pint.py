@@ -209,21 +209,34 @@ def polymer(log, project, body, *, block=128, progress=None):
     n = int(beads[1])
     pbc, static = _box(log)
     published = []
-    for xyz in folder.glob(project + "-centroid-pos-*.xyz"):
-        m = re.fullmatch(re.escape(project) + r"-centroid-pos-(\d+)\.xyz", xyz.name)
+
+    def bead_file(name):
+        hits = [
+            p
+            for suffix in ("", ".gz", ".bz2")
+            if (p := folder / (name + suffix)).is_file() and not p.is_symlink()
+        ]
+        if len(hits) != 1:
+            raise ValueError(f"Incomplete PINT bead set or multiple copies of {name}")
+        return hits[0]
+
+    for xyz in folder.glob(project + "-centroid-pos-*.xyz*"):
+        m = re.fullmatch(re.escape(project) + r"-centroid-pos-(\d+)\.xyz(?:\.gz|\.bz2)?", xyz.name)
         if not m or xyz.is_symlink():
             continue
         run = m[1]
-        if not n or n > sum(1 for _ in folder.glob(f"{project}-pos-*-{run}.xyz")):
+        if not n or n > sum(1 for _ in folder.glob(f"{project}-pos-*-{run}.xyz*")):
             raise ValueError("Incomplete PINT bead set")
-        files = [xyz] + [folder / f"{project}-pos-{j + 1}-{run}.xyz" for j in range(n)]
-        if any(not p.is_file() or p.is_symlink() for p in files):
-            raise ValueError("Incomplete PINT bead set")
+        files = [bead_file(f"{project}-centroid-pos-{run}.xyz")] + [
+            bead_file(f"{project}-pos-{j + 1}-{run}.xyz") for j in range(n)
+        ]
         targets = {
-            "centroid": xyz.with_suffix(".qvf"),
+            "centroid": folder / f"{project}-centroid-pos-{run}.qvf",
             "rings": folder / f"{project}-rings-{run}.qvf",
         }
-        targets.update({f"bead{j}": p.with_suffix(".qvf") for j, p in enumerate(files[1:], 1)})
+        targets.update(
+            {f"bead{j}": folder / f"{project}-pos-{j}-{run}.qvf" for j in range(1, n + 1)}
+        )
         pending = {k: p for k, p in targets.items() if not os.path.lexists(p)}
         if not pending:
             continue

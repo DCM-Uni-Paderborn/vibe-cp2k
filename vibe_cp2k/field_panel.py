@@ -11,6 +11,10 @@ ENGINES = ["vibe-qc", "CP2K", "ORCA"]
 
 
 def reset_document(state):
+    from .series_panel import reset_choices
+
+    reset_choices(state)
+    state.series_md = False
     state.scalar_source = CURRENT
     state.scalar_cube_path = ""
     state.scalar_cp2k_log = state.scalar_cp2k_orbitals = state.scalar_cp2k_basis = ""

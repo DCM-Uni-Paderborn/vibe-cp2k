@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 // CP2K input panel for Sketcher. Adapted from vibesketcher web/src/inputs.ts (MPL-2.0).
-const settings = { program: "cp2k", skipped: [] };
-let submissionScope = { document: "", target: "species" };
-const cp2k = {
-    ranks: 1, threads: 4, minutes: 60, memory: 1000, solid: "",
-    folder: "", maxCpus: 8, maxMemory: 20480,
-    values: {},
-};
-function specification() {
+let active;
+function session(id) {
+    if (active?.id === id) return active;
+    active = {
+        id, skipped: [], target: "species",
+        ranks: 1, threads: 4, minutes: 60, memory: 1000, solid: "",
+        folder: "", maxCpus: 8, maxMemory: 20480,
+        values: {},
+    };
+    return active;
+}
+function jobSpec(cp2k) {
     const values = cp2k.values;
     const tasks = { ENERGY: "sp", ENERGY_FORCE: "energy_force",
         GEO_OPT: "opt", CELL_OPT: "cell_opt", MD: "md", PINT: "pint", VIBRATIONAL_ANALYSIS: "freq" };
@@ -24,6 +28,14 @@ function specification() {
 export function mount(context) {
     const { state, settled, commit, names, queue, labelled, select, numberInput, notify, download, json, writeInputs, submitJobs, embedDocument, Refused } = context;
     const current = state();
+    const cp2k = session(current.id);
+    const selection = context.selection;
+    const settings = { program: "cp2k", skipped: [...(selection?.skipped ?? cp2k.skipped)] };
+    const specification = () => jobSpec(cp2k);
+    function shareSelection() {
+        cp2k.skipped = [...settings.skipped];
+        selection?.update([...settings.skipped], cp2k.target);
+    }
     const periodicCP2K = (id, request) => json("api/documents/" + encodeURIComponent(id) + "/cp2k-periodic", { method: "POST", body: JSON.stringify(request) });
     const cp2kInputs = () => json("api/cp2k-inputs");
     const submitNative = (request) => json("api/cp2k-inputs", { method: "POST", body: JSON.stringify(request) });
@@ -293,6 +305,8 @@ export function mount(context) {
     async function submit(settled, change, target) {
         try {
             // Pending drawing edits go first, so the submission carries their revision (#269).
+            const spec = specification();
+            const {ranks, minutes} = cp2k;
             const current = await settled();
             const species = current.document.species.map((s) => s.id).filter((id) => !settings.skipped.includes(id));
             if (target === "species" && !species.length) {
@@ -301,8 +315,7 @@ export function mount(context) {
             }
             const answer = await change(() => submitJobs(current.id, current.revision, {
                 program: settings.program,
-                spec: specification(),
-                ...(settings.program === "cp2k" ? { mpi_ranks: cp2k.ranks, wall_minutes: cp2k.minutes } : {}),
+                spec, mpi_ranks: ranks, wall_minutes: minutes,
                 ...(target === "species" ? { species } : { reactions: target === "scheme" ? [] : [target.slice(9)] }),
             }));
             const refused = Object.entries(answer.refused).map(([id, reasons]) => `${id}: ${reasons.join("; ")}`);
@@ -368,9 +381,8 @@ export function mount(context) {
             targets.push([`reaction:${reaction.id}`, `Compute this reaction: ${reaction.id}`]);
         }
     }
-    if (submissionScope.document !== current.id || !targets.some(([value]) => value === submissionScope.target)) {
-        submissionScope = { document: current.id, target: "species" };
-    }
+    const target = selection?.target ?? cp2k.target;
+    cp2k.target = targets.some(([value]) => value === target) ? target : "species";
     const form = document.createElement("article");
     form.className = "species inputs-form";
     const refreshSubmit = () => {
@@ -607,6 +619,7 @@ export function mount(context) {
             settings.skipped = box.checked
                 ? settings.skipped.filter((id) => id !== species.id)
                 : [...settings.skipped, species.id];
+            shareSelection();
             schedulePreview(state, refusals);
         });
         const pick = document.createElement("label");
@@ -631,8 +644,9 @@ export function mount(context) {
         run.className = "inline-action write-inputs";
         run.id = "submit-jobs";
         run.textContent = "Submit to vibe-scheduler";
-        const scope = select(targets, submissionScope.target, (target) => {
-            submissionScope = { document: current.id, target };
+        const scope = select(targets, cp2k.target, (target) => {
+            cp2k.target = target;
+            shareSelection();
         });
         const hint = document.createElement("p");
         hint.className = "muted";

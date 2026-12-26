@@ -108,6 +108,7 @@ jobs:
           vibe-cp2k-sketcher writers | grep -i cp2k
           python -m unittest -v test_desktop test_cell_api test_plugins.PluginTests test_portable test_partial test_active_path test_method_results test_model_validation test_launchers test_pint_stream
           python -m unittest -v test_regions.Regions.test_atom_selection_and_revision test_regions.Regions.test_ordered_mapping
+          python -m unittest -v test_regions.Regions.test_topology_and_charge test_regions.Regions.test_three_components test_regions.Regions.test_embedding_from_selection
 
       - name: Check parallel energies, QVF matrices and three MD frames
         run: python -u integration/ci_cp2k.py

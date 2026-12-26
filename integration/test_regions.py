@@ -20,6 +20,50 @@ def system(symbols, xyz):
 
 
 class Regions(unittest.TestCase):
+    def test_topology_and_charge(self):
+        from vibe_cp2k.forcefield import check_boundary
+
+        sites = [0.1, -0.1, 0.2, -0.2]
+        bonds = [(0, 1), (1, 2), (2, 3)]
+        check_boundary([1, 2], "2 3 1.4", bonds, sites, 0, 0)
+        for link in ("2 4 1.4", "2 3 1.4 H 0 1", "2 3 1.4 H 1 0", ""):
+            with self.assertRaisesRegex(ValueError, "boundary|charge"):
+                check_boundary([1, 2], link, bonds, sites, 0, 0)
+
+    def test_three_components(self):
+        ar = system(["Ar"] * 3, [[0, 0, 0], [3.75, 0, 0], [7.5, 0, 0]])
+        c = {"method": "FIST", "potential": "Lennard-Jones", "lj": "Ar 119.8 3.405 0"}
+        opts = {
+            "method": "MIXED",
+            "mix_first": json.dumps(c),
+            "mix_second": json.dumps(c),
+            "mix_more": json.dumps([c | {"atoms": [3, 2]}]),
+            "mix_weights": "0.2 0.3 0.5",
+        }
+        text = build(ar, opts)
+        self.assertIn("FORCE_EVAL_ORDER 2 3 4", text)
+        self.assertIn("MIXING_FUNCTION w1*x1+w2*x2+w3*x3", text)
+        for invalid in ("0.1 0.2 0.3", "1 0", "-1 1 1", "NaN 0 1"):
+            with self.assertRaisesRegex(ValueError, "weight"):
+                build(ar, opts | {"mix_weights": invalid})
+
+    def test_embedding_from_selection(self):
+        st = system(
+            "OHHHH", [[1.75, 1.5, 0], [1, 1, 0], [2.5, 1, 0], [1.75, 2.75, 0], [1.75, 3.5, 0]]
+        )
+        values = {"method": "EMBED", "run": "ENERGY", "embed_indices": "[[1,2,3],[4,5]]"}
+        text = build(st, values)
+        self.assertIn("REF_EMBED_SUBSYS T", text)
+        self.assertIn("HIGH_LEVEL_EMBED_SUBSYS T", text)
+        self.assertIn("FORCE_EVAL_ORDER 2 3 4 5", text)
+        for extra in (
+            {"embed_indices": "[[1,2,3],[3,4,5]]"},
+            {"embed_charges": "[0,1]"},
+            {"embed_indices": "[[1],[2]]"},
+        ):
+            with self.assertRaises(ValueError):
+                build(st, values | extra)
+
     def test_atom_selection_and_revision(self):
         eth = system(
             "CHHHCHHH",

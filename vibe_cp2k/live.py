@@ -147,7 +147,18 @@ def workspace(queue, job):
 
 def stage(folder, dest, steps):
     """CP2K MD restarts count STEPS from STEP_START_VAL."""
+    from .provenance import RECORD, verify
+
+    record = (
+        verify(folder) if (folder / RECORD).exists() or (folder / RECORD).is_symlink() else None
+    )
     source = newest(folder, "*-*.restart")
+    if (
+        record
+        and record.get("checkpoints")
+        and (source is None or source.name not in record["checkpoints"])
+    ):
+        raise ValueError("Unrecorded restart file")
     if not source or steps < 1:
         raise ValueError("Select an MD checkpoint and a positive number of additional steps")
     text = source.read_text()
@@ -168,7 +179,8 @@ def stage(folder, dest, steps):
             path.is_file()
             and not path.is_symlink()
             and (
-                path.suffix.lower()
+                path.name in (record or {}).get("materials", {})
+                or path.suffix.lower()
                 in (
                     ".wfn",
                     ".kp",
@@ -186,7 +198,7 @@ def stage(folder, dest, steps):
                 )
                 or path.name.startswith(("BASIS", "GTH_", "POTENTIAL"))
             )
-        ) and path.name != "solver.json":
+        ) and path.name not in ("solver.json", RECORD):
             shutil.copyfile(path, dest / path.name)
     # On a restart CP2K exports orbitals at the initial step but starts the
     # position and cell histories at the following step. Keep the actual checkpoint frame.

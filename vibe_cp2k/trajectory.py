@@ -427,7 +427,12 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body=""):
                     json.dumps(manifest, allow_nan=False),
                     compress_type=zipfile.ZIP_STORED,
                 )
-            validate_archive(dest)
+            if not optimization:
+                from .mdvalidate import validate_md
+
+                validate_md(dest)
+            else:
+                validate_archive(dest)
             if output.exists() or output.is_symlink():
                 raise FileExistsError(output)
             output.hardlink_to(dest)

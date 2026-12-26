@@ -1,5 +1,8 @@
 """Small analytic ring, interrupted imports and reusable geometry indexes."""
 
+import base64
+import hashlib
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,6 +42,62 @@ class Rings(unittest.TestCase):
     def convert(self, **kwargs):
         return polymer(self.log, "p", self.body, block=3, **kwargs)
 
+    def test_compressed_replicas(self):
+        import bz2
+        import gzip
+
+        for i, path in enumerate(sorted(self.root.glob("*.xyz"))):
+            codec, suffix = (gzip, ".gz") if i % 2 else (bz2, ".bz2")
+            path.with_suffix(".xyz" + suffix).write_bytes(codec.compress(path.read_bytes()))
+            path.unlink()
+        self.convert()
+        with mdopen.load(self.rings) as r:
+            np.testing.assert_allclose(r.arrays["coords"][-1, :, 0], [8.1, 7.9])
+
+    def test_skew_ipi_gzip(self):
+        import gzip
+
+        from vibeviewer.units import BOHR_TO_ANGSTROM
+
+        from vibe_cp2k.ipi import import_beads
+
+        prop = self.root / "data.properties.gz"
+        columns = [
+            "step",
+            "temperature{kelvin}",
+            "time{femtosecond}",
+            "potential{hartree}",
+            "kinetic_cv",
+            "other",
+        ]
+        prop.write_bytes(
+            gzip.compress(
+                (
+                    "".join(f"# column {k} --> {s} : value\n" for k, s in enumerate(columns, 1))
+                    + "0 300 0 -2 0.1 22\n1 301 1 -3 0.2 23\n"
+                ).encode()
+            )
+        )
+        files = []
+        for j in range(2):
+            path = self.root / f"pos-{j}.xyz.gz"
+            files.append(path)
+            path.write_bytes(
+                gzip.compress(
+                    "".join(
+                        f"1\n# CELL(abcABC): 10 10 10 90 90 60 Step: {i} Bead: {j} positions{{bohr}} cell{{bohr}}\nHe {0.1 if j else 9.9} 0 0\n"
+                        for i in range(2)
+                    ).encode()
+                )
+            )
+        import_beads(prop, files, self.rings, block=1)
+        with mdopen.load(self.rings) as r:
+            self.assertAlmostEqual(r.arrays["lattice"][0, 1, 0], 5 * BOHR_TO_ANGSTROM)
+            self.assertAlmostEqual(r.arrays["energy"][-1], -3.0)
+            self.assertAlmostEqual(
+                abs(np.diff(r.arrays["coords"][0, :, 0])[0]), 0.2 * BOHR_TO_ANGSTROM
+            )
+
     def test_resume_and_validate_each_block(self):
         with self.assertRaises(Cancelled):
             self.convert(progress=lambda stage, d, t: stage != "Read PINT" or d < 3)
@@ -47,6 +106,9 @@ class Rings(unittest.TestCase):
         with patch.object(pint_archive, "WINDOW", 256), patch.object(pint_archive, "INLINE", 2):
             (c,) = self.convert(progress=lambda *args: events.append(args))
         self.assertIn(("Resume PINT", 3, None), events)
+        from vibe_cp2k.mdvalidate import validate_md
+
+        self.assertEqual(validate_md(self.rings, budget=256)["frames"], 9)
         with QVFReader(c) as r:
             self.assertNotIn("step", r.read_json_member("cp2k_results", "metadata"))
         for key in ("mean_gyration_A", "gyration_A:1", "mode_1_rms_A"):
@@ -122,6 +184,20 @@ class Rings(unittest.TestCase):
         x = self.root / "p-pos-1-1.xyz"
         with PlaybackReader(x, persist=True) as a:
             old = a.path
+        with (
+            patch(
+                "vibe_cp2k.checkpoint.digest", side_effect=AssertionError("unexpected full scan")
+            ),
+            PlaybackReader(x, persist=True) as cached,
+        ):
+            self.assertTrue(cached.reused)
+        with patch.dict(os.environ, VIBE_CP2K_VERIFY_CACHE="1"):
+            events = []
+            with PlaybackReader(
+                x, persist=True, progress=lambda s, d, n: events.append(s)
+            ) as strict:
+                self.assertTrue(strict.reused)
+            self.assertIn("Verify " + x.name, events)
         x.write_text(x.read_text().replace("8.1 ", "8.9 "))
         with PlaybackReader(x, persist=True) as b:
             self.assertNotEqual(old, b.path)
@@ -175,6 +251,58 @@ class Rings(unittest.TestCase):
         task.cancel()
         self.assertFalse(path.exists())
 
+    def test_interrupted_upload_reopens_in_a_new_viewer(self):
+        blob = b"1\n i = 0, time = 0, E = 0\n H 0 0 0\n1\n i = 1, time = 1, E = 0\n H 1 0 0\n"
+        first, second = mdopen.Transfer(), mdopen.Transfer()
+        with patch.object(mdopen, "CHUNK", 24):
+            start = first.start("water.xyz", len(blob), persistent=True)
+            first.append(0, base64.b64encode(blob[:24]).decode())
+            with first.path.open("ab") as stream:
+                stream.write(b"unsaved")
+            resumed = second.start("water.xyz", len(blob), persistent=True, ticket=start["ticket"])
+            self.assertEqual(resumed["offset"], 24)
+            self.assertEqual(resumed["prefix"], hashlib.sha256(bytes(32) + blob[:24]).hexdigest())
+            with self.assertRaisesRegex(ValueError, "another window"):
+                first.append(24, base64.b64encode(blob[24:48]).decode())
+            first.cancel()
+            self.assertTrue(second.path.exists())
+            for i in range(24, len(blob), 24):
+                second.append(i, base64.b64encode(blob[i : i + 24]).decode())
+            with second.finish() as reader:
+                self.assertEqual(reader.arrays["coords"][-1, 0, 0], 1)
+                self.assertEqual(second.path.read_bytes(), blob)
+            self.assertFalse(second.path.exists())
+            self.assertFalse(list((schema.CACHE / "uploads").iterdir()))
+
+    def test_bad_upload_cannot_replace_the_checkpoint(self):
+        from types import SimpleNamespace
+
+        task = mdopen.Transfer()
+        with self.assertRaisesRegex(ValueError, "ticket"):
+            task.start("water.xyz", 5, persistent=True, ticket="../outside")
+        n = mdopen.CHUNK
+        ticket = task.start("water.xyz", n + 1, persistent=True)["ticket"]
+        task.append(0, base64.b64encode(bytes(n)).decode())
+        partial = task.path
+        task.detach()
+        with (
+            patch("shutil.disk_usage", return_value=SimpleNamespace(free=0)),
+            self.assertRaisesRegex(ValueError, "Upload requires"),
+        ):
+            task.start("water.xyz", n + 1, persistent=True, ticket=ticket)
+        task.detach()
+        self.assertEqual(partial.stat().st_size, n)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            task.start("other.xyz", n + 1, persistent=True, ticket=ticket)
+        with partial.open("r+b") as f:
+            f.write(b"x")
+        with self.assertRaisesRegex(ValueError, "Damaged"):
+            task.start("water.xyz", n + 1, persistent=True, ticket=ticket)
+        os.utime(partial.parent, (0, 0))
+        task.start("water.xyz", n + 1, persistent=True)
+        self.assertFalse(partial.exists())
+        task.cancel()
+
     def test_ipi_synchronization(self):
         from vibe_cp2k.ipi import import_beads
 
@@ -203,8 +331,29 @@ class Rings(unittest.TestCase):
             import_beads(prop, paths, self.rings)
         self.assertFalse(self.rings.exists())
         paths[1].write_text(text)
-        with patch.object(pint_archive, "INLINE", 1):
-            import_beads(prop, paths, self.rings)
+        with self.assertRaises(Cancelled):
+            import_beads(
+                prop,
+                paths,
+                self.rings,
+                block=1,
+                progress=lambda s, d, n: s != "Read i-PI" or d != 1,
+            )
+        self.assertFalse(self.rings.exists())
+        folder = next((self.root / "cache/ipi").glob("*/checkpoint.json")).parent
+        with (folder / "rings").open("ab") as tail:
+            tail.write(b"partial frame")
+        events = []
+        from vibe_cp2k import ipi
+
+        with (
+            patch.object(pint_archive, "INLINE", 1),
+            patch.object(ipi, "_frame", wraps=ipi._frame) as read,
+        ):
+            import_beads(prop, paths, self.rings, progress=lambda *args: events.append(args))
+        self.assertIn(("Resume i-PI", 1, None), events)
+        self.assertEqual(read.call_count, 2)
+        self.assertFalse((folder / "checkpoint.json").exists())
         with mdopen.load(self.rings) as r:
             self.assertEqual(r.pint["method"], "i-PI")
             self.assertAlmostEqual(r.arrays["energy"][-1], -2.0)

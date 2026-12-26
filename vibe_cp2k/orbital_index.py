@@ -91,6 +91,18 @@ def _index(archive, contiguous):
     header["sections"] = base
     traj = next(s for s in header["sections"] if s["id"] == "trajectory")
     electronic = "x_wavefunction_frames" in traj
+    if electronic and not contiguous and "x_cp2k_steps" not in traj:
+        # Early electronic trajectories recorded the step on each link only.
+        # Keep the separate, stricter restart-join contract unchanged.
+        count = traj["members"]["coords"]["shape"][0]
+        if (
+            type(count) is not int
+            or db.execute(
+                "SELECT 1 FROM link a JOIN link b ON b.i=a.i+1 WHERE b.step<=a.step LIMIT 1"
+            ).fetchone()
+        ):
+            raise ValueError("Invalid electronic frame sequence")
+        db.execute("INSERT INTO step SELECT i,step FROM link")
     mismatch = "l.step!=?+l.i" if contiguous else "l.step!=(SELECT step FROM step WHERE i=l.i)"
     if electronic and (
         not count
@@ -162,13 +174,17 @@ def parts(archive, i):
     return link, sections, wf["kind"]
 
 
-def copy(archive, section, dest):
+def copy(archive, section, dest, *, legacy=False):
     """Authenticate input even when discarding a repeated boundary frame."""
     from contextlib import nullcontext
 
     for member in section["members"].values():
         path = member["path"]
-        if not path.startswith("sections/") or ".." in path.split("/") or "\\" in path:
+        if (
+            not path.startswith(("sections/", "structure/") if legacy else "sections/")
+            or ".." in path.split("/")
+            or "\\" in path
+        ):
             raise ValueError("Invalid orbital member path")
         if member["format"] == "binary":
             nbytes = {"float64": 8, "float32": 4, "int32": 4, "int64": 8, "uint8": 1}[

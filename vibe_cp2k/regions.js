@@ -142,7 +142,9 @@
     let parts = [values.mix_first, values.mix_second].map((s) =>
       json(s, { method: "Quickstep" }),
     );
-    let weight = values.mix_fraction || "0.5";
+    parts.push(...json(values.mix_more, []));
+    let weight = values.mix_fraction || "0.5",
+      weights = values.mix_weights || "";
     function selected() {
       if (method === "QMMM") return qm;
       if (method === "MIXED") return parts[active].atoms ?? all;
@@ -208,7 +210,9 @@
     const hint = note(left, "");
     note(
       left,
-      "Drag to rotate. Blue marks the selected atoms. Orange lines mark links. Thin bonds are distance estimates. Confirm cuts against your topology.",
+      scene.charges
+        ? "Bonds and charges from PSF. Orange lines mark links. Every cut and both charge balances are checked when applied."
+        : "Drag to rotate. Blue marks the selected atoms. Orange lines mark links. Thin bonds are distance estimates. Confirm cuts against your topology.",
     );
     const status = note(left, "");
     const selection = field(left, "Ordered atom numbers", "", (s) =>
@@ -362,6 +366,9 @@
       right.replaceChildren();
       if (method === "QMMM") {
         el("strong", right, "Quantum region");
+        if (scene.charges)
+          note(right, "PSF charge on selected atoms: " +
+            qm.reduce((s, i) => s + scene.charges[i - 1], 0).toFixed(5) + " e");
         const line = row(right);
         field(line, "Charge", q.qm_charge, (s) => (q.qm_charge = s));
         field(line, "Multiplicity", q.qm_mult, (s) => (q.qm_mult = s));
@@ -450,7 +457,7 @@
       } else {
         const mixed = method === "MIXED",
           tabs = row(right),
-          count = mixed ? 2 : groups.length;
+          count = mixed ? parts.length : groups.length;
         for (let i = 0; i < count; i++)
           button(
             tabs,
@@ -463,7 +470,22 @@
           );
         if (mixed) {
           const part = parts[active];
-          field(
+          button(tabs, "Add component", () => {
+            parts.push({ method: "Quickstep" });
+            active = parts.length - 1;
+            weights = "";
+            render();
+          });
+          if (parts.length > 2)
+            button(tabs, "Remove component", () => {
+              parts.splice(active, 1);
+              active = 0;
+              weights = "";
+              render();
+            });
+          if (parts.length > 2 || weights)
+            field(right, "Weights in component order · sum to one", weights, (s) => (weights = s));
+          else field(
             right,
             "First component weight (0–1)",
             weight,
@@ -569,7 +591,7 @@
             });
           note(
             right,
-            "Select atoms in the order of each native FORCE_EVAL. Repeated atoms across groups are allowed. Applying rebuilds the CP2K fragment mapping.",
+            "Without a template, select the environment first and the cluster second. Cover every atom exactly once. With a native template, use FORCE_EVAL order and allow repeated atoms across groups.",
           );
           field(
             right,
@@ -579,7 +601,7 @@
           );
           field(
             right,
-            "Native EMBED input",
+            "Native EMBED input (optional)",
             source,
             (s) => (source = s),
             "area",
@@ -613,6 +635,8 @@
           method,
           mix_first: JSON.stringify(parts[0]),
           mix_second: JSON.stringify(parts[1]),
+          mix_more: JSON.stringify(parts.slice(2)),
+          mix_weights: weights,
           mix_fraction: String(num(String(weight))),
         };
       return {

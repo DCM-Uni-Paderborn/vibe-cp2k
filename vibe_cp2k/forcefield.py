@@ -34,8 +34,8 @@ def check_bonds(bonds, xyz, cell, axes):
         )
 
 
-def charmm(o, symbols, axes, charge, xyz, cell):
-    """Use a CHARMM PSF for connectivity and atom types. Keep coordinates in the host."""
+def psf_topology(o, symbols, axes, charge, xyz, cell):
+    """Read the actual PSF bond list and per-site charges in host atom order."""
     if axes not in {"NONE", "XYZ"}:
         raise ValueError("Use Custom MM for partially periodic electrostatics")
     paths = []
@@ -96,8 +96,46 @@ def charmm(o, symbols, axes, charge, xyz, cell):
             indices.extend(int(v) - 1 for v in row.split())
         if len(indices) != 2 * nb:
             raise ValueError("Incorrect PSF bond count")
-        check_bonds(list(zip(indices[::2], indices[1::2], strict=True)), xyz, cell, axes)
+        bonds = list(zip(indices[::2], indices[1::2], strict=True))
+        check_bonds(bonds, xyz, cell, axes)
     fmt = "PSF" if "EXT" in header else "UPSF"
+    return fmt, paths, types, charges, bonds
+
+
+def check_boundary(qm, links, bonds, charges, qm_charge, total):
+    """One IMOMM link per cut, with separate classical and embedding charge balances."""
+    from .subsystems import cuts
+
+    q = set(qm)
+    boundary = set()
+    for a, b in bonds:
+        i, j = a + 1, b + 1
+        if (i in q) != (j in q):
+            boundary.add((i, j) if i in q else (j, i))
+    actual = cuts(links, q, len(charges))
+    pairs = {(i, j) for i, j, *_ in actual}
+    if pairs != boundary:
+        raise ValueError(
+            f"PSF boundary mismatch. Missing {sorted(boundary - pairs)}, extra {sorted(pairs - boundary)}"
+        )
+    factors = {j: scale or [1.0, 1.0] for _, j, _, _, scale in actual}
+    classical = embedding = float(qm_charge)
+    for j, c in enumerate(charges, 1):
+        if j not in q:
+            f, g = factors.get(j, (1.0, 1.0))
+            classical += c * f
+            embedding += c * f * g
+    if not all(math.isclose(x, total, abs_tol=1e-5, rel_tol=0) for x in (classical, embedding)):
+        raise ValueError(
+            f"QM/MM charge mismatch. Expected {total}, QM plus FIST {classical:g}, QM plus embedding {embedding:g}. Review charges and link scales."
+        )
+
+
+def charmm(o, symbols, axes, charge, xyz, cell, qm=()):
+    """Use a CHARMM PSF for connectivity and atom types. Keep coordinates in the host."""
+    fmt, paths, types, charges, bonds = psf_topology(o, symbols, axes, charge, xyz, cell)
+    if qm:
+        check_boundary(qm, o.qm_links, bonds, charges, o.qm_charge, charge)
     topo = f"CONN_FILE_FORMAT {fmt}\nCONN_FILE_NAME " + paths[0]
     params = section("FORCEFIELD", "PARMTYPE CHM", "PARM_FILE_NAME " + paths[1])
     ewald = (
@@ -127,7 +165,11 @@ def atomic_log(log, body, work):
     import re
 
     qmmm = bool(re.search(r"(?im)^\s*METHOD\s+QMMM\b", body))
-    if not qmmm and not re.search(r"(?im)^\s*METHOD\s+FIST\b", body):
+    fixed_qs = bool(
+        re.search(r"(?im)^\s*METHOD\s+(?:Quickstep|QS)\b", body)
+        and re.search(r"(?im)^\s*RUN_TYPE\s+ENERGY(?:_FORCE)?\s*$", body)
+    )
+    if not qmmm and not fixed_qs and not re.search(r"(?im)^\s*METHOD\s+FIST\b", body):
         return log
     mapping = {}
     for name, element in re.findall(

@@ -163,10 +163,8 @@ def installation():
                     env["DYLD_PRINT_LIBRARIES"] = "1"
                 # macOS strips DYLD_* when executing a system shell wrapper.
                 # Probe the default native binary of the local suite directly.
-                binary = runtime.SUITE.parent / "cp2k-portable/bin/cp2k.psmp"
-                native = runtime.LOCAL and path == runtime.SUITE / "bin/cp2k" and binary.is_file()
                 lines = subprocess.check_output(
-                    [str(binary) if native else key, "--version"],
+                    [str(runtime.native_executable(path)), "--version"],
                     text=True,
                     timeout=15,
                     stderr=subprocess.STDOUT,

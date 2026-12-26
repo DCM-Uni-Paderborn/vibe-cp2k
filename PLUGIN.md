@@ -4,7 +4,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.23.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.24.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -67,6 +67,38 @@ CP2K.
 To remove the integration, run `python -m pip uninstall vibe-cp2k` after any running jobs have
 finished. The host applications and existing calculation data remain installed. Reinstall the wheel
 and restart to enable the extensions again.
+
+### Checking the local scheduler
+
+With the extended hosts and an active local scheduler, run
+`python integration/local_jobs.py paired` to submit four small water calculations.
+This checks two MPI and thread layouts in CP2K and both the pinned container
+and script routes in vibe-qc. The test reopens the sketch, checks the job
+directories and engine labels and reads the resulting wavefunctions.
+
+`python integration/local_jobs.py orca` submits one additional water single
+point only when a local ORCA installation is registered under `orca` in the
+scheduler. Use a licensed installation with `orca_scf` or `orca_leanscf`
+next to the executable. The latter is present in ORCA 6.0.0.
+The test checks normal termination, the energy range and the geometry imported
+by the Viewer. These commands leave results in the scheduler. For an offline
+field check, `python integration/local_switch.py water.vsk water.out spinor.qvf`
+takes a saved sketch with the four paired jobs, an existing ORCA result with
+orbital data and a CP2K spinor trajectory with at least two frames.
+
+For ORCA 6.0.0, export the water check separately. Sketcher's standard
+`JSONPropFile` request is unsupported in that version. This example omits
+only that request and leaves the scheduler and the normal writer unchanged.
+
+~~~sh
+python integration/local_jobs.py orca60-input > water.inp
+# On the machine with ORCA, inside a CPU allocation where required:
+orca water.inp > water.out
+orca_2json water.gbw -json
+~~~
+
+Use the converter from the same ORCA installation. Open `water.out` with
+`water.json` beside it so the Viewer can load the orbitals and compute ELF.
 
 ## Using unmodified applications
 
@@ -258,6 +290,13 @@ The method follows a fixed-size subspace. Changes in spin or active dimension
 require a separate selection. Per-step files remain available. On success
 open `scan/active.qvf` or inspect `scan/tracking.json`.
 
+Repeat the same command after an interruption. The path directory records
+the XYZ digest, settings, seed and executable. Each completed frame has
+a separate record for the HF and embedded inputs, orbital archives and
+selection. Resume replays the assignments in order and checks the actual
+embedded subspaces before launching another solver. A failed step is kept
+in an `attempt-*` directory. Use a new directory for changed inputs.
+
 ## Force fields and trajectories
 
 Select **FIST** on the current structure. The Lennard-Jones editor in Sketcher
@@ -388,7 +427,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.23.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.24.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -450,22 +489,37 @@ For a Viewer without the plugin registries, start geometry playback directly.
 ~~~sh
 vibe-cp2k --join-restarts first.qvf continued.qvf -o joined.qvf
 vibe-cp2k --view-md joined.qvf --viewer-port 8080
+vibe-cp2k --validate-md joined.qvf
 echo '{"block":64,"cell":"calculation-1.cell"}' > playback.json
 vibe-cp2k --view-md calculation-pos-1.xyz --settings playback.json
 ~~~
+
+For CP2K MD, PINT and i-PI archives, `--validate-md` checks the original
+member sizes and SHA-256 digests, frame counts, step order and linked
+orbital geometries. It runs the public QVF validator on successive windows.
+Memory depends on one window or one electronic frame. Temporary indexes
+and frame-aligned JSON columns use disk space. This mode handles the CP2K
+trajectory layout. Use the QVF validator directly for other kinds of QVF.
 
 Open the full printed loopback address in a browser. Keep it private as it
 contains the Viewer session token. The playback settings accept
 `block`, `persist` and the XYZ options below. Run
 `vibe-cp2k --index-md joined.qvf` to prepare a persistent index.
 Local inputs of at least 8 MiB use it by default. Smaller files use a
-temporary copy unless requested explicitly. Reopening verifies the input
-and index by SHA-256. A successful check reuses the geometry and orbital
-index. Reading all bytes to verify integrity still takes time. In the
+temporary copy unless requested explicitly. The first open hashes the input
+and index with SHA-256. Local files owned by the user and writable only by
+the owner can reuse a digest when the device, inode, size, modification and
+change timestamps match. Set `VIBE_CP2K_VERIFY_CACHE=1` for a fresh byte
+check each time, especially on shared filesystems. In the
 large trajectory panel use **Pause indexing** and reopen the same input
 with the same settings. Incomplete spools resume at a verified block.
-Compressed streams may require reading the prefix again. Browser uploads
-can pause within the session. Cancellation discards their temporary copy.
+Compressed streams may require reading the prefix again. In the Viewer,
+select the same file again to resume an interrupted browser upload of at
+least 1 MiB. Use the same browser profile and origin (including the port).
+Resume requires local storage and Web Crypto. The browser and server
+check the previous blocks before sending the remaining bytes. Cancel removes
+the partial file. New resumable uploads discard inactive checkpoints older
+than 24 hours. Smaller files use a temporary copy.
  Allow roughly
 `8 × frames × (3 × atoms + 2)` bytes on disk plus 72 bytes per frame for cells.
 Set `VIBE_CP2K_CACHE` to choose the scratch directory. Temporary files are released when the reader closes. Persistent data
@@ -557,7 +611,19 @@ centroid and bead histories. The importer refuses inconsistent steps,
 atom order, cells and gyration data. It writes centroid, ring and
 individual bead archives and preserves existing outputs. Repeat after
 interruption to resume the PINT spool. i-PI reads the property table and
-beads in lockstep. Its importer starts over after cancellation.
+beads in lockstep. Select the same inputs in the same order to resume from
+the last complete batch. Each checkpoint records the position of every
+input stream and the checksums of the partial output arrays. An input
+change starts a separate import. A completed archive is never overwritten.
+
+PINT centroid and bead XYZ files may be plain, gzip or bzip2. Keep just
+one copy of each. The same compression options apply to i-PI XYZ files
+and property tables. The importer accepts triclinic `CELL(abcABC)` in
+the conventional orientation with angles in degrees. Specify angstrom,
+bohr or atomic_unit for both positions and cell. Headers can reorder
+step, time in fs, potential and kinetic_cv in hartree and temperature in
+kelvin, and include extra scalar columns. Ambiguous rings spanning half
+the cell in fractional coordinates require unwrapping before import.
 
 Use `vibe-cp2k --stream-md calculation-rings-1.qvf --settings history.json`
 with `{"observable":"mean_gyration_A"}` in history.json, or choose
@@ -644,14 +710,94 @@ intra-region links. Inspect the MM charges at the boundary. The reported
 MM remainder subtracts CP2K's printed combined QM and coupling energy
 from the total and is limited by the printed precision.
 
+With a CHARMM PSF and its parameter file, the region editor uses the PSF
+bond table. Each cut needs one link. For each boundary MM atom the FIST
+factor scales its classical charge and the QM/MM factor scales that
+result for embedding. Both MM sums plus the selected quantum charge
+must match the total. For other potentials check the distance-based
+suggestions against the original topology.
+
 MIXED accepts two JSON component settings objects and a first weight w
-for w X + (1 − w) Y. Use ENERGY or ENERGY_FORCE, a common structure,
-and consistent energy references. EMBED accepts an existing native
+for w X + (1 − w) Y. Choose **Add component** or supply additional
+settings in the JSON array `mix_more` and all weights in `mix_weights`,
+for example `0.2 0.3 0.5`. Give one nonnegative weight per component,
+with sum one. Use ENERGY or ENERGY_FORCE, a common structure,
+and consistent energy references.
+
+For a closed-shell EMBED energy calculation without a template, select
+two ordered fragments covering all atoms exactly once, environment first
+and cluster second. Supply their integer charges. The generator creates
+the environment, cluster, full-system reference and higher-level cluster
+evaluations. The two cluster calculations have the same default model.
+Choose a different cluster treatment explicitly in `embed_high`.
+The default basis is cc-TZ with RI_TZ auxiliary functions. The generator
+requires matching element data. Use `embed_settings` to change the common
+Quickstep model and optional `dens_conv_int` and `dens_conv_max` thresholds.
+Test convergence for the actual system. EMBED also accepts an existing native
 input and an ordered JSON list of one-based atom lists for each
 component. The main and component Cartesian coordinates and simple
 cells are replaced. Preserve every fragment mapping and subsystem order.
 A single-point report lists the evaluations in each replica log in
 execution order. Repeated evaluations need not be distinct subsystems.
+
+## Reproducible jobs
+
+~~~sh
+vibe-cp2k --archive-job calculation.inp -o portable
+vibe-cp2k --verify-job portable
+cd portable
+vibe-cp2k --mpi 2 --omp 1
+~~~
+
+The new directory contains a runnable `calculation.inp`, copies of the
+input sources, the referenced basis, potential, PSF, parameter and model
+files and a SHA-256 inventory in `cp2k-job.json`. CP2K expands the input
+twice, before and after relocation. The two native echoes must agree after
+path substitution. `effective.inp` is the diagnostic echo including defaults.
+Run `calculation.inp`, since some defaults cannot be read back as input.
+Check permissions before sharing original inputs or third-party models.
+This operation is local. No executables or credentials are required in the bundle.
+
+The exporter handles plain `@SET`, variable substitution, nested
+`@INCLUDE` relative to the run directory and separate `@IF` / `@ENDIF`
+blocks. The latter accept CP2K's lexical `==` and `/=` comparisons and
+zero or empty conditions. Only active branches contribute dependencies
+and select the CP2K build. Flatten nested conditions before export.
+
+Quickstep archives include the default `BASIS_SET` and `POTENTIAL`
+libraries for kinds that use them. For DFTB, the exporter copies the
+Slater–Koster list, its named pair files and explicit `SK_FILE` pairs.
+Keep the list and pair files directly in the parameter directory.
+The exported `PARAM_FILE_PATH` points to the local copies. Missing
+tables, conflicting basenames or unsupported directives stop export.
+Check other modules for implicit dependencies and stage directory-based
+external models separately. Model binaries are compared by digest.
+
+The program record covers the executable, the suite launcher when used
+and the loaded `libcp2k` when reported by dyld or glibc. A static build
+has no separate CP2K library. A managed MD run also records checkpoint
+hashes with `--no-qvf`. A package or build change requires a fresh
+verification of the original calculation. Keep old records with their runs.
+
+For ordinary `calculation.inp` MD runs the launcher also writes a lightweight
+record referencing local files. Completed managed runs add restart and
+wavefunction digests. The restart action checks available records before
+staging files. Missing capabilities, solver or executable changes and altered
+material files require review. Older jobs without a record retain the legacy
+restart checks. An interrupted calculation may have no final checkpoint digest.
+
+## Independent numerical checks
+
+`integration/magnetic_reference.py` compares full and reduced collinear
+meshes. `integration/electronic_restart.py` checks occupied projectors and
+fields after a restart. Pass `--crossing h4-crossing.inp` to compare a split
+and uninterrupted H4 trajectory. `integration/model_quickstep.py` takes
+the reference JSON from `integration/model_references.py` and an empty
+output folder. It calculates separate PBE single points on each saved
+geometry and reports relative energies, force and stress errors. The
+unstrained frame sets the energy zero for each fixed composition.
+These small Γ-point cases test the workflow. Converge basis, k mesh,
+electronic temperature and grid independently for quantitative validation.
 
 ### Minimal bases and orbital-free calculations
 
