@@ -42,7 +42,7 @@ def solution(source):
     return Structure(atoms, (True,) * 3, np.eye(3) * SIDE)
 
 
-def prepare(source, dest):
+def prepare(source, dest, *, dftb=False):
     st = solution(source)
     dest.mkdir(parents=True, exist_ok=False)
     common = {"potential": "NaCl · flexible TIP3P", "rcut": 6.5}
@@ -76,7 +76,23 @@ def prepare(source, dest):
         "cutoff": 300,
         "eps": 1e-7,
     }
-    save("solvated", **qm, run="MD", ensemble="NVT", steps=500, dt=0.5)
+    if dftb:
+        qm["electronic"] = "DFTB"
+        save(
+            "solvated",
+            **qm,
+            run="MD",
+            ensemble="NVT",
+            steps=70000,
+            dt=0.5,
+            temp=300,
+            md_stride=100,
+            force_history="On",
+            vel_history="On",
+            printing="LOW",
+        )
+    else:
+        save("solvated", **qm, run="MD", ensemble="NVT", steps=500, dt=0.5)
     save("equilibrium", **qm, run="ENERGY_FORCE")
     for number in (1, 379):
         xyz = st.atoms[number - 1].position
@@ -125,8 +141,15 @@ if __name__ == "__main__":
         type=Path,
         help="Generate fresh inputs from a CP2K checkout. Omit to check finished force calculations.",
     )
+    parser.add_argument(
+        "--dftb",
+        action="store_true",
+        help="Prepare SCC-DFTB forces and a 35 ps QM/MM segment for the long regression",
+    )
     args = parser.parse_args()
     if args.source:
-        prepare(args.source, args.directory)
+        prepare(args.source, args.directory, dftb=args.dftb)
+    elif args.dftb:
+        parser.error("--dftb requires --source")
     else:
         check(args.directory)

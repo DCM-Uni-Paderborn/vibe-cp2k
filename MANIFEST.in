@@ -1,5 +1,5 @@
 include README.md PLUGIN.md TESTING.md
-include integration/verify.py integration/reference.sha256 integration/solvated_reference.py
+include integration/verify.py integration/reference.sha256 integration/solvated_reference.py integration/long_qmmm.py
 recursive-include examples *.xyz *.json *.inp
 recursive-include tests *.py
 include integration/ci_cp2k.py integration/reference_fields.py integration/local_portable.py

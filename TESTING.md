@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-0.26.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-0.27.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-0.26.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-0.27.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -67,6 +67,39 @@ energy sample. The solvated QM/MM input uses a single QM water and 500 steps
 per segment. Compare the first two segments after a restart. These runs
 exercise integration and continuity. They do not establish equilibrium
 transport properties. See [production checks](PLUGIN.md#restart-audits).
+
+## Long QM/MM regression
+
+The opt-in test uses one SCC-DFTB water in a periodic cell of 126 flexible
+waters and two ions. The QM subsystem is isolated and electrostatically
+coupled to the MM charges using Gaussian embedding. It uses the CP2K SCC
+parameter files. This is a trajectory and restart regression for this
+specific model. It does not validate GPW, PM6 or a transport coefficient.
+
+Use a CP2K build that supports SCC-DFTB and QM/MM. Set `CP2K_DATA_DIR`
+to its installed data directory. Allow several hours and a few GB of disk.
+
+```sh
+export OMP_NUM_THREADS=1
+python integration/solvated_reference.py water --source /path/to/cp2k --dftb
+for d in water/equilibrium water/shift-*; do
+    (cd "$d" && cp2k.psmp -i calculation.inp -o calculation.out) || exit 1
+done
+python integration/solvated_reference.py water
+python integration/long_qmmm.py water/solvated water/second water/third \
+  --run "$(command -v cp2k.psmp)"
+```
+
+Omit `--run` to verify existing results, including runs staged manually
+on a cluster. Use the preceding final `calculation-1.restart` verbatim
+as the next `calculation.inp` and copy `calculation-RESTART.wfn` alongside
+it. Each segment contains 70,000 steps at 0.5 fs with a 300 K CSVR
+thermostat. The analysis retains 100 ps after excluding 5 ps. It checks
+the 210,001 energy records, all 210,003 converged SCF evaluations including
+restart initializations, nonzero electrostatic coupling, checkpoint steps,
+and 2,101 synchronized position, velocity, force and cell frames.
+The regression limits are 5 K for the mean temperature deviation and
+1e-4 Ha/ps for the absolute slope of the conserved quantity.
 
 ## Packaging and PyPI readiness
 

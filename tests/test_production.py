@@ -24,6 +24,13 @@ class Production(unittest.TestCase):
             summary = audit_energy([a, b], 1)
             self.assertEqual(summary["samples"], 3)
             self.assertEqual(summary["production_samples"], 2)
+            self.assertEqual(summary["temperature_min_K"], 290)
+            self.assertEqual(summary["temperature_max_K"], 310)
+            self.assertEqual(summary["production_ps"], 0.001)
+            self.assertEqual(audit_energy([a, b], 0.2, minimum_ps=0.001), summary)
+            for duration in (0, -0.5, 0.002, float("inf"), float("nan")):
+                with self.subTest(duration=duration), self.assertRaises(ValueError):
+                    audit_energy([a, b], 1, minimum_ps=duration)
             self.assertEqual(summary["repeated_boundaries"], 1)
             self.assertEqual(summary["temperature_mean_K"], 300.0)
             self.assertAlmostEqual(summary["conserved_drift_Ha_per_ps"], 1.0)
@@ -90,6 +97,33 @@ class Production(unittest.TestCase):
         self.assertEqual(build(cell, md).count("MD 20\n"), 5)
         with self.assertRaisesRegex(ValueError, "divides"):
             build(cell, dict(md, steps=103))
+        model = dict(
+            md,
+            method="QMMM",
+            ensemble="NVT",
+            electronic="DFTB",
+            qm_atoms="1-3",
+            qm_box="7.5 7.5 7.5",
+            coupling="GAUSS",
+            printing="LOW",
+        )
+        with tempfile.TemporaryDirectory() as tmp, patch("vibe_cp2k.quickstep.DATA", Path(tmp)):
+            params = Path(tmp) / "DFTB/scc"
+            params.mkdir(parents=True)
+            (params / "scc_parameter").write_text("O O pair\nO H pair\nH O pair\nH H pair\n")
+            (params / "pair").touch()
+            text = build(cell, model)
+            self.assertEqual(text.count("MD 20\n"), 4)
+            self.assertIn("COMMENSURATE", text)
+            self.assertIn("NOCOMPATIBILITY", text)
+            self.assertIn("SELF_CONSISTENT T", text)
+            self.assertEqual(
+                build(cell, dict(model, qm_extra="NOCOMPATIBILITY")).count("NOCOMPATIBILITY"), 1
+            )
+            with self.assertRaisesRegex(ValueError, "divides"):
+                build(cell, dict(model, steps=105))
+            with self.assertRaisesRegex(ValueError, "no GAUSS"):
+                build(cell, dict(model, electronic="PM6"))
         self.assertIn("CHARGE -0.834", inp)
         self.assertIn("ATOMS Na Cl", inp)
         self.assertIn("ATOMS 1 3", inp)

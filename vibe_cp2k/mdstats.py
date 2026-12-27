@@ -38,7 +38,7 @@ def _records(path):
             yield step, t, kinetic, temp, potential, conserved
 
 
-def audit_energy(paths, equilibrate_fs=0.0):
+def audit_energy(paths, equilibrate_fs=0.0, *, minimum_ps=None):
     """Check a fixed step/time stride and fit the conserved quantity versus time.
 
     A restart may repeat the last sample once, with the same physical columns.
@@ -46,6 +46,8 @@ def audit_energy(paths, equilibrate_fs=0.0):
     """
     if not math.isfinite(equilibrate_fs) or equilibrate_fs < 0:
         raise ValueError("Equilibration time must be finite and nonnegative")
+    if minimum_ps is not None and (not math.isfinite(minimum_ps) or minimum_ps <= 0):
+        raise ValueError("Minimum production time must be finite and positive")
     first = last = None
     stride = dt = None
     read = used = duplicates = segments = 0
@@ -77,6 +79,11 @@ def audit_energy(paths, equilibrate_fs=0.0):
             added = True
             if t - first[1] < equilibrate_fs:
                 continue
+            if not used:
+                start = t
+                low = high = temperature
+            low = min(low, temperature)
+            high = max(high, temperature)
             used += 1
             time_delta = t - time.mean
             time.add(t, used)
@@ -89,6 +96,9 @@ def audit_energy(paths, equilibrate_fs=0.0):
             raise ValueError(f"{path}: no new MD samples")
     if used < 2 or time.m2 <= 0:
         raise ValueError("Need at least two production samples at distinct times")
+    production = (last[1] - start) / 1000.0
+    if minimum_ps is not None and production < minimum_ps:
+        raise ValueError(f"Only {production:g} ps of production data, need {minimum_ps:g} ps")
     result = {
         "segments": segments,
         "samples": read,
@@ -99,6 +109,9 @@ def audit_energy(paths, equilibrate_fs=0.0):
         "stride": stride,
         "sample_interval_fs": dt,
         "duration_ps": (last[1] - first[1]) / 1000.0,
+        "production_ps": production,
+        "temperature_min_K": low,
+        "temperature_max_K": high,
         "temperature_mean_K": temp.mean,
         "temperature_std_K": math.sqrt(temp.m2 / (used - 1)),
         "kinetic_mean_Ha": kin.mean,

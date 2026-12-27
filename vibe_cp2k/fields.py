@@ -1,5 +1,7 @@
 """One form description consumed by the Trame viewer and TypeScript sketcher."""
 
+from .gpu import LAYOUTS
+
 
 def field(key, label, default="", options=(), kind="text", **when):
     return {
@@ -71,6 +73,12 @@ CASCI = {
 FIELDS = [
     field("method", "FORCE_EVAL / METHOD", "Quickstep", ("Quickstep", "FIST", "QMMM", "Template")),
     field("run", "GLOBAL / RUN_TYPE", "ENERGY", RUNS, method=DIRECT),
+    field(
+        "gpu_layout",
+        "CUDA devices per node",
+        "Automatic",
+        ("Automatic", *LAYOUTS),
+    ),
     field(
         "atom_types",
         "Linked atom labels · element=kind in structure order",
@@ -844,9 +852,7 @@ FIELDS = [
         method="FIST",
         run="MD|ENERGY|ENERGY_FORCE",
     ),
-    field(
-        "md_stride", "Trajectory output interval (steps)", 1, kind="number", method="FIST", run="MD"
-    ),
+    field("md_stride", "Trajectory output interval (steps)", 1, kind="number", method=MM, run="MD"),
     field(
         "vel_history", "Save MD velocities for VACF", "Off", ("Off", "On"), method=DIRECT, run="MD"
     ),

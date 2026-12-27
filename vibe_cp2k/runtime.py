@@ -268,17 +268,32 @@ class Plan:
             MKL_NUM_THREADS="1",
             OMP_MAX_ACTIVE_LEVELS="1",
         )
+        from .gpu import layout
         from .provenance import record_md, seal_restart
 
         manifest = record_md(inp, self)
+
+        text = input_text(inp)
         cmd = [str(engine(inp)), "-i", inp, "-o", out]
+        if mode := layout(text):
+            cmd = [
+                sys.executable,
+                "-I",
+                "-S",
+                str(Path(__file__).with_name("gpu.py")),
+                "--layout",
+                mode,
+                "--ranks-per-node",
+                str(self.ranks),
+                "--",
+                *cmd,
+            ]
         if self.ranks > 1:
             if ENGINE.suffix in (".sopt", ".ssmp"):
                 raise ValueError("A serial CP2K executable cannot use multiple MPI ranks")
             cmd = [*mpi_command(MPI, self.ranks), *cmd]
         from . import active
 
-        text = input_text(inp)
         if active.selected(text):
             active.launch(cmd, env, out, text)
         elif not convert and manifest is None:
@@ -386,6 +401,11 @@ def main():
         nargs="+",
         metavar="ENER",
         help="Stream CP2K energy histories in restart order and verify step and time continuity",
+    )
+    parser.add_argument(
+        "--minimum-ps",
+        type=float,
+        help="Require this many ps of sampled production time after equilibration",
     )
     parser.add_argument(
         "--equilibrate-fs",
@@ -668,6 +688,8 @@ def main():
     parser.add_argument("-i", default="calculation.inp")
     parser.add_argument("-o", default="calculation.out")
     args = parser.parse_args()
+    if args.minimum_ps is not None and not args.md_audit:
+        parser.error("--minimum-ps requires --md-audit")
     if args.equilibrate_fs and not args.md_audit:
         parser.error("--equilibrate-fs requires --md-audit")
     if args.ligand and not args.parameterize:
@@ -816,7 +838,9 @@ def main():
 
             print(
                 json.dumps(
-                    audit_energy(args.md_audit, args.equilibrate_fs), indent=2, allow_nan=False
+                    audit_energy(args.md_audit, args.equilibrate_fs, minimum_ps=args.minimum_ps),
+                    indent=2,
+                    allow_nan=False,
                 )
             )
             return

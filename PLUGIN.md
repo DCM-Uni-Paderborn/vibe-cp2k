@@ -4,7 +4,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.26.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.27.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -433,7 +433,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.26.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.27.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -871,9 +871,12 @@ than half the smallest cell height. In QM/MM include complete neutral water
 molecules in the QM selection and keep the ions in the classical region.
 This preset is a starting point for validation at the intended state point.
 
-FIST's **Trajectory output interval** controls positions, cell, stress and
+For FIST and QM/MM, **Trajectory output interval** controls positions, cell, stress and
 requested velocities and forces together. Choose a divisor of the segment
 length. CP2K's energy table can retain its original sampling frequency.
+With a matching cell history the MD exporter reads explicit periodic axes
+from SUBSYS / CELL even at LOW print level. The isolated QM box does not
+replace the periodic cell of the full system.
 
 ```sh
 vibe-cp2k --md-audit first/calculation-1.ener second/calculation-1.ener --equilibrate-fs 5000
@@ -887,6 +890,54 @@ deviation. Drift is the fitted slope of CP2K's conserved quantity. The
 meaning of this quantity depends on the ensemble. Supply segments from
 the same physical calculation. The energy table alone cannot verify atom
 identities or detect gaps that preserve the apparent stride.
+
+Use `--minimum-ps 100` to require at least 100 ps between the first and
+last retained production samples. The audit reports `production_ps` and
+the lowest and highest retained temperatures. This threshold cannot
+establish statistical convergence.
+
+For Gaussian embedding of SCC-DFTB or xTB, the generator requests a
+commensurate grid and disables the old compatibility formula. CP2K does
+not implement Gaussian embedding for NDDO methods such as PM6. Check a
+short trajectory and finite differences for the chosen system before
+committing resources to a long calculation.
+
+## CUDA devices and MPI
+
+In the shared CP2K form, **CUDA devices per node** controls placement.
+Select the MPI ranks and OpenMP threads separately. Native inputs can use
+one of the following standalone comment lines.
+
+| Form option | Input hint | Required visible devices per node |
+| --- | --- | --- |
+| Automatic | Leave the line out | The existing launcher decides |
+| Share one GPU | `# VIBE_CP2K GPU_LAYOUT shared` | One for all ranks |
+| One GPU per rank | `# VIBE_CP2K GPU_LAYOUT per-rank` | One for each local rank |
+
+The local runner uses a single node. The explicit options need Linux, a
+CUDA driver and a GPU build of CP2K. The launcher binds each process to a
+device UUID before CP2K starts. It respects the order of the devices already
+visible to CUDA. Each process must see the same allocation before binding.
+An unexpected device count or missing local rank fails the launch. The
+rank and GPU mapping goes to standard error. These hints do not change
+CP2K keywords. For example, SIRIUS still needs `PROCESSING_UNIT GPU`.
+
+For a scheduler integration the same wrapper can run inside each task.
+For example, in a single-node job with two GPUs and two MPI ranks:
+
+```sh
+export OMP_NUM_THREADS=1
+srun -n 2 -c 1 --mpi=pmix --gpu-bind=none \
+  python -m vibe_cp2k.gpu --layout per-rank --ranks-per-node 2 -- \
+  cp2k.psmp -i calculation.inp -o calculation.out
+```
+
+Use `--layout shared` with a one-GPU allocation. Select the MPI plugin
+supported by the local installation. The public package does not request
+cluster resources or install site credentials. A site adapter must request
+the matching GPU count. Running plain CP2K ignores the comment. Multiple
+ranks can replicate model weights and work. Check the memory budget and
+compare with a single-rank run before drawing scaling conclusions.
 
 ## Comparing CPU and GPU exports
 

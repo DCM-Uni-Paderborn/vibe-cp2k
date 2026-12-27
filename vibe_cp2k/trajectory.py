@@ -102,7 +102,27 @@ def native_frame(frame, sid, ref, st, source):
                     frame.add_json(target, sec["kind"], role, value, section_extra=props)
 
 
-def _prepare(log, xyz, work, reported, cell_name, *, optimization=None, native_steps=False):
+def _cell_axes(body):
+    """Use the full system, never the isolated &QMMM/&CELL printed by some builds."""
+    from .provenance import _blocks
+
+    lines = body.splitlines()
+    axes = set()
+    for start, end, _ in _blocks(lines, "&SUBSYS"):
+        subsystem = lines[start + 1 : end]
+        for _, _, entries in _blocks(subsystem, "&CELL"):
+            for index in entries.get("PERIODIC", ()):
+                value = re.split("[#!]", subsystem[index], 1)[0].split()[-1].upper()
+                if value in ("NONE", "X", "Y", "Z", "XY", "XZ", "YZ", "XYZ"):
+                    axes.add(value)
+    if len(axes) > 1:
+        raise ValueError("Ambiguous SUBSYS cell periodicity for trajectory")
+    return next(iter(axes), None)
+
+
+def _prepare(
+    log, xyz, work, reported, cell_name, *, optimization=None, native_steps=False, body=""
+):
     """Spool the coordinates; only step metadata and cells scale with frame count."""
     from itertools import chain
 
@@ -206,6 +226,7 @@ def _prepare(log, xyz, work, reported, cell_name, *, optimization=None, native_s
             if cursor != len(steps):
                 raise ValueError(f"Missing cell for MD step {steps[cursor]}")
     base = work / "positions.qvf"
+    axes = _cell_axes(body) if cells is not None and not optimization else None
     if optimization:
         if repeated and cells is not None and not np.array_equal(cells[-1], cells[-2]):
             raise ValueError("Repeated optimization cell differs")
@@ -223,13 +244,19 @@ def _prepare(log, xyz, work, reported, cell_name, *, optimization=None, native_s
             else {}
         )
         import_cp2k_xyz(sample, base, **args)
+        if periodic and cells is not None:
+            axes = periodic[1]
+    elif axes:
+        # LOW logs may omit CELL entirely. The full aligned cell history
+        # was already validated above, including the two sampled endpoints.
+        import_cp2k_xyz(sample, base)
     else:
         import_positions(log, sample, base)
     with QVFReader(base) as reader:
         builder = builder_for(reader)
         structure = reader.read_structure()
-        if optimization and cells is not None and periodic[1] != "NONE":
-            pbc = tuple(axis in periodic[1] for axis in "XYZ")
+        if axes and axes != "NONE":
+            pbc = tuple(axis in axes for axis in "XYZ")
             structure = replace(structure, pbc=pbc, dim=sum(pbc), lattice_vectors=cells[-1])
             payload = reader.read_json_member("structure", "structure")
             payload["pbc"] = list(pbc)
@@ -317,6 +344,7 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body="", nati
             f"{project}-{run}.cell",
             optimization=optimization,
             native_steps=native_steps,
+            body=body,
         )
         dest = work / "frames.qvf"
         with (work / "coords.bin").open("rb") as spool:

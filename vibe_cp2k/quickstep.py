@@ -195,6 +195,10 @@ def tight_binding(o, symbols, axes, common):
     if axes not in ("NONE", "XYZ"):
         raise ValueError("Set up partial periodicity explicitly with a custom DFT block")
     poisson = ""
+    if o.method == "QMMM" and o.coupling == "GAUSS":
+        if mode in NDDO:
+            raise ValueError(f"{mode} has no GAUSS coupling in CP2K. Choose COULOMB or NONE")
+        common.insert(0, section("MGRID", "COMMENSURATE"))
     if mode in NDDO:
         check_se(mode, symbols)
         method = mode

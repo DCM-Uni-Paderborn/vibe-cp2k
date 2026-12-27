@@ -11,7 +11,7 @@ import numpy as np
 from . import methods
 from .core import SYMBOL_TO_Z
 from .edit import apply
-from .fields import DEFAULTS, FIELDS, GRID, RUN_ALIASES, RUNS, installed_fields
+from .fields import DEFAULTS, FIELDS, GRID, RUN_ALIASES, RUNS, XTB, installed_fields
 from .quickstep import (
     basis_sections,
     library,
@@ -792,7 +792,7 @@ def motion(o, ranks, locked, axes, blocks):
             )
         )
     if o.run in ("GEO_OPT", "CELL_OPT", "MD"):
-        stride = o.md_stride if o.run == "MD" and o.method == "FIST" else 1
+        stride = o.md_stride if o.run == "MD" and o.method in ("FIST", "QMMM") else 1
         if stride > 1 and o.steps % stride:
             raise ValueError("Choose an MD output interval that divides the number of steps")
         each = section("EACH", f"{o.run} {stride}")
@@ -840,9 +840,16 @@ def motion(o, ranks, locked, axes, blocks):
 
 
 def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_reference=False):
+    from .gpu import DIRECTIVE, LAYOUTS, layout
     from .physics import inspect
 
     text = _build(structure, values, charge, mult, frozen, ranks, hf_reference=hf_reference)
+
+    choice = values.get("gpu_layout", "Automatic")
+    if choice != "Automatic":
+        if layout(text):
+            raise ValueError("Choose the GPU layout in either the input or the form")
+        text = f"{DIRECTIVE} {LAYOUTS[choice]}\n" + text
     inspect(text)
     return text
 
@@ -985,6 +992,10 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
             raise ValueError("Grid methods need GAUSS or NONE coupling")
         coupling = "ECOUPL " + o.coupling
         if o.coupling == "GAUSS":
+            if o.electronic in ("DFTB", *XTB) and not re.search(
+                r"(?im)^\s*NOCOMPATIBILITY\b", o.qm_extra
+            ):
+                coupling += "\nNOCOMPATIBILITY"
             coupling += "\nUSE_GEEP_LIB 9"
         from .subsystems import links
 
