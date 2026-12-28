@@ -9,7 +9,22 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.27.0
+## New in 0.28.0
+
+* Select flexible CHARMM TIP3P with or without NaCl. For PM6/MM point
+  charges the generator flags water presets without hydrogen repulsion.
+  See [water models and their limits](PLUGIN.md#water-models-for-pm6mm).
+* Set the [periodic GPW/MM coupling](PLUGIN.md#periodic-gpwmm) in
+  Sketcher or Viewer independently of the classical Ewald sum.
+* Run [short restart checks or long regressions](TESTING.md#long-qmmm-regression)
+  for GPW/PBE, PM6 and SCC-DFTB. Check QM water bonds and contacts with
+  the solvent after each restart.
+* Respect Slurm task-level GPU binding. Read the full system boundary
+  from matching isolated CP2K inputs during direct XYZ playback.
+* Compare repeated [MPI timings](TESTING.md#mpi-scaling) at fixed input
+  and report speedup and efficiency against a single-rank run.
+
+## Changes in 0.27.0
 
 * Choose how MPI ranks share CUDA devices in Sketcher and Viewer. Use
   [one GPU per node or per rank](PLUGIN.md#cuda-devices-and-mpi) with an
@@ -117,13 +132,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.27.0
+## Install 0.28.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.27.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.28.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.27.0/vibe_cp2k-0.27.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.28.0/vibe_cp2k-0.28.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -131,8 +146,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.27.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.27.0/vibe_cp2k-0.27.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.28.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.28.0/vibe_cp2k-0.28.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -141,7 +156,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.27.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.28.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 0.8.15 and Viewer 4.1.10 support input generation. Use

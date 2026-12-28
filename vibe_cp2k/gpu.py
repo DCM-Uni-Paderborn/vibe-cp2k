@@ -1,7 +1,7 @@
 """Opt-in CUDA device binding before CP2K initializes MPI or a model runtime.
 
 This file can also run on a compute node with only Python's standard library.
-The scheduler must expose the same allocated device set to all ranks on a node.
+Expose the full allocation to each rank or use Slurm single:1 task binding.
 """
 
 import argparse
@@ -76,11 +76,26 @@ def devices():
 def assignment(mode, ranks, env, visible, model=""):
     count = device_count(mode, ranks)
     rank = local_rank(env, ranks)
+    # Slurm can isolate each task in a separate device cgroup. Trust only
+    # explicit single:1 binding with a consistent single-node allocation and local rank.
+    bound = mode == "per-rank" and env.get("SLURM_TRES_BIND") == "gres/gpu:single:1"
+    if bound:
+        ids = env.get("SLURM_JOB_GPUS", "").split(",")
+        if (
+            env.get("SLURM_LOCALID") != str(rank)
+            or env.get("SLURM_JOB_NUM_NODES") != "1"
+            or env.get("SLURM_NTASKS") != str(ranks)
+            or len(ids) != ranks
+            or len(set(ids)) != ranks
+            or not all(re.fullmatch(r"[0-9]+", i) for i in ids)
+        ):
+            raise ValueError("Check Slurm task binding and job GPU allocation")
+        count = 1
     if len(visible) != count or len({key for key, _ in visible}) != count:
         raise ValueError(
             f"{mode} needs {count} distinct visible GPU(s) per node, found {len(visible)}"
         )
-    device, name = visible[rank if mode == "per-rank" else 0]
+    device, name = visible[rank if count > 1 else 0]
     if model and model not in name:
         raise ValueError(f"Expected {model}, found {name}")
     return rank, device, name

@@ -70,6 +70,29 @@ def auxiliary(path):
     return bool(_vector_name(path) and path.is_file() and _timed(path))
 
 
+def _isolated(path):
+    """Check a matching CP2K deck without following includes or expanding directives."""
+    from .provenance import cell_axes
+
+    project = re.sub(r"-pos-\d+\.xyz$", "", path.name, flags=re.IGNORECASE)
+    deck = path.with_name(project + ".inp")
+    limit = 4 * 1024**2
+    try:
+        if deck.is_symlink() or not deck.is_file():
+            return False
+        with deck.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            return False
+        body = raw.decode("utf-8")
+    except (OSError, UnicodeError):
+        return False
+    if re.search(r"(?m)^\s*@", body):
+        return False
+    names = re.findall(r'(?im)^\s*PROJECT(?:_NAME)?\s+"?([^"\s#!]+)', body)
+    return names == [project] and cell_axes(body) == "NONE"
+
+
 def detect(path):
     """Return playback settings only for CP2K MD. Leave other formats with the host."""
     if path.suffix.lower() == ".xyz":
@@ -85,6 +108,8 @@ def detect(path):
             rows.close()
         cell = re.sub(r"-pos-(\d+)\.xyz$", r"-\1.cell", path.name, flags=re.IGNORECASE)
         if cell != path.name and path.with_name(cell).is_file():
+            if _isolated(path):
+                return {"nonperiodic": True}
             return {"cell": str(path.with_name(cell))}
         return {}
     return {} if path.suffix.lower() == ".qvf" and summary(path) is not None else None

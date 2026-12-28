@@ -24,6 +24,29 @@ class GPU(unittest.TestCase):
             )
         self.assertEqual(gpu.local_rank({}, 1), 0)
 
+    def test_slurm_task_binding(self):
+        env = {
+            "SLURM_LOCALID": "1",
+            "SLURM_TRES_BIND": "gres/gpu:single:1",
+            "SLURM_JOB_GPUS": "2,5",
+            "SLURM_JOB_NUM_NODES": "1",
+            "SLURM_NTASKS": "2",
+        }
+        self.assertEqual(gpu.assignment("per-rank", 2, env, self.visible[:1]), (1, "GPU-b", "H100"))
+        for changes in (
+            {"SLURM_JOB_GPUS": "2,2"},
+            {"SLURM_JOB_GPUS": "5"},
+            {"SLURM_JOB_NUM_NODES": "2"},
+            {"SLURM_NTASKS": "4"},
+            {"SLURM_JOB_GPUS": ""},
+            {"SLURM_TRES_BIND": "gres/gpu:none"},
+            {"OMPI_COMM_WORLD_LOCAL_RANK": "0"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                gpu.assignment("per-rank", 2, env | changes, self.visible[:1])
+        with self.assertRaises(ValueError):
+            gpu.assignment("per-rank", 2, env, self.visible)
+
     def test_invalid_assignments(self):
         for env in ({}, {"MPI_LOCALRANKID": "2"}, {"SLURM_LOCALID": "-1"}, {"SLURM_LOCALID": "x"}):
             with self.subTest(env=env), self.assertRaises(ValueError):

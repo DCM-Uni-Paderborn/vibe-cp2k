@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-0.27.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-0.28.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-0.27.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-0.28.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -70,14 +70,26 @@ transport properties. See [production checks](PLUGIN.md#restart-audits).
 
 ## Long QM/MM regression
 
-The opt-in test uses one SCC-DFTB water in a periodic cell of 126 flexible
-waters and two ions. The QM subsystem is isolated and electrostatically
-coupled to the MM charges using Gaussian embedding. It uses the CP2K SCC
-parameter files. This is a trajectory and restart regression for this
-specific model. It does not validate GPW, PM6 or a transport coefficient.
+Each test uses the first water in the sodium solvation shell as its QM
+subsystem. The MM region contains 125 flexible waters and two ions.
+The models use different boundary conditions and force fields. Compare
+like runs for reproducibility. A trajectory test cannot establish
+thermodynamic accuracy or convergence of transport properties.
 
-Use a CP2K build that supports SCC-DFTB and QM/MM. Set `CP2K_DATA_DIR`
-to its installed data directory. Allow several hours and a few GB of disk.
+| Flag | QM model | MM environment | Coupling |
+| --- | --- | --- | --- |
+| `--dftb` | SCC-DFTB | periodic Amber14 TIP3P | GAUSS |
+| `--gpw` | GPW/PBE, 300 Ry, third-order ASPC | periodic Amber14 TIP3P | periodic Gaussian embedding, GMAX 1.0 |
+| `--pm6` | PM6, analytical gradients | isolated CHARMM TIP3P droplet | COULOMB |
+
+Use a CP2K build with the chosen method and set `CP2K_DATA_DIR`. The
+GPW case uses two commensurate grids, grid centering, an SCF threshold of
+10⁻⁸ and periodic QM/MM electrostatics.
+The PM6 reference places intact waters around sodium in a nonperiodic
+96 Å box with a 40 Å MM cutoff. The GPW and PM6 flags use the CP2K XML schema for the grid
+count and cell output respectively. See [PM6/MM limitations](PLUGIN.md#water-models-for-pm6mm).
+For GPW allow several days depending on hardware. Substitute the flag
+below and start each calculation in its own new directory.
 
 ```sh
 export OMP_NUM_THREADS=1
@@ -87,6 +99,19 @@ for d in water/equilibrium water/shift-*; do
 done
 python integration/solvated_reference.py water
 python integration/long_qmmm.py water/solvated water/second water/third \
+  --run "$(command -v cp2k.psmp)"
+```
+
+For a quick functional check use `--smoke` on both the preparation and
+run commands, with a fresh directory. This exercises the same restart,
+SCF, electrostatic and trajectory checks over three ten-step segments.
+It reports `protocol: smoke`. The 15 fs trajectory cannot establish
+a production temperature or long-term energy drift. The default long
+audit rejects these short runs.
+
+```sh
+python integration/solvated_reference.py quick --source /path/to/cp2k --gpw --smoke
+python integration/long_qmmm.py quick/solvated quick/second quick/third --smoke \
   --run "$(command -v cp2k.psmp)"
 ```
 
@@ -100,6 +125,36 @@ restart initializations, nonzero electrostatic coupling, checkpoint steps,
 and 2,101 synchronized position, velocity, force and cell frames.
 The regression limits are 5 K for the mean temperature deviation and
 1e-4 Ha/ps for the absolute slope of the conserved quantity.
+The saved QM O–H bonds must stay between 0.55 and 1.32 Å and each QM H
+must remain more than 1 Å from every MM O. These checks sample every
+50 fs. They can miss brief events between saved frames.
+
+## MPI scaling
+
+Use one workload, device model and CP2K build per comparison. Set one
+OpenMP thread per rank. Run a warm-up separately and check the physical
+GPU mapping and actual device activity for every layout. Compare energies,
+forces and stresses to a reference before interpreting timings. List only
+the subsequent uninstrumented runs in `series.json`. Paths are relative
+to the manifest. Each folder needs `calculation.inp` and `calculation.out`.
+
+```json
+[
+  {"ranks": 1, "gpus": 1, "samples": ["one/1", "one/2", "one/3"]},
+  {"ranks": 2, "gpus": 1, "samples": ["shared/1", "shared/2", "shared/3"]},
+  {"ranks": 2, "gpus": 2, "samples": ["two/1", "two/2", "two/3"]}
+]
+```
+
+Run `python integration/mpi_scaling.py series.json`. The script checks
+identical input bytes, rank and thread counts, successful single points
+and equal sample sizes of at least three. It trusts the supplied GPU
+counts. Input hashes do not cover external parameter or model files.
+The timing is CP2K's maximum total wall time, including setup inside CP2K.
+The median absolute deviation (MAD) describes the spread across runs.
+Speedup divides the 1/1 median by the current median. MPI efficiency
+divides speedup by rank count. Report sharing and per-rank allocation
+separately because the number of GPUs changes the hardware budget.
 
 ## Packaging and PyPI readiness
 

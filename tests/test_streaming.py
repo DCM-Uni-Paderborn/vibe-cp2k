@@ -132,6 +132,17 @@ class Streaming(unittest.TestCase):
             cell = path.with_name("run-1.cell")
             cell.touch()
             self.assertEqual(detect(path), {"cell": str(cell)})
+            deck = path.with_name("run.inp")
+            qm = "&QMMM\n &CELL\n PERIODIC NONE\n &END CELL\n&END QMMM\n"
+            full = "&SUBSYS\n &CELL\n PERIODIC XYZ\n &END CELL\n&END SUBSYS\n"
+            deck.write_text("PROJECT run\n" + qm + full)
+            self.assertEqual(detect(path), {"cell": str(cell)})
+            isolated = full.replace("XYZ", "NONE")
+            deck.write_text('PROJECT_NAME "run"\n' + qm + isolated)
+            self.assertEqual(detect(path), {"nonperiodic": True})
+            for prefix in ("PROJECT other\n", "PROJECT run\n@INCLUDE extra\n"):
+                deck.write_text(prefix + qm + isolated)
+                self.assertEqual(detect(path), {"cell": str(cell)})
             for name in ("run-frc-1.xyz", "run-vel-1.xyz"):
                 vector = path.with_name(name)
                 vector.write_text(frame * 2)

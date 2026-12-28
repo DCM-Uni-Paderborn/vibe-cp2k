@@ -42,7 +42,21 @@ def solution(source):
     return Structure(atoms, (True,) * 3, np.eye(3) * SIDE)
 
 
-def prepare(source, dest, *, dftb=False):
+def droplet(st):
+    """Keep waters intact when selecting the nearest image around sodium."""
+    xyz = np.array([a.position for a in st.atoms])
+    xyz = xyz - xyz[-2]
+    xyz[:-2] -= np.repeat(SIDE * np.rint(xyz[:-2:3] / SIDE), 3, axis=0)
+    xyz[-1] -= SIDE * np.rint(xyz[-1] / SIDE)
+    atoms = [Atom(a.symbol, r + 48) for a, r in zip(st.atoms, xyz, strict=True)]
+    return Structure(atoms, (False,) * 3, np.eye(3) * 96)
+
+
+def prepare(source, dest, *, dftb=False, pm6=False, gpw=False, smoke=False):
+    if smoke and not (dftb or pm6 or gpw):
+        raise ValueError("Select a QM/MM model for the smoke test")
+    if sum((dftb, pm6, gpw)) > 1:
+        raise ValueError("Choose only one reference model")
     st = solution(source)
     dest.mkdir(parents=True, exist_ok=False)
     common = {"potential": "NaCl · flexible TIP3P", "rcut": 6.5}
@@ -76,20 +90,39 @@ def prepare(source, dest, *, dftb=False):
         "cutoff": 300,
         "eps": 1e-7,
     }
+    if gpw:
+        qm.update(
+            eps=1e-8,
+            qm_center_grid="On",
+            qm_gmax=1.0,
+            xml_settings="FORCE_EVAL/DFT/MGRID/NGRIDS = 2",
+        )
     if dftb:
         qm["electronic"] = "DFTB"
+    if pm6:
+        st = droplet(st)
+        qm.update(electronic="PM6", potential="NaCl · CHARMM TIP3P", coupling="COULOMB", rcut=40)
+    stride = 5 if smoke else 100
+    md = (
+        {"xml_settings": f"MOTION/PRINT/&CELL = ON\nMOTION/PRINT/CELL/EACH/MD = {stride}"}
+        if pm6
+        else {}
+    )
+    if dftb or pm6 or gpw:
         save(
             "solvated",
             **qm,
             run="MD",
             ensemble="NVT",
-            steps=70000,
+            steps=10 if smoke else 70000,
             dt=0.5,
             temp=300,
-            md_stride=100,
+            md_stride=stride,
             force_history="On",
             vel_history="On",
             printing="LOW",
+            **md,
+            gapw_options="EXTRAPOLATION ASPC\nEXTRAPOLATION_ORDER 3" if gpw else "",
         )
     else:
         save("solvated", **qm, run="MD", ensemble="NVT", steps=500, dt=0.5)
@@ -141,15 +174,32 @@ if __name__ == "__main__":
         type=Path,
         help="Generate fresh inputs from a CP2K checkout. Omit to check finished force calculations.",
     )
-    parser.add_argument(
+    models = parser.add_mutually_exclusive_group()
+    models.add_argument(
+        "--pm6", action="store_true", help="Prepare an isolated PM6/MM droplet with CHARMM TIP3P"
+    )
+    models.add_argument(
+        "--gpw", action="store_true", help="Prepare a 35 ps GPW/PBE segment with ASPC"
+    )
+    models.add_argument(
         "--dftb",
         action="store_true",
         help="Prepare SCC-DFTB forces and a 35 ps QM/MM segment for the long regression",
     )
+    parser.add_argument("--smoke", action="store_true", help="Prepare a ten-step restart test")
     args = parser.parse_args()
+    if args.smoke and not (args.source and (args.dftb or args.pm6 or args.gpw)):
+        parser.error("--smoke requires --source and a QM/MM model")
     if args.source:
-        prepare(args.source, args.directory, dftb=args.dftb)
-    elif args.dftb:
-        parser.error("--dftb requires --source")
+        prepare(
+            args.source,
+            args.directory,
+            dftb=args.dftb,
+            pm6=args.pm6,
+            gpw=args.gpw,
+            smoke=args.smoke,
+        )
+    elif args.dftb or args.pm6 or args.gpw:
+        parser.error("Model selection requires --source")
     else:
         check(args.directory)

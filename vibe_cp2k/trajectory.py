@@ -16,6 +16,7 @@ from vibeviewer.qvf import QVFReader
 from vibeviewer.qvf_writer import QVFArchiveBuilder, structure_payload
 
 from vibe_cp2k.archive import validate_archive
+from vibe_cp2k.provenance import cell_axes as _cell_axes
 
 from .extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
 from .volumes import builder_for
@@ -100,24 +101,6 @@ def native_frame(frame, sid, ref, st, source):
                         if key in value:
                             value[key]["section"] = sid + value[key]["section"][2:]
                     frame.add_json(target, sec["kind"], role, value, section_extra=props)
-
-
-def _cell_axes(body):
-    """Use the full system, never the isolated &QMMM/&CELL printed by some builds."""
-    from .provenance import _blocks
-
-    lines = body.splitlines()
-    axes = set()
-    for start, end, _ in _blocks(lines, "&SUBSYS"):
-        subsystem = lines[start + 1 : end]
-        for _, _, entries in _blocks(subsystem, "&CELL"):
-            for index in entries.get("PERIODIC", ()):
-                value = re.split("[#!]", subsystem[index], 1)[0].split()[-1].upper()
-                if value in ("NONE", "X", "Y", "Z", "XY", "XZ", "YZ", "XYZ"):
-                    axes.add(value)
-    if len(axes) > 1:
-        raise ValueError("Ambiguous SUBSYS cell periodicity for trajectory")
-    return next(iter(axes), None)
 
 
 def _prepare(

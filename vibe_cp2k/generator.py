@@ -67,8 +67,8 @@ def options(values):
                 )
                 if (
                     not math.isfinite(v)
-                    or (key == "replica" and v < 0)
-                    or (key not in {"replica", "qm_charge", "pressure"} and v <= 0)
+                    or (key in {"replica", "qm_gmax"} and v < 0)
+                    or (key not in {"replica", "qm_gmax", "qm_charge", "pressure"} and v <= 0)
                 ):
                     raise ValueError("check numerical range")
             else:
@@ -490,8 +490,8 @@ def water_checks(signs, xyz, cell, axes, qm, *, electrolyte=False):
     if electrolyte:
         if set(signs) != {"Na", "Cl", "H", "O"} or signs.count("Na") != signs.count("Cl"):
             raise ValueError("Provide water and equal numbers of sodium and chloride ions")
-        if axes != "XYZ" or any(signs[i - 1] in ("Na", "Cl") for i in qm):
-            raise ValueError("NaCl requires a periodic cell with both ions in the MM region")
+        if any(signs[i - 1] in ("Na", "Cl") for i in qm):
+            raise ValueError("Keep both ions in the MM region")
     if not oxy or len(hyd) != 2 * len(oxy) or (not electrolyte and len(signs) != 3 * len(oxy)):
         raise ValueError("The flexible H₂O force field only applies to neutral water molecules")
     inv = np.linalg.inv(cell)
@@ -542,8 +542,9 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
         return section("MM", o.mm), o.topology, types
     if axes not in {"XYZ", "NONE"}:
         raise ValueError("Use custom MM electrostatics for partial periodicity")
-    electrolyte = o.potential == "NaCl · flexible TIP3P"
-    water = electrolyte or o.potential == "Water · flexible"
+    electrolyte = o.potential in ("NaCl · flexible TIP3P", "NaCl · CHARMM TIP3P")
+    modified = o.potential in ("Water · CHARMM TIP3P", "NaCl · CHARMM TIP3P")
+    water = electrolyte or modified or o.potential == "Water · flexible"
     clauses = []
     pairs = []
     use_ewald = False
@@ -596,41 +597,72 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
         if water:
             if charge:
                 raise ValueError("Flexible water requires total charge zero")
+            if electrolyte and not modified and axes != "XYZ":
+                raise ValueError("NaCl · flexible TIP3P requires a periodic cell")
             connectivity = water_checks(signs, xyz, cell, axes, set(qm), electrolyte=electrolyte)
-            params = {"O": (78.198, 3.166, -0.8476), "H": (0, 0, 0.4238)}
-            if electrolyte:
+            if (
+                qm
+                and o.coupling == "COULOMB"
+                and o.electronic in ("PM6", "PM6-FM")
+                and not modified
+            ):
+                choice = "NaCl" if electrolyte else "Water"
+                raise ValueError(
+                    f"{o.electronic}/MM with point charges can collapse at a QM H–MM O contact. "
+                    f"This preset has no hydrogen repulsion. Review and select {choice} · CHARMM TIP3P "
+                    "or supply validated Custom MM parameters."
+                )
+            if electrolyte or modified:
                 if qm and o.qm_charge:
                     raise ValueError("Use a neutral QM region of complete water molecules")
-                heights = 1 / np.linalg.norm(np.linalg.inv(cell), axis=0)
-                if o.rcut <= 0 or 2 * o.rcut >= min(heights):
-                    raise ValueError(
-                        "NaCl requires a positive cutoff below half the smallest cell height"
+                if axes == "XYZ":
+                    heights = 1 / np.linalg.norm(np.linalg.inv(cell), axis=0)
+                    if o.rcut <= 0 or 2 * o.rcut >= min(heights):
+                        raise ValueError(
+                            "Use a positive cutoff below half the smallest cell height"
+                        )
+                elif o.rcut <= 0:
+                    raise ValueError("Use a positive cutoff")
+            gas = 0.00831446261815324
+            if modified:
+                # CHARMM modified TIP3P, HT/OT/SOD/CLA from par_all27_prot_lipid.
+                # Convert |epsilon| in kcal/mol and Rmin/2 in angstrom to K and sigma.
+                params = {
+                    atom: (epsilon * 4.184 / gas, 2 * radius / 2 ** (1 / 6), q)
+                    for atom, epsilon, radius, q in (
+                        ("O", 0.1521, 1.7682, -0.834),
+                        ("H", 0.046, 0.2245, 0.417),
+                        ("Na", 0.0469, 1.36375, 1),
+                        ("Cl", 0.15, 2.27, -1),
                     )
+                    if atom in elements
+                }
+            elif electrolyte:
                 # OpenMM amber14/tip3p.xml. Convert kJ/mol to K and nm to angstrom.
                 # CP2K CHARMM uses k*(x-x0)^2, OpenMM uses k*(x-x0)^2/2.
-                gas = 0.00831446261815324
                 params = {
                     "O": (0.635968 / gas, 3.150752406575124, -0.834),
                     "H": (0, 0, 0.417),
                     "Na": (0.3658460312 / gas, 2.439280690268249, 1),
                     "Cl": (0.148912744 / gas, 4.477656957373345, -1),
                 }
+            else:
+                params = {"O": (78.198, 3.166, -0.8476), "H": (0, 0, 0.4238)}
+            amber = electrolyte and not modified
             clauses.extend(
                 [
                     section(
                         "BOND",
                         "KIND CHARMM",
                         "ATOMS O H",
-                        "K [kcalmol*angstrom^-2] 553"
-                        if electrolyte
-                        else "K [kcalmol*angstrom^-2] 450",
+                        "K [kcalmol*angstrom^-2] 553" if amber else "K [kcalmol*angstrom^-2] 450",
                         "R0 [angstrom] 0.9572",
                     ),
                     section(
                         "BEND",
                         "KIND CHARMM",
                         "ATOMS H O H",
-                        "K [kcalmol*rad^-2] 100" if electrolyte else "K [kcalmol*rad^-2] 55",
+                        "K [kcalmol*rad^-2] 100" if amber else "K [kcalmol*rad^-2] 55",
                         "THETA0 [deg] 104.52",
                     ),
                 ]
@@ -990,12 +1022,33 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
             groups.setdefault(signs[i - 1], []).append(str(i))
         if o.coupling == "COULOMB" and o.electronic in GRID:
             raise ValueError("Grid methods need GAUSS or NONE coupling")
+        if (
+            axes == "XYZ"
+            and o.electronic in ("PM6", "PM6-FM")
+            and o.coupling == "COULOMB"
+            and o.run == "MD"
+        ):
+            note += "# Check conserved-quantity drift for periodic PM6/MM point charges before production.\n"
         coupling = "ECOUPL " + o.coupling
         if o.coupling == "GAUSS":
             if o.electronic in ("DFTB", *XTB) and not re.search(
                 r"(?im)^\s*NOCOMPATIBILITY\b", o.qm_extra
             ):
                 coupling += "\nNOCOMPATIBILITY"
+            if o.qm_center_grid == "On":
+                if re.search(r"(?im)^\s*CENTER(?:_GRID)?\b", o.qm_extra):
+                    raise ValueError(
+                        "Specify QM centering only once in the form or extra QM/MM section"
+                    )
+                coupling += "\nCENTER_GRID T"
+            if o.qm_gmax:
+                if axes != "XYZ":
+                    raise ValueError("Periodic GEEP requires XYZ boundaries and positive GMAX")
+                if re.search(r"(?im)^\s*(?:&PERIODIC|NOCOMPATIBILITY)\b", o.qm_extra):
+                    raise ValueError(
+                        "Specify periodic GEEP in the form or the extra QM/MM section only once"
+                    )
+                coupling += "\nNOCOMPATIBILITY\n" + section("PERIODIC", f"GMAX {o.qm_gmax}")
             coupling += "\nUSE_GEEP_LIB 9"
         from .subsystems import links
 

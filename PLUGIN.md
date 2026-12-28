@@ -4,7 +4,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.27.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.28.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -433,7 +433,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.27.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.28.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -902,6 +902,65 @@ not implement Gaussian embedding for NDDO methods such as PM6. Check a
 short trajectory and finite differences for the chosen system before
 committing resources to a long calculation.
 
+## Periodic GPW/MM
+
+When the full cell is periodic, the SPME sum for MM charges alone does
+not enable periodic QM/MM coupling. For GPW with GAUSS set **GPW/MM
+periodic GEEP** to a positive GMAX to add `QMMM/PERIODIC` and select
+CP2K's Gaussian potential with `NOCOMPATIBILITY`. Zero leaves the
+coupling settings unchanged. The QM cell itself remains isolated.
+Choose **Center QM region in grid increments** to request
+`CENTER_GRID T`. This changes how CP2K recenters the QM subsystem on
+the integration grid. Do not combine the option with manual centering
+instructions. To
+configure the long-range model manually use the additional QM/MM
+contents instead of the numeric option.
+
+The [reference calculation](TESTING.md#long-qmmm-regression) uses GMAX
+1.0, grid centering, two commensurate multigrids, an SCF threshold
+of 10⁻⁸ and ASPC order 3. Check convergence of
+the embedding, basis, grid and timestep for the system of interest.
+
+## Water models for PM6/MM
+
+Use **Water · CHARMM TIP3P** for pure water or **NaCl · CHARMM TIP3P**
+for water with equal numbers of sodium and chloride ions in the MM region.
+These models use flexible CHARMM modified TIP3P. The original water and
+Amber14 presets keep their parameters. Switching presets changes the
+Hamiltonian. Start a new calculation and equilibrate again.
+
+With PM6 or PM6-FM and `ECOUPL COULOMB`, a QM hydrogen can approach
+an MM oxygen too closely when the hydrogen has no Lennard-Jones term.
+The generator rejects the two affected built-in water presets for this
+combination. Choose the modified model explicitly or supply a validated
+custom force field. Review external templates and edited inputs separately.
+
+The source of the parameters is `tests/Fist/sample_pot/par_all27_prot_lipid.pot`
+in CP2K. The table gives positive well depths and half the minimum distance.
+
+| Site | Charge (e) | ε (kcal/mol) | Rmin/2 (Å) |
+| --- | ---: | ---: | ---: |
+| OT | −0.834 | 0.1521 | 1.7682 |
+| HT | +0.417 | 0.0460 | 0.2245 |
+| SOD | +1 | 0.0469 | 1.36375 |
+| CLA | −1 | 0.1500 | 2.2700 |
+
+The pair well depth is the geometric mean. Add the two radii and divide
+by 2^(1/6) for σ. The O–H bond uses 450 kcal mol⁻¹ Å⁻² at 0.9572 Å
+and the H–O–H angle uses 55 kcal mol⁻¹ rad⁻² at 104.52°.
+
+For periodic point-charge PM6/MM dynamics, check drift of the conserved
+quantity independently of SCF convergence. In the periodic NaCl test the
+short-contact failure disappeared with modified TIP3P, but the conserved
+quantity still drifted. Use the isolated droplet as a separate regression.
+It has no periodic images or Ewald sum and cannot represent bulk solution.
+For any isolated cluster check the cutoff and possible evaporation.
+For direct XYZ playback keep a matching `project.inp` next to
+`project-pos-1.xyz`. An explicit `PERIODIC NONE` in the full
+`SUBSYS/CELL` prevents a companion cell history from imposing periodic
+images. This check uses self-contained UTF-8 decks up to 4 MiB with a
+matching project name. Use QVF to retain the boundary without the deck.
+
 ## CUDA devices and MPI
 
 In the shared CP2K form, **CUDA devices per node** controls placement.
@@ -917,8 +976,14 @@ one of the following standalone comment lines.
 The local runner uses a single node. The explicit options need Linux, a
 CUDA driver and a GPU build of CP2K. The launcher binds each process to a
 device UUID before CP2K starts. It respects the order of the devices already
-visible to CUDA. Each process must see the same allocation before binding.
-An unexpected device count or missing local rank fails the launch. The
+visible to CUDA. In the default setup each process must see the same
+allocation before binding. Slurm can also bind one device per task with
+`--gpus-per-task=1 --gpu-bind=single:1` in `per-rank` mode. For this
+layout the wrapper requires a single-node job with a consistent Slurm
+local rank, one distinct allocated GPU ID per rank and exactly one
+visible device per task. Check the
+reported UUIDs across ranks before benchmarking. An unexpected device
+count or missing local rank fails the launch. The
 rank and GPU mapping goes to standard error. These hints do not change
 CP2K keywords. For example, SIRIUS still needs `PROCESSING_UNIT GPU`.
 

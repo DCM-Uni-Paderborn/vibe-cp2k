@@ -124,6 +124,59 @@ class Production(unittest.TestCase):
                 build(cell, dict(model, steps=105))
             with self.assertRaisesRegex(ValueError, "no GAUSS"):
                 build(cell, dict(model, electronic="PM6"))
+        gpw = dict(model, electronic="GPW", qm_gmax=1.0)
+        embedded = build(cell, gpw)
+        self.assertIn("&PERIODIC\n      GMAX 1.0", embedded)
+        self.assertNotIn("CENTER_GRID", embedded)
+        centered = dict(gpw, qm_center_grid="On")
+        self.assertIn("CENTER_GRID T", build(cell, centered))
+        with self.assertRaisesRegex(ValueError, "centering"):
+            build(cell, dict(centered, qm_extra="CENTER SETUP_ONLY"))
+        self.assertEqual(embedded.count("NOCOMPATIBILITY"), 1)
+        self.assertNotIn("&PERIODIC", build(cell, dict(gpw, qm_gmax=0)))
+        self.assertNotIn("&PERIODIC", build(cell, dict(gpw, coupling="NONE")))
+        with self.assertRaisesRegex(ValueError, "only once"):
+            build(cell, dict(gpw, qm_extra="&PERIODIC\n&END PERIODIC"))
+        with self.assertRaisesRegex(ValueError, "numerical range"):
+            build(cell, dict(gpw, qm_gmax=-1))
+        with patch("vibe_cp2k.quickstep.check_se"):
+            pm6 = dict(model, electronic="PM6", coupling="COULOMB")
+            with self.assertRaisesRegex(ValueError, "NaCl · CHARMM TIP3P"):
+                build(cell, pm6)
+            text = build(cell, dict(pm6, potential="NaCl · CHARMM TIP3P"))
+            self.assertIn("METHOD PM6", text)
+            self.assertIn("Check conserved-quantity drift", text)
+            self.assertIn("ECOUPL COULOMB", text)
+            self.assertIn("K [kcalmol*angstrom^-2] 450", text)
+            self.assertIn("K [kcalmol*rad^-2] 55", text)
+            self.assertEqual(text.count("&LENNARD-JONES"), 10)
+            self.assertNotIn("EPSILON [K_e] 0\n", text)
+            self.assertIn("EPSILON [K_e] 42.0921407225", text)
+            self.assertIn("SIGMA [angstrom] 1.77529387564", text)
+            self.assertIn("CHARGE -0.834", text)
+            with self.assertRaisesRegex(ValueError, "cell height"):
+                build(cell, dict(pm6, potential="NaCl · CHARMM TIP3P", rcut=8))
+            isolated = build(
+                cell, dict(pm6, potential="NaCl · CHARMM TIP3P", boundary="NONE", rcut=40)
+            )
+            self.assertIn("EWALD_TYPE NONE", isolated)
+            self.assertNotIn("Check conserved-quantity drift", isolated)
+            self.assertNotIn("PERIODIC XYZ", isolated)
+            with self.assertRaisesRegex(ValueError, "periodic cell"):
+                build(cell, dict(settings, boundary="NONE"))
+            pure = Structure(
+                atoms[:3] + [Atom(a.symbol, a.position + 4) for a in atoms[:3]],
+                cell.pbc,
+                cell.lattice_vectors,
+            )
+            with self.assertRaisesRegex(ValueError, "Water · CHARMM TIP3P"):
+                build(pure, dict(pm6, potential="Water · flexible"))
+            clean = build(pure, dict(pm6, potential="Water · CHARMM TIP3P"))
+            self.assertEqual(clean.count("&LENNARD-JONES"), 3)
+            self.assertNotIn("ATOM Na", clean)
+            self.assertIn("EPSILON [K_e] 42.0921407225", clean)
+        self.assertIn("K [kcalmol*angstrom^-2] 553", inp)
+        self.assertIn("EPSILON [K_e] 0\n", inp)
         self.assertIn("CHARGE -0.834", inp)
         self.assertIn("ATOMS Na Cl", inp)
         self.assertIn("ATOMS 1 3", inp)

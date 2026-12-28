@@ -252,10 +252,10 @@ FIELDS = [
     ),
     field(
         "gapw_options",
-        "Additional GAPW keywords inside &QS",
+        "Additional GPW or GAPW keywords inside &QS",
         kind="area",
         method=QM,
-        electronic="GAPW|GAPW · GTH|GAPW_XC",
+        electronic="GPW|GAPW|GAPW · GTH|GAPW_XC",
     ),
     field(
         "se_gradients",
@@ -777,6 +777,8 @@ FIELDS = [
         (
             "Water · flexible",
             "NaCl · flexible TIP3P",
+            "Water · CHARMM TIP3P",
+            "NaCl · CHARMM TIP3P",
             "Lennard-Jones",
             "CHARMM PSF",
             "AMBER topology",
@@ -804,7 +806,7 @@ FIELDS = [
         6,
         kind="number",
         method=MM,
-        potential="Lennard-Jones|Water · flexible|NaCl · flexible TIP3P",
+        potential="Lennard-Jones|Water · flexible|NaCl · flexible TIP3P|Water · CHARMM TIP3P|NaCl · CHARMM TIP3P",
     ),
     field(
         "model", "Model file · absolute path or CP2K data file", method=MM, potential="MACE|DeepMD"
@@ -895,6 +897,24 @@ FIELDS = [
     field("qm_charge", "QM charge", 0, kind="number", method="QMMM"),
     field("qm_mult", "QM multiplicity", 1, kind="number", method="QMMM"),
     field("coupling", "QM/MM coupling", "NONE", ("NONE", "GAUSS", "COULOMB"), method="QMMM"),
+    field(
+        "qm_gmax",
+        "GPW/MM periodic GEEP · GMAX (0 leaves CP2K defaults)",
+        0.0,
+        kind="number",
+        method="QMMM",
+        electronic="GPW",
+        coupling="GAUSS",
+    ),
+    field(
+        "qm_center_grid",
+        "Center QM region in grid increments",
+        "Off",
+        ("Off", "On"),
+        method="QMMM",
+        electronic="GPW",
+        coupling="GAUSS",
+    ),
     field("qm_box", "QM cell a b c (Å) · blank uses main cell", method="QMMM"),
     field("qm_extra", "Additional &QMMM contents · links, MM_KIND, …", kind="area", method="QMMM"),
     field(

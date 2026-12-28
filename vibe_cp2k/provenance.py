@@ -166,6 +166,22 @@ def _blocks(lines, section):
             stack[-1][2].setdefault(key, []).append(i)
 
 
+def cell_axes(body):
+    """Use the full system, never the isolated &QMMM/&CELL printed by some builds."""
+    lines = body.splitlines()
+    axes = set()
+    for start, end, _ in _blocks(lines, "&SUBSYS"):
+        subsystem = lines[start + 1 : end]
+        for _, _, entries in _blocks(subsystem, "&CELL"):
+            for index in entries.get("PERIODIC", ()):
+                value = re.split("[#!]", subsystem[index], 1)[0].split()[-1].upper()
+                if value in ("NONE", "X", "Y", "Z", "XY", "XZ", "YZ", "XYZ"):
+                    axes.add(value)
+    if len(axes) > 1:
+        raise ValueError("Ambiguous SUBSYS cell periodicity for trajectory")
+    return next(iter(axes), None)
+
+
 def _default_libraries(lines):
     """A Quickstep KIND may refer to a library without naming its file."""
     for start, end, _ in _blocks(lines, "&FORCE_EVAL"):

@@ -17,6 +17,7 @@ PUBLIC = [
     "test_active_path",
     "test_method_results",
     "test_model_validation",
+    "test_scaling",
     "test_launchers",
     "test_pint_stream",
     "test_regions.Regions.test_atom_selection_and_revision",
