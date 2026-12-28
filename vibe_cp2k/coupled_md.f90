@@ -1,4 +1,4 @@
-! Fixed-cell, unconstrained velocity Verlet using the MiMiC library.
+! Fixed-cell velocity Verlet and BAOAB Langevin dynamics with MiMiC.
 ! One driver rank, one QM client and one MM client. Internal atomic units.
 program coupled_md
    use mpi_f08
@@ -13,7 +13,10 @@ program coupled_md
    real(dp) :: dt, energy, kinetic, cell(3, 3)
    real(dp), parameter :: fs = 0.024188843265857_dp, amu = 1822.888486209_dp
    character(len=256) :: arg
-   logical :: resume
+   real(dp) :: temperature, friction, decay, heat
+   real(dp), parameter :: kb = 3.166811563455608e-6_dp
+   integer :: seed
+   logical :: resume, langevin
 
    call MPI_Init(ierr)
    group = MPI_COMM_WORLD
@@ -27,6 +30,20 @@ program coupled_md
    call get_command_argument(2, arg)
    read(arg, *, iostat=ierr) dt
    if (ierr /= 0 .or. .not. ieee_is_finite(dt) .or. dt <= 0) call fail("Invalid time step")
+   langevin = command_argument_count() == 5
+   if (.not. langevin .and. command_argument_count() /= 2) call fail("Check driver parameters")
+   if (langevin) then
+      call get_command_argument(3, arg)
+      read(arg, *, iostat=ierr) temperature
+      if (ierr /= 0 .or. .not. ieee_is_finite(temperature) .or. temperature <= 0) call fail("Invalid temperature")
+      call get_command_argument(4, arg)
+      read(arg, *, iostat=ierr) friction
+      if (ierr /= 0 .or. .not. ieee_is_finite(friction) .or. friction <= 0) call fail("Invalid friction")
+      call get_command_argument(5, arg)
+      read(arg, *, iostat=ierr) seed
+      if (ierr /= 0 .or. seed < 1 .or. seed == huge(seed)) call fail("Invalid thermostat seed")
+      decay = exp(-friction*dt/1000.0_dp)
+   end if
    dt = dt/fs
    call mimic_initialize_simulation("mimic.toml")
    call mimic_get_system_data(species, elements, masses)
@@ -56,7 +73,10 @@ program coupled_md
          if (label /= elements(species(i))) call fail("Initial state order differs")
       end do
       close(unit)
+   else if (langevin) then
+      call bath(0, 0.0_dp)
    end if
+   heat = 0.0_dp
    open(newunit=unit, file="mimic.frames", status="new", action="write")
    write(unit, *) n, dt, cell
    do step = 0, steps
@@ -69,19 +89,50 @@ program coupled_md
       if (.not. ieee_is_finite(energy) .or. .not. all(ieee_is_finite(force))) call fail("Invalid energy or force")
       if (step > 0) velocity = velocity + 0.5_dp*dt*force/spread(mass, 1, 3)
       kinetic = 0.5_dp*sum(mass*sum(velocity**2, dim=1))
-      call mimic_set_conserved_energy(energy + kinetic)
+      call mimic_set_conserved_energy(energy + kinetic - heat)
       write(unit, *) first + step, energy, kinetic
       do i = 1, n
          write(unit, *) elements(species(i)), pos(:, i), velocity(:, i), force(:, i)
       end do
       flush(unit)
+      if (step == steps) exit
       velocity = velocity + 0.5_dp*dt*force/spread(mass, 1, 3)
-      pos = pos + dt*velocity
+      if (langevin) then
+         pos = pos + 0.5_dp*dt*velocity
+         heat = heat - 0.5_dp*sum(mass*sum(velocity**2, dim=1))
+         call bath(first + step + 1, decay)
+         heat = heat + 0.5_dp*sum(mass*sum(velocity**2, dim=1))
+         pos = pos + 0.5_dp*dt*velocity
+      else
+         pos = pos + dt*velocity
+      end if
    end do
    close(unit)
    call mimic_finalize()
    call MPI_Finalize(ierr)
 contains
+   subroutine bath(index, factor)
+      ! Key the Gaussian draws by absolute step for reproducible segment restarts.
+      integer, intent(in) :: index
+      real(dp), intent(in) :: factor
+      integer :: j, size_seed, axis
+      integer, allocatable :: state(:)
+      real(dp) :: uv(2), noise, sigma
+      call random_seed(size=size_seed)
+      allocate(state(size_seed))
+      do j = 1, size_seed
+         state(j) = int(modulo(int(seed, 8) + 104729_8*index + 65537_8*j, 2147483646_8)) + 1
+      end do
+      call random_seed(put=state)
+      do j = 1, n
+         sigma = sqrt((1.0_dp - factor**2)*kb*temperature/mass(j))
+         do axis = 1, 3
+            call random_number(uv)
+            noise = sqrt(-2.0_dp*log(max(uv(1), tiny(1.0_dp))))*cos(2.0_dp*acos(-1.0_dp)*uv(2))
+            velocity(axis, j) = factor*velocity(axis, j) + sigma*noise
+         end do
+      end do
+   end subroutine
    subroutine fail(message)
       character(len=*), intent(in) :: message
       print *, message

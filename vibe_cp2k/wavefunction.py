@@ -324,7 +324,7 @@ def _kpoint_count(log):
     return counts.pop()
 
 
-def orbital_info(log, structure, frames=0):
+def orbital_info(log, structure, frames=0, *, orbital_free=False):
     atoms = structure.atoms
     runs = re.findall(r"GLOBAL\| Run type\s+(\S+)", log)
     optimizing = bool(frames) and runs in (["GEO_OPT"], ["CELL_OPT"])
@@ -353,7 +353,9 @@ def orbital_info(log, structure, frames=0):
     if frames and log.count("SCF run converged") < frames:
         raise ValueError("Missing converged MD steps")
     methods = re.findall(r"QS\| Method:\s+(\S+)", log)
-    if len(methods) != 1 or methods[0] not in ("GPW", "GAPW", "GAPW_XC", "LRIGPW", "RIGPW"):
+    if len(methods) != 1 or methods[0] not in (
+        ("OFGPW",) if orbital_free else ("GPW", "GAPW", "GAPW_XC", "LRIGPW", "RIGPW")
+    ):
         raise ValueError("Requires a single supported Gaussian Quickstep calculation")
     dims = re.findall(r"Number of orbital functions:\s+(\d+)", log)
     electrons = list(map(int, re.findall(r"Number of electrons:\s+(\d+)", log)))

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import many_body, response
 from .analysis import analyze, curves
 from .dynamics import statistics
 
@@ -23,6 +24,8 @@ MODES = [
     "Bead projection",
     "Spin projection",
     "Optical spectrum",
+    *response.MODES,
+    *many_body.MODES,
     "NEGF transmission",
     "Active pair entropy",
     "Active covariance",
@@ -176,8 +179,8 @@ def controls(v, html, ctrl):
             density="compact",
         )
         v.VTextField(
-            v_if="cp_plot_mode === 'Active covariance'",
-            label="Active orbital slot (1-based)",
+            v_if="cp_plot_mode === 'Active covariance' || cp_plot_mode.startsWith('MTLR') || cp_plot_mode === 'BSE transitions'",
+            label="Active slot, response site or state (1-based)",
             v_model=("cp_plot_slot",),
             type="number",
             density="compact",
@@ -461,6 +464,8 @@ def bind(viewer):
             mode = state.cp_plot_mode
             if mode in (
                 "Optical spectrum",
+                *response.MODES,
+                *many_body.MODES,
                 "NEGF transmission",
                 "Active pair entropy",
                 "Active covariance",
@@ -469,7 +474,24 @@ def bind(viewer):
                 from .observables import read as records
 
                 data = records(getattr(viewer, "reader", None))
-                if mode == "NEGF transmission":
+                if mode in many_body.MODES:
+                    x, y, label = many_body.plot(
+                        data,
+                        mode,
+                        max(0, int(state.cp_plot_slot or 1) - 1),
+                        int(state.trajectory_frame or 0),
+                    )
+                    state.cp_plot_image = curve(x, y, label)
+                    state.cp_plot_message = label
+                elif mode in response.MODES:
+                    x, y, label = response.plot(
+                        data, mode, max(0, int(state.cp_plot_slot or 1) - 1)
+                    )
+                    state.cp_plot_image = curve(x, y, label)
+                    state.cp_plot_message = label + (
+                        " · not converged" if data.get("mtlr_converged") is False else ""
+                    )
+                elif mode == "NEGF transmission":
                     if data.get("method") != "NEGF":
                         raise ValueError("Select a converged two-contact NEGF result")
                     channel = state.cp_plot_transport
@@ -685,7 +707,7 @@ def bind(viewer):
 
     @host.watch(viewer, "trajectory_frame")
     def moved(**kwargs):
-        if state.cp_plot_mode in ("Active pair entropy", "Active covariance"):
+        if state.cp_plot_mode in ("Active pair entropy", "Active covariance", *many_body.MODES[5:]):
             plot()
             return
         reader = getattr(viewer, "reader", None)

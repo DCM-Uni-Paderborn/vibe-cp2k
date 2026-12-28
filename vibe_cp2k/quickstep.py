@@ -65,9 +65,14 @@ def overrides(text, symbols):
 def reference_xc(o):
     if o.pseudo_xc != "Auto":
         return o.pseudo_xc
-    return {"PBE0": "PBE", "B3LYP": "BLYP", "TPSS": "PBE", "BEEFVDW": "PBE", "LDA": "PADE"}.get(
-        o.xc, o.xc
-    )
+    return {
+        "SKALA": "PBE",
+        "PBE0": "PBE",
+        "B3LYP": "BLYP",
+        "TPSS": "PBE",
+        "BEEFVDW": "PBE",
+        "LDA": "PADE",
+    }.get(o.xc, o.xc)
 
 
 def basis_sections(o, symbols, extras=None):
@@ -254,7 +259,9 @@ def tight_binding(o, symbols, axes, common):
                 "Select an isolated system with diagonalization and no extra DFT block"
             )
         scf = scf.replace("&END SCF", "  ADDED_MOS -1\n&END SCF")
-        spatial = o.minimal_orbitals == "Spatial fields"
+        spatial = o.minimal_orbitals.startswith("Spatial fields")
+        if o.minimal_orbitals.endswith("frontier maps"):
+            common.append("# VIBE_CP2K FRONTIER")
         if spatial:
             if o.printing not in ("MEDIUM", "HIGH", "DEBUG"):
                 raise ValueError("Spatial fields need MEDIUM or higher print level")

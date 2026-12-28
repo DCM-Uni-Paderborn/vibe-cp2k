@@ -168,7 +168,14 @@ def collect(inp, log, *, density=False):
                         tmp = Path(work) / "pulse.qvf"
                         builder.write(tmp)
                         validate_archive(tmp)
-                if run in ("ENERGY", "ENERGY_FORCE", "VIBRATIONAL_ANALYSIS"):
+                if run in (
+                    "ENERGY",
+                    "ENERGY_FORCE",
+                    "VIBRATIONAL_ANALYSIS",
+                    "LR",
+                    "LINEAR_RESPONSE",
+                    "MTLR",
+                ):
                     source = orbital_source(folder, project, body, density)
                     pack(
                         tmp,

@@ -26,7 +26,7 @@ def adapter():
     return None
 
 
-def command(cmd):
+def command(cmd, *, waves=False):
     """Enable only for the selected SIRIUS executable, individually on each MPI rank."""
     from .runtime import sirius_engine
 
@@ -44,7 +44,9 @@ def command(cmd):
     key = "DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD"
     if os.environ.get(key):
         raise ValueError(f"Existing {key} conflicts with the SIRIUS adapter")
-    return ["/usr/bin/env", f"{key}={path}", *cmd]
+    if waves and os.path.lexists("sirius.pw"):
+        raise ValueError("Choose a fresh directory for SIRIUS coefficients")
+    return ["/usr/bin/env", f"{key}={path}", *(["VIBE_SIRIUS_PW=1"] if waves else []), *cmd]
 
 
 def read(folder):

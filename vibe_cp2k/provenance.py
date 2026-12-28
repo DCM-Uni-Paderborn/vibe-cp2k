@@ -57,7 +57,7 @@ def _condition(expr):
     return (left == right) == (op == "==")
 
 
-def _expand(source):
+def _expand(source, *, allowed=None):
     """Resolve simple CP2K preprocessors. The native parser checks equivalence on export."""
     variables = {}
     files = {}
@@ -71,7 +71,9 @@ def _expand(source):
         raise ValueError(f"Unresolved input variable {name}")
 
     def lines(path, parents):
-        path = path.resolve(strict=True)
+        path = path.resolve(strict=allowed is None)
+        if allowed is not None and path not in allowed:
+            raise ValueError("Include only staged CP2K inputs")
         if path in parents or len(parents) >= 32:
             raise ValueError("Cycle or excessive nesting in CP2K includes")
         if not path.is_file():
@@ -122,6 +124,15 @@ def _expand(source):
             raise ValueError(f"Missing CP2K @ENDIF in {path.name}")
 
     return "\n".join(lines(source, ())) + "\n", files
+
+
+def staged_text(source, files):
+    """Expand a portable job using only files selected for transfer."""
+    source = Path(source)
+    raw = source.read_text()
+    if not re.search(r"(?m)^\s*@", raw):
+        return raw
+    return _expand(source, allowed={Path(p).resolve(strict=True) for p in files})[0]
 
 
 def input_text(source):
@@ -270,7 +281,7 @@ def _material(text, folder, output=None):
             continue
         words = line.split(maxsplit=1)
         key = words[0].upper() if words else ""
-        if key in KEYS:
+        if key in KEYS or (key == "MODEL" and re.search(r"(?i)\.fun\b", line)):
             args = _arguments(words[1]) if len(words) > 1 else []
             if len(args) != 1 or not args[0] or args[0] in ("-", "NONE"):
                 raise ValueError(f"Expected a single filename for {key}")

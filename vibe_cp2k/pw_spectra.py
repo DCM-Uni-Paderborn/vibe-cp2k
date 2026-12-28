@@ -176,6 +176,10 @@ def attach(builder, body, folder, project, text, natoms):
         if abs(coords[:, 3] @ full[3].sum(axis=1) - nel) > 0.01:
             raise ValueError("Inconsistent SIRIUS occupations and histogram")
         report["fft_integrals"] = pw_fields.volumes(builder, grids, nel)
+        if pw_fields.DIRECTIVE + " PW" in body:
+            from .plane_waves import attach as waves
+
+            report.update(waves(builder, folder, full))
     props = {"structure_ref": "structure"}
     band = {
         "kpoints": k.tolist(),

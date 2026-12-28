@@ -81,8 +81,16 @@ runs GROMACS, and the remaining ranks run CP2K. In the editor choose
 folder. Keep the atom order, overlap mapping, charges, QM region and
 cell consistent across all three inputs. Use only trusted inputs.
 
-The driver implements fixed-cell, unconstrained velocity Verlet (NVE).
-It starts with zero velocity unless `mimic.initial` is present. The first
+The driver supports fixed-cell, unconstrained velocity Verlet (NVE) and
+BAOAB Langevin dynamics. For NVE, the initial velocities are zero unless
+`mimic.initial` is present. For Langevin, append temperature (K), friction
+(ps⁻¹) and a positive seed, e.g. `# VIBE_CP2K GROMACS 20 0.1 300 1 42`.
+The initial velocities follow the Maxwell distribution. The random stream
+is indexed by absolute step. Resume with the same compiler runtime, time
+step and thermostat parameters. The reported temperature uses 3N degrees
+of freedom. The total energy can change through heat exchange.
+
+To resume either ensemble, supply `mimic.initial`. The first
 record in that file holds atom count and step number. Each remaining
 record holds atomic number, three positions and three velocities in
 atomic units. After a successful import, copy `mimic.restart` as
@@ -98,7 +106,19 @@ An opt-in adapter uses the SIRIUS 7.12 C API in a dynamically linked CP2K
 process. It collects the converged band energies and occupations at all
 computed k points, the electron density and, for noncollinear calculations,
 three magnetization grids. It is intended for one ground-state calculation
-per working directory. It does not export complex plane-wave coefficients.
+per working directory. Choose **Plane waves and FFT grids** to obtain `sirius.pw` as well.
+Recompile this release's adapter first. The launcher enables coefficient
+export per job. The extra file holds the full sampled k mesh, including
+unoccupied bands. Its main storage cost in bytes is 16 times the number of
+spin components and bands, summed over all plane waves at all k points.
+The optional `x_cp2k.pw` section stores the original mesh, weights,
+occupations, eigenvalues (Ha), Miller indices and complex coefficients in
+band, spin component, G, real/imaginary order. Mesh indices are independent
+of a path selected for plotting. The code samples the pseudo wavefunctions
+by inverse FFT and restores the Bloch phase. Total and magnetic densities
+come from the SIRIUS FFT grids. Use a sufficiently fine sampling mesh.
+Tracking, k-point symmetry operations and ELF from these plane waves are
+outside this interface.
 Use the MPI compiler and headers of that exact installation.
 
 ```sh

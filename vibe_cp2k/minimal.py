@@ -171,6 +171,10 @@ def attach_fields(builder, base, folder, body, text, report, mode):
         {"n_ao": n, "structure_ref": ref, "pure": True, "shells": shells},
         section_extra={"structure_ref": ref, "label": "CP2K · " + label},
     )
+    if "# VIBE_CP2K FRONTIER" in body:
+        from .real_space import frontier
+
+        frontier(builder, st, ref, shells, meta, matrices)
     meta["x_spatial_representation"] = label
     builder.add_json("wf", "wavefunction.gto", "mo_metadata", meta)
     for name, matrix in matrices.items():

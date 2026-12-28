@@ -19,7 +19,7 @@ def compare_sample(reader, ref):
     if method == "SIRIUS":
         if data.get("method") != method:
             raise ValueError("Reference and archive must both use SIRIUS")
-    elif method not in ("MACE", "DEEPMD") or data.get("potential") != method:
+    elif method not in ("MACE", "DEEPMD", "NEQUIP", "ALLEGRO") or data.get("potential") != method:
         raise ValueError("Reference potential and archive differ")
     if ref.get("model_sha256") and data.get("model_sha256") != ref["model_sha256"]:
         raise ValueError("Different model checksum")
@@ -65,8 +65,8 @@ def compare_backends(reference, candidate):
     data = read(reference)
     method = data.get("potential") or data.get("method")
     digest = data.get("model_sha256")
-    if method not in ("MACE", "DEEPMD", "SIRIUS"):
-        raise ValueError("Choose MACE, DeepMD or SIRIUS results")
+    if method not in ("MACE", "DEEPMD", "NEQUIP", "ALLEGRO", "SIRIUS"):
+        raise ValueError("Choose MACE, DeepMD, NequIP, Allegro or SIRIUS results")
     if method != "SIRIUS" and (
         not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
     ):

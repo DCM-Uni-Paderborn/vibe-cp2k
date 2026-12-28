@@ -65,7 +65,11 @@ class Analysis(unittest.TestCase):
         self.assertEqual(excited(log)["mp2_correlation_Ha"], -0.15)
         self.assertEqual(
             excited(" RI-RPA energy  = -0.25\n EXX energy = -1.0\n"),
-            {"rpa_correlation_Ha": -0.25, "exact_exchange_Ha": -1.0},
+            {
+                "rpa_correlation_Ha": -0.25,
+                "exact_exchange_Ha": -1.0,
+                "exx_plus_rpa_correlation_Ha": -1.25,
+            },
         )
         self.assertEqual(excited(" Total RI-RPA Time= 1.2\n"), {})
 

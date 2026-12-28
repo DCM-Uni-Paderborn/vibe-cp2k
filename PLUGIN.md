@@ -4,7 +4,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.30.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.31.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -559,7 +559,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.30.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.31.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -946,6 +946,137 @@ unstrained frame sets the energy zero for each fixed composition.
 These small Γ-point cases test the workflow. Converge basis, k mesh,
 electronic temperature and grid independently for quantitative validation.
 
+## Response and advanced workflows
+
+### Linear response and Hubbard parameters
+
+Select Quickstep and `LR` for NMR or open-shell EPR. Keep the project
+`SHIFT` or `GTENSOR` data with the output. The Viewer plots isotropic
+shielding, anisotropy and principal g values. For `MTLR` enter one atom
+index and angular momentum per kind in `mtlr_sites`, e.g. `1 1` for a p
+shell on atom 1. Use unrestricted diagonalization and choose LOWDIN or
+TENSORIAL populations. Optional initial `hubbard` rows contain element,
+L, U−J and optionally J in eV. The default seed is 0.08 and 0.001 eV.
+Inspect U, J and U−J versus iteration for each response site. For a
+complete converged calculation, use the matching original input and log.
+
+```sh
+vibe-cp2k -i calculation.inp --fit-hubbard calculation.out > fitted.inp
+```
+
+The generated ENERGY input retains the geometry and supplies the fitted
+parameters for each target KIND. The plot is a convergence check. Assess
+transferability separately for each coordination environment.
+
+### Model files
+
+Use trusted model files only. Registration reads metadata without executing
+model code. The external runtime loads the file when CP2K runs.
+
+```sh
+vibe-cp2k --register-model water water.nequip.pth --model-family NequIP
+vibe-cp2k --list-models
+vibe-cp2k --stage-model water ./inputs
+```
+
+Use `@water` in the model field for an installed pin. The default library
+is `$XDG_DATA_HOME/vibe-cp2k/models` or `~/.local/share/vibe-cp2k/models`.
+Override it with `VIBE_CP2K_MODELS`. Names are immutable. Use a new name
+for updated weights. The local launcher stages and verifies the digest
+before running. When copying a deck to another computer, include the
+digest-named file printed by `--stage-model`. NequIP and Allegro use
+`&NEQUIP` with the respective MODEL_TYPE. These presets assume eV and Å.
+Check the deployed atom order, units and model compatibility. For SKALA,
+choose Quickstep and XC = SKALA, then specify a registered `.fun`, a model
+path, or SKALA for an installed model. This needs a compatible LibTorch
+build and the matching weights. Models are not distributed in the wheel.
+
+### Polarization and adaptive regions
+
+In FIST MD with Lennard-Jones parameters add `polar_shells` lines such
+as `O -0.5 0.1 40`. The values are shell charge, mass fraction and spring
+coefficient in eV/Å². The existing charge is the sum of core and shell.
+For virtual sites enter `B C D wBC wDC charge`, e.g. `2 1 3 0.2 0.2 0`.
+CP2K appends a massless site at C + wBC (B − C) + wDC (D − C). Supply
+unwrapped parents. Sites have no LJ well and contribute to total charge.
+The preset does not infer a bonded topology or intramolecular exclusions.
+Use a parametrized force field and appropriate integration time step.
+
+For QM/MM use `qm_atoms` as the permanent core, `qm_charge` as its
+charge and `qm_groups` rows such as `0 4-6` (charge and whole molecule).
+Provide disjoint groups and leave an MM environment. Entry and exit
+radii in Å refer to the nearest core–group atom pair with minimum images.
+The initial snapshot uses the entry threshold. For a trajectory use
+
+```sh
+vibe-cp2k --adaptive-series md.qvf --settings qmmm.json --frames 1-4 -o partitions
+```
+
+The selection uses every preceding frame for hysteresis. `regions.jsonl`
+and the per-frame ENERGY or ENERGY_FORCE results retain the assignments.
+This is snapshot re-evaluation. There is no continuous adaptive force or
+energy-conserving on-the-fly repartitioning inside CP2K.
+
+### Enhanced sampling
+
+For MD choose Multiple CVs or Well-tempered. In `cv_rows` put one CV
+per line, e.g. `distance 1 2 0.1` and `angle 2 1 3 0.15`. Torsions take
+four atoms. Widths are in bohr or radians. For Umbrella replace the width
+by target and K, e.g. `distance 1 2 1.8 0.1`. Generate each window at its
+own target. The CP2K restraint energy is K times the squared displacement
+in atomic units, with no factor of one half.
+
+`vibe-cp2k --free-energy analysis.json` accepts the following input.
+Each file contains equilibrated sample rows with one column per CV in
+bohr or radians. Alternatively use `samples` with a nested numeric list.
+File names are relative to the analysis file. Use `columns` (zero based)
+and `skip` to select numeric data. All windows must use the same physical
+Hamiltonian and temperature. Check overlap and effective sampling before
+interpreting the result.
+
+```json
+{"method":"MBAR","temperature":300,"grid":[[1,4,50],[0,3.15,30]],
+ "windows":[{"center":[2,1.8],"K":[0.05,0.02],"file":"a.dat"},
+            {"center":[2.1,1.9],"K":[0.05,0.02],"file":"b.dat"}]}
+```
+
+WHAM evaluates biases at bin centers. MBAR works on individual samples
+and bins the resulting probabilities. Empty bins have null free energy.
+For a deposited bias use `{"restart":"calculation-1.restart","grid":[[1,4,50],[0,3.15,30]]}`.
+Set `periods` to one period per CV, zero for non-periodic CVs and 2π in
+radians for torsions. Gaussian hills support one walker and constant
+WTGAMMA. The shifted negative bias is an estimate, with the CP2K restart
+height convention accounted for.
+
+### Electronic states and embedding
+
+Open a QVF in the Viewer. Choose GW corrections, GW convergence,
+correlation energies or BSE gap offsets. For BSE transitions choose a
+state to see the printed X² and −Y² contributions in table order.
+CP2K thresholds the magnitudes. These values cannot recover phases or a
+complete normalized exciton. For active paths inspect occupations and the
+diagonal of the occupation covariance. For spatial natural occupations
+the effective unpaired count is the sum of n(2−n).
+
+Select the SIRIUS bands for the plane-wave field controls. See
+[the adapter instructions](PARTNERS.md#sirius-grids-and-bands).
+For isolated semiempirical models, Spatial fields + frontier maps adds
+frozen HOMO and LUMO densities and their difference per available spin
+channel. Degenerate levels within 10⁻⁷ Ha are averaged. DFTB projections
+and orthogonalized NDDO orbitals retain the underlying basis limitations.
+
+```sh
+vibe-cp2k --embed-optimize system.xyz --settings embed.json --embed-forces 1-2 --displacement 0.005 -o relaxed
+```
+
+Use EMBED ENERGY settings with inline fragments. The selected atoms move
+and all others stay fixed. Add `"optimization":{"steps":5,"max_step_A":0.04,"tolerance_Ha_A":0.001}`
+to the settings. Each gradient costs six displaced single points per
+mobile atom. Backtracking uses additional energies. Inspect the accepted
+steps in `optimization.qvf` and check `converged` and `stop` in
+`optimization.json`. Tighten SCF and test the finite-difference step for
+the target accuracy. This is a fixed-cell numerical optimization.
+
 ### Minimal bases and orbital-free calculations
 
 For isolated, restricted molecular single points enable the minimal-basis
@@ -958,8 +1089,12 @@ still required for real-space fields.
 For OFGPW choose Custom XC and a kinetic functional. The TF + Dirac
 exchange example requires a blank XC block and appropriate local potentials.
 It is an experimental input, with no transferability or convergence guarantee.
-The results panel reports integrated charges and energy components, not
-orbital plots. For SIRIUS it shows the gap and free energy when printed.
+Set `of_grid` to a grid dimension (e.g. `48`) for a single point with
+MEDIUM printing. Keep the matching real Γ restart and basis file. The
+importer evaluates the orbital-free density amplitude with the electron
+count of each channel. It verifies the grid integral, then stores density,
+spin density if present, and a Thomas–Fermi reference energy density.
+The reference is independent of the kinetic functional used in the run. For SIRIUS it shows the gap and free energy when printed.
 
 ### Correlation and electronic paths
 

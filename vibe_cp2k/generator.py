@@ -274,6 +274,10 @@ def electronic(o, symbols, axes, charge, mult):
     if o.bse != "Off" and (mult != 1 or o.spin == "UKS" or o.run != "ENERGY"):
         raise ValueError("Use a closed-shell GW reference and ENERGY for the BSE builder")
     wf = methods.correlation(o, axes)
+    if o.electronic == "OFGPW" and o.of_grid:
+        if not 8 <= int(o.of_grid) <= 256 or o.printing not in ("MEDIUM", "HIGH", "DEBUG"):
+            raise ValueError("Choose 8..256 grid points and MEDIUM or higher output")
+        common.append(f"# VIBE_CP2K OF_GRID {int(o.of_grid)}")
     if o.electronic == "OFGPW" and o.of_functional == "TF + Dirac exchange":
         if (
             o.xc_block
@@ -286,6 +290,19 @@ def electronic(o, symbols, axes, charge, mult):
                 "Choose only one orbital-free functional, restricted spin and no orbital correlation"
             )
         o.xc_block = section("XC_FUNCTIONAL", section("LDA_K_TF"), section("LDA_X"))
+    if o.xc == "SKALA":
+        from .model_store import resolve
+
+        if o.electronic not in ("GPW", "GAPW", "GAPW · GTH") or o.method != "Quickstep":
+            raise ValueError("Use SKALA native grid with GPW or GAPW")
+        model = resolve(o.skala, "SKALA")
+        if o.skala.startswith("@"):
+            model = Path(model).name
+        if not model or re.search(r"""[\s"'#!]""", model):
+            raise ValueError("Check SKALA model name")
+        o.xc_block = section(
+            "XC_FUNCTIONAL", section("SKALA_NATIVE", "MODEL " + model, "ATOM_PARTITION SMOOTH")
+        )
     functional = o.xc_block or section("XC_FUNCTIONAL " + o.xc)
     if o.correlation == "RI-MP2" or o.active != "Off":
         functional = section("XC_FUNCTIONAL NONE") + "\n" + section("HF", "FRACTION 1.0")
@@ -563,7 +580,11 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
     if o.potential == "DeepMD · H₂O test":
         water_checks(signs, xyz, cell, axes, set(qm))
         o.potential, o.model, o.order = "DeepMD", "DeePMD/water_dpa2.pth", "O H"
-    if o.potential in ("MACE", "DeepMD"):
+    if o.potential in ("MACE", "DeepMD", "Allegro", "NequIP"):
+        from .model_store import resolve
+
+        registered = o.model.startswith("@")
+        o.model = resolve(o.model, o.potential)
         if charge:
             raise ValueError(
                 "The model input has no charge setting. Use a matching neutral system."
@@ -596,10 +617,16 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
             if o.potential == "DeepMD"
             else ""
         )
+        if registered:
+            o.model = source.name
+        family = o.potential.upper()
+        if o.potential in ("NequIP", "Allegro"):
+            if names and names != order:
+                raise ValueError("Use the deployed NequIP atom order")
+            mapping = f"MODEL_TYPE {family}\nUNIT_ENERGY eV\nUNIT_FORCES eV*angstrom^-1\nUNIT_LENGTH angstrom"
+            family = "NEQUIP"
         pairs.append(
-            section(
-                o.potential.upper(), "ATOMS " + " ".join(order), mapping, f"POT_FILE_NAME {o.model}"
-            )
+            section(family, "ATOMS " + " ".join(order), mapping, f"POT_FILE_NAME {o.model}")
         )
     else:
         if water:
@@ -687,7 +714,20 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
                 params[el] = vals
             if set(params) != set(elements):
                 raise ValueError("Missing or extra LJ parameters. Required: " + ", ".join(elements))
-            if abs(sum(params[s][2] for s in signs) - charge) > 1e-5:
+            from .adaptive import particles
+
+            clauses.extend(particles(o, params, xyz, cell, axes))
+            elements.extend(s for s, _ in o.sites)
+            if o.sites:
+                clauses.append(section("SPLINE", "R0_NB [angstrom] 0.05"))
+            if (
+                abs(
+                    sum(params[s][2] for s in signs)
+                    + sum(params[s][2] for s, _ in o.sites)
+                    - charge
+                )
+                > 1e-5
+            ):
                 raise ValueError("The partial charges do not match the total charge")
         for el in elements:
             clauses.append(section("CHARGE", "ATOM " + el, f"CHARGE {params[el][2]:g}"))
@@ -884,6 +924,12 @@ def motion(o, ranks, locked, axes, blocks):
                 section("CELL ON", each) if axes != "NONE" else "",
             )
         )
+    if o.metadyn == "Umbrella" and (locked or getattr(o, "site_constraints", [])):
+        raise ValueError("Combine umbrella and extra constraints in one native CONSTRAINT block")
+    if getattr(o, "site_constraints", []):
+        if locked:
+            raise ValueError("Remove fixed atoms before using virtual sites")
+        parts.append(section("CONSTRAINT", "CONSTRAINT_INIT T", *o.site_constraints))
     if locked:
         if o.run not in ("GEO_OPT", "CELL_OPT", "MD"):
             raise ValueError("Frozen atoms need MD or an optimization")
@@ -934,6 +980,9 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
             raise ValueError("For NEB pack and equilibrate the complete endpoints separately")
         signs, xyz = methods.solvate(o, signs, xyz, cell, axes)
         note += f"# Initial packing with {o.nwater} additional waters. Relax and equilibrate before sampling.\n"
+    from .response import configure
+
+    response = configure(o, signs, mult)
     n = len(signs)
     locked = sorted(set(indices(o.frozen, n)) | {i + 1 for i in frozen})
     if any(i < 1 or i > n for i in locked):
@@ -1007,6 +1056,14 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
     ):
         raise ValueError("ANALYTIC electrostatics requires an axis-aligned orthorhombic cell")
     qm = indices(o.qm_atoms, n) if o.method == "QMMM" else []
+    if o.method == "QMMM" and o.qm_groups:
+        from .adaptive import select
+
+        if o.run not in ("ENERGY", "ENERGY_FORCE"):
+            raise ValueError(
+                "Adaptive partitions change between snapshots. Use --adaptive-series for trajectories."
+            )
+        qm, o.qm_charge, _ = select(o, xyz, cell, axes, qm)
     if o.method == "QMMM" and not 0 < len(qm) < n:
         raise ValueError("Choose a nonempty QM region and leave atoms in the MM region")
     topology = o.potential in (
@@ -1117,6 +1174,11 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
             )
         electrons, kinds = methods.sirius(o, signs, axes)
     colvar, blocks = methods.motion_blocks(o, signs, xyz, offset, ranks)
+    if getattr(o, "sites", []):
+        for label, pos in o.sites:
+            kinds += "\n" + section("KIND " + label, "ELEMENT H", "MASS 0")
+            types = [*types, label]
+            xyz = np.vstack((xyz, pos))
     subsys = section(
         "SUBSYS", cellblock, coord(types), section("TOPOLOGY", top) if top else "", kinds, colvar
     )
@@ -1179,6 +1241,7 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
         )
         if o.tddft == "On"
         else "",
+        response,
         o.extra_force,
     )
     global_section = global_block(o)

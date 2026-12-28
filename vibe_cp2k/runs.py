@@ -445,7 +445,12 @@ def setup(text, o, symbols, xyz, axes, charge, mult, ranks):
         if o.mimic_mode == "CP2K + GROMACS":
             from .coupling import MARKER
 
-            root.children.insert(0, f"{MARKER}{o.mimic_steps} {o.mimic_dt:.14g}")
+            marker = f"{MARKER}{o.mimic_steps} {o.mimic_dt:.14g}"
+            if o.mimic_ensemble == "Langevin":
+                if o.mimic_seed > 2147483646:
+                    raise ValueError("Choose a positive 31-bit thermostat seed")
+                marker += f" {o.mimic_temp:.14g} {o.mimic_gamma:.14g} {o.mimic_seed}"
+            root.children.insert(0, marker)
         else:
             root.children.insert(0, "# MiMiC QM client. Launch with the matching MCL server.")
     return "\n".join(root.lines()) + "\n"

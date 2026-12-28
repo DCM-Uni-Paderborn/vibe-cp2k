@@ -25,7 +25,11 @@ def inspect_model(path):
                 if key in ("type_names", "model_dtype", "r_max", "num_types"):
                     extras[key] = z.read(item).decode()
         if "type_names" in extras:
-            result.update(method="MACE", elements=extras.pop("type_names").split(), **extras)
+            modules = {part for path in z.namelist() for part in path.split("/")}
+            family = (
+                "Allegro" if "allegro" in modules else "NequIP" if "nequip" in modules else "MACE"
+            )
+            result.update(method=family, elements=extras.pop("type_names").split(), **extras)
         elif "frozen_model/data.pkl" in z.namelist():
             member = z.getinfo("frozen_model/data.pkl")
             if member.file_size > 8 * 1024 * 1024:

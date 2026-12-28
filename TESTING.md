@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-0.30.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-0.31.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-0.30.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-0.31.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -48,6 +48,32 @@ The external calculation files are excluded from release archives.
 ```sh
 python integration/verify.py development --corpus /path/to/reference-root
 ```
+
+## Short workflow checks for 0.31.0
+
+The small numerical checks used CP2K development revision `c9a0c45` on
+macOS and Linux. These cases check integration and restart behaviour.
+
+* Run NMR and MTLR on a three-atom water cell. Read the tensors and the
+  U/J history back from QVF. Apply the converged response to an ENERGY
+  input and run it again.
+* Register the CP2K example weights for MACE (Cu), DeepMD, NequIP and
+  Allegro (water). Verify staged files and compare single-point energies.
+  SKALA native-grid input passed the CP2K input check. Model execution
+  requires separately supplied weights.
+* Exercise core–shell and virtual-site FIST for two steps. Select complete
+  water groups and rescore a QM/MM snapshot. Deposit four Gaussian hills
+  in two CVs and read back both ordinary and well-tempered restarts.
+  Compare WHAM and MBAR against small analytically soluble windows.
+* Inspect water MP2, GW and BSE tables and a hydrogen active-space archive.
+  Check spin-resolved frontier densities on OH and density reconstruction
+  for a one-center helium OFGPW test.
+* Compile the matching SIRIUS adapter. Sample Si and noncollinear Fe
+  orbitals on the full mesh and verify normalization and density integrals.
+  Use two MPI ranks on Linux to test redistribution.
+* Run and resume the coupled Langevin example for two steps per segment.
+  Perform one selected-atom EMBED optimization iteration and check that
+  energy decreases. This short run does not establish convergence.
 
 ## Short workflow checks for 0.30.0
 

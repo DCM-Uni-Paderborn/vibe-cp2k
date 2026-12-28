@@ -361,6 +361,10 @@ def _solve(source, folder, settings, charge, mult, plan, indices, minimum, ident
                     row["spin2"] = result["spin2"]
                     for key in (
                         "max_pair_entropy_nats",
+                        "occupations",
+                        "nonidempotency",
+                        "effective_unpaired_electrons",
+                        "natural_fractionality",
                         "pair_entropy_nats",
                         "occupation_covariance",
                         "most_entangled_pair_1based",
@@ -454,7 +458,11 @@ def _archive(folder, rows):
         {
             "method": "Active space",
             "step": list(range(len(rows))),
-            **{k: [r[k] for r in rows] for k in rows[0] if k != "frame"},
+            **{
+                k: [r[k] for r in rows]
+                for k in rows[0]
+                if k != "frame" and all(k in r for r in rows)
+            },
         },
     )
     from tempfile import TemporaryDirectory

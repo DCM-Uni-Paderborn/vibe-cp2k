@@ -139,7 +139,10 @@ def validate_state(a, inp, log):
         or difference > 1e-7
     ):
         raise ValueError("Inconsistent solver, RDM or CP2K energy")
+    from .many_body import diagnostics
+
     return {
+        **diagnostics(occ, unrestricted),
         "energy": total,
         "occupations": occ.tolist(),
         "spin2": spin2,

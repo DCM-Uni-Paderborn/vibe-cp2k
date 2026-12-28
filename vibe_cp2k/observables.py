@@ -59,10 +59,10 @@ def model(builder, body, folder):
         report["model_file"] = Path(keyword(body, "NNP_INPUT_FILE_NAME")).name
         report["model_count"] = len(re.findall(r"(?im)^\s*&MODEL\b", body))
     groups = {"all": list(range(len(st["atoms"])))}
-    for kind in ("MACE", "DEEPMD"):
+    for kind in ("MACE", "DEEPMD", "NEQUIP"):
         block = re.search(r"(?ims)^\s*&" + kind + r"\b(.*?)^\s*&END\b", body)
         if block:
-            report["potential"] = kind
+            report["potential"] = keyword(block[1], "MODEL_TYPE").upper() or kind
             report["element_order"] = keyword(block[1], "ATOMS")
             name = Path(keyword(block[1], "POT_FILE_NAME"))
             report["model_file"] = name.name
@@ -117,7 +117,11 @@ def single(builder, base, body, folder, text, project="calculation"):
 
     report, groups = model(builder, body, folder)
     if not report:
+        from .response import collect
+
         values = excited(text)
+        if keyword(body, "RUN_TYPE").upper() in {"LR", "LINEAR_RESPONSE", "MTLR"}:
+            values.update(collect(text, folder, project))
         if any(key in values for key in ("rpa_correlation_Ha", "mp2_correlation_Ha", "gw_gap_eV")):
             from .studies import settings
 
@@ -138,8 +142,10 @@ def single(builder, base, body, folder, text, project="calculation"):
                 raise ValueError("Scaled MP2 pair energies do not sum to correlation")
         if re.search(r"(?im)^\s*METHOD\s+OFGPW\s*$", body):
             from .levels import orbital_free
+            from .real_space import ofgpw
 
             values.update(orbital_free(text))
+            values.update(ofgpw(builder, base, folder, project, text, body))
         if re.search(
             r"(?im)^\s*METHOD\s+(?:SIRIUS|DFTB|XTB|PM[36](?:-FM)?|AM1|MNDO[D]?|RM1|PDG|PNNL)\s*$",
             body,

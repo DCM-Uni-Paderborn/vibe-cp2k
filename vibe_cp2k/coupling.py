@@ -39,21 +39,31 @@ def settings(text):
     ]
     if not rows:
         return None
-    if len(rows) != 1 or len(rows[0]) != 2 or not re.search(r"(?im)^\s*RUN_TYPE\s+MIMIC\b", text):
+    if (
+        len(rows) != 1
+        or len(rows[0]) not in (2, 5)
+        or not re.search(r"(?im)^\s*RUN_TYPE\s+MIMIC\b", text)
+    ):
         raise ValueError("Expected one MiMiC GROMACS directive with steps and dt (fs)")
     steps = int(rows[0][0])
     dt = float(rows[0][1])
     if not 0 <= steps <= 100000000 or not math.isfinite(dt) or dt <= 0:
         raise ValueError("Invalid MiMiC step count or time step")
+    if len(rows[0]) == 5:
+        temperature, gamma = map(float, rows[0][2:4])
+        seed = int(rows[0][4])
+        if not (0 < temperature < math.inf and 0 < gamma < math.inf and 0 < seed <= 2147483646):
+            raise ValueError("Check Langevin temperature, friction and seed")
+        return steps, dt, temperature, gamma, seed
     return steps, dt
 
 
-def check(directory, ranks, threads):
+def check(directory, ranks, threads, *, local=True):
     if ranks < 3 or threads != 1:
         raise ValueError(
             "MiMiC needs ≥3 total ranks (driver, CP2K and GROMACS) and one thread per rank"
         )
-    if not ready():
+    if local and not ready():
         raise ValueError("Set MIMIC_DRIVER and MIMIC_GROMACS to the MCL-enabled programs")
     folder = Path(directory)
     for name in ("mimic.tpr", "mimic.toml", "mimic.initial"):
@@ -96,8 +106,7 @@ def launch(cmd, mpi, plan, params):
     return [
         *prefix,
         str(driver),
-        str(params[0]),
-        str(params[1]),
+        *map(str, params),
         ":",
         "-np",
         str(plan.ranks - 2),
@@ -118,7 +127,7 @@ def launch(cmd, mpi, plan, params):
 
 def frames(source, params):
     """Check the closed trajectory, atom order, times and cell before publication."""
-    steps, dt = params
+    steps, dt = params[:2]
     if source.is_symlink() or not source.is_file():
         raise ValueError("Missing MiMiC driver frames")
     with source.open() as stream:
@@ -169,15 +178,21 @@ def convert(log, params):
     if os.path.lexists(target):
         return
     by_z = {v: k for k, v in SYMBOL_TO_Z.items()}
+    ensemble = "Langevin" if len(params) == 5 else "NVE"
+    total = "total_Ha" if ensemble == "Langevin" else "conserved_Ha"
     report = {
+        "ensemble": ensemble,
         "method": "MiMiC · CP2K + GROMACS",
         "run_type": "MD",
         "step": [],
         "time_fs": [],
         "potential_Ha": [],
         "kinetic_Ha": [],
-        "conserved_Ha": [],
+        total: [],
+        "temperature_K": [],
     }
+    if ensemble == "Langevin":
+        report.update(bath_K=params[2], friction_per_ps=params[3], thermostat_seed=params[4])
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         dest = Path(temp)
         for i, (box, step, ep, ek, data) in enumerate(frames(folder / "mimic.frames", params)):
@@ -191,11 +206,14 @@ def convert(log, params):
                     for k in ("xyz", "v", "f")
                 ]
             for key, val in zip(
-                ("step", "time_fs", "potential_Ha", "kinetic_Ha", "conserved_Ha"),
+                ("step", "time_fs", "potential_Ha", "kinetic_Ha", total),
                 (step, step * params[1], ep, ek, ep + ek),
                 strict=True,
             ):
                 report[key].append(val)
+            report["temperature_K"].append(
+                float(2 * ek / (3 * len(symbols) * 3.166811563455608e-6))
+            )
             positions[i] = data[:, 1:4] * BOHR
             velocity[i] = data[:, 4:7] * BOHR / AU_FS
             forces[i] = data[:, 7:10]

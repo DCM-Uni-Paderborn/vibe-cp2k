@@ -138,7 +138,9 @@ def excited(log):
                 elif state:
                     break
             data["excitations"] = states
-    return data
+    from .many_body import enrich
+
+    return enrich(data, log)
 
 
 def optical(values, width=0.25, shape="Gaussian", axis="Average"):

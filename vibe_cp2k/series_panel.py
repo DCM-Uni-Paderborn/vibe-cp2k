@@ -94,7 +94,14 @@ def activate(reader, plotter, state, section):
     partial = section.kind == "wavefunction.gto" and reader.read_json_member(
         section.id, "mo_metadata"
     ).get("x_cp2k_periodicity")
-    if not links and section.kind != "wavefunction.bloch" and not partial:
+    from .plane_waves import available
+
+    if (
+        not links
+        and section.kind != "wavefunction.bloch"
+        and not partial
+        and not available(reader, section)
+    ):
         return
     if links:
         state.scalar_source = "Current calculation"
@@ -138,6 +145,20 @@ def update_choices(reader, state, section):
     wf = resolve(reader, section, index) if links else section
     options = field_choices(reader, wf)
     if not options:
+        return
+    from .plane_waves import available
+
+    if available(reader, wf):
+        meta = reader.read_json_member("pw", "metadata")
+        state.series_bloch = True
+        state.series_soc = meta["components"] == 2
+        state.series_unrestricted = False
+        state.series_mo_level = LEVELS["mo"]
+        state.series_kitems = k_items(meta["kpoints"])
+        state.series_summary = f"SIRIUS · {len(meta['kpoints'])} k points · {meta['bands']} bands"
+        state.series_choices = options
+        if state.series_mode not in {x["value"] for x in options}:
+            state.series_mode = "density"
         return
     meta = reader.read_json_member(wf.id, "mo_metadata")
     state.series_bloch = wf.kind == "wavefunction.bloch"
@@ -451,6 +472,18 @@ def bind(viewer):
             return
         try:
             reader = viewer.reader
+            from .plane_waves import available
+
+            if available(reader, current()):
+                idx = int(state.series_k) - 1, int(state.series_mo) - 1
+                if min(idx) < 0:
+                    return
+                energy = reader.read_binary_member("pw", "eigenvalues_Ha")[idx]
+                occ = reader.read_binary_member("pw", "occupations")[idx]
+                state.series_energy = (
+                    f"Band {idx[1] + 1} · {energy * HARTREE_TO_EV:.5f} eV · occupation {occ:.4g}"
+                )
+                return
             ref = reader.read_json_member(current().id, "mo_metadata")["x_spinor"]
             idx = int(state.series_k) - 1, int(state.series_mo) - 1
             if min(idx) < 0:

@@ -120,7 +120,10 @@ def companion(feature):
 
 
 def engine(inp):
+    from .model_store import prepare
+
     text = input_text(inp)
+    prepare(text, Path(inp).parent)
     if re.search(r"(?im)^\s*RUN_TYPE\s+MIMIC\b", text):
         return companion("mimic")
     if re.search(r"(?im)^\s*(?:GFN_TYPE[ \t]+TBLITE|&TBLITE)\b", text):
@@ -154,11 +157,16 @@ def engine(inp):
         if not re.search(r"(?im)^\s*cp2kflags:.*\bsirius\b", flags):
             raise ValueError("This CP2K build has no SIRIUS. Select CP2K_SIRIUS_EXECUTABLE.")
         return candidate
-    if re.search(r"(?im)^\s*&(DEEPMD|MACE|NEQUIP|ALLEGRO|SKALA)\b", text):
+    if re.search(r"(?im)^\s*&(DEEPMD|MACE|NEQUIP|ALLEGRO|SKALA|SKALA_NATIVE)\b", text):
         if not os.access(TORCH, os.X_OK):
             raise ValueError("The CP2K build with LibTorch is missing")
         flags = subprocess.check_output([str(TORCH), "--version"], text=True, timeout=30)
-        for section, feature in (("DEEPMD", "deepmd"), ("MACE", "libtorch")):
+        for section, feature in (
+            ("DEEPMD", "deepmd"),
+            ("MACE", "libtorch"),
+            ("NEQUIP", "libtorch"),
+            ("SKALA_NATIVE", "libtorch"),
+        ):
             if re.search(r"(?im)^\s*&" + section + r"\b", text) and not re.search(
                 r"(?im)^\s*cp2kflags:.*\b" + feature + r"\b", flags
             ):
@@ -311,8 +319,10 @@ class Plan:
             OMP_MAX_ACTIVE_LEVELS="1",
         )
         from .gpu import layout
+        from .model_store import prepare
         from .provenance import record_md, seal_restart
 
+        prepare(input_text(inp), Path(inp).parent)
         manifest = record_md(inp, self)
 
         text = input_text(inp)
@@ -320,7 +330,7 @@ class Plan:
         from . import pw_fields
 
         if pw_fields.DIRECTIVE in text:
-            cmd = pw_fields.command(cmd)
+            cmd = pw_fields.command(cmd, waves=pw_fields.DIRECTIVE + " PW" in text)
         if mode := layout(text):
             cmd = [
                 sys.executable,
@@ -503,6 +513,10 @@ def main():
         help="Append noncovalent SDF/MOL ligand(s) to --parameterize host.pdb",
     )
     action.add_argument("--model-info", type=Path)
+    action.add_argument("--list-models", action="store_true")
+    action.add_argument("--register-model", nargs=2, metavar=("NAME", "FILE"))
+    action.add_argument("--stage-model", nargs=2, metavar=("NAME", "FOLDER"))
+    parser.add_argument("--model-family", choices=["MACE", "DeepMD", "NequIP", "Allegro", "SKALA"])
     action.add_argument(
         "--validate-models",
         type=Path,
@@ -783,6 +797,14 @@ def main():
     parser.add_argument("--omp", type=int, default=4)
     parser.add_argument("-i", default="calculation.inp")
     parser.add_argument("-o", default="calculation.out")
+    action.add_argument(
+        "--fit-hubbard",
+        metavar="OUTPUT",
+        help="Apply converged MTLR output to -i and print the fitted input",
+    )
+    action.add_argument("--free-energy", type=Path, metavar="JSON")
+    action.add_argument("--embed-optimize", type=Path, metavar="XYZ")
+    action.add_argument("--adaptive-series", type=Path, metavar="TRAJECTORY")
     args = parser.parse_args()
     if args.minimum_ps is not None and not args.md_audit:
         parser.error("--minimum-ps requires --md-audit")
@@ -791,6 +813,76 @@ def main():
     if args.ligand and not args.parameterize:
         parser.error("--ligand requires --parameterize host.pdb")
     try:
+        if args.list_models or args.register_model or args.stage_model:
+            import json
+
+            from .model_store import library, register, stage
+
+            if args.stage_model:
+                print(stage(*args.stage_model).name)
+            else:
+                print(
+                    json.dumps(
+                        register(*args.register_model, args.model_family)
+                        if args.register_model
+                        else library(),
+                        indent=2,
+                    )
+                )
+            return
+        if args.fit_hubbard:
+            from .response import fitted_input
+
+            print(
+                fitted_input(Path(args.i).read_text(), Path(args.fit_hubbard).read_text()), end=""
+            )
+            return
+        if args.free_energy:
+            import json
+
+            from .sampling import evaluate
+
+            print(json.dumps(evaluate(args.free_energy), allow_nan=False))
+            return
+        if args.embed_optimize:
+            import json
+
+            from .core import Structure
+            from .embed_opt import optimize
+
+            if not args.settings or not args.o:
+                raise ValueError("Choose --settings, --embed-forces and -o NEW_FOLDER")
+            report = optimize(
+                Structure.from_xyz(args.embed_optimize),
+                json.loads(Path(args.settings).read_text()),
+                args.o,
+                Plan(args.mpi, args.omp),
+                args.embed_forces,
+                args.charge,
+                args.multiplicity,
+                delta=args.displacement,
+            )
+            print(json.dumps(report, allow_nan=False))
+            return
+        if args.adaptive_series:
+            import json
+
+            from .adaptive import series
+
+            if not args.settings or not args.o:
+                raise ValueError("Provide --settings and -o NEW_FOLDER")
+            print(
+                series(
+                    args.adaptive_series,
+                    json.loads(Path(args.settings).read_text()),
+                    args.o,
+                    Plan(args.mpi, args.omp),
+                    args.frames,
+                    args.charge,
+                    args.multiplicity,
+                )
+            )
+            return
         if args.embed_series:
             import json
 

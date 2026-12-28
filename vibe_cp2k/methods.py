@@ -114,7 +114,9 @@ def additions(o, symbols, axes):
         for row in o.hubbard.splitlines():
             if not row.strip():
                 continue
-            element, l, u = row.split()
+            element, l, u, *hund = row.split()
+            if len(hund) > 1 or (hund and not math.isfinite(float(hund[0]))):
+                raise ValueError("Provide at most one finite Hund J per kind")
             if (
                 element not in kinds
                 or element in seen
@@ -124,7 +126,12 @@ def additions(o, symbols, axes):
                 raise ValueError("DFT+U expects one line per element, e.g. Fe 2 4.0")
             seen.add(element)
             kinds[element].append(
-                section("DFT_PLUS_U", f"L {int(l)}", f"U_MINUS_J [eV] {float(u):g}")
+                section(
+                    "DFT_PLUS_U",
+                    f"L {int(l)}",
+                    f"U_MINUS_J [eV] {float(u):.12g}",
+                    f"J [eV] {float(hund[0]):.12g}" if hund else "",
+                )
             )
     return dft, kinds
 
@@ -180,7 +187,11 @@ def sirius(o, symbols, axes):
     pw = section(
         "PW_DFT",
         control,
-        "# VIBE_CP2K SIRIUS_FIELDS" if o.sirius_results == "All bands and FFT grids" else "",
+        "# VIBE_CP2K SIRIUS_FIELDS PW"
+        if o.sirius_results == "Plane waves and FFT grids"
+        else "# VIBE_CP2K SIRIUS_FIELDS"
+        if o.sirius_results == "All bands and FFT grids"
+        else "",
         *moments,
         path,
         section("PRINT", section("DOS ON", f"DELTA_E [eV] {o.sirius_bin:.12g}"))
@@ -195,7 +206,9 @@ def sirius(o, symbols, axes):
             "NUM_MAG_DIMS 3" if magnetic else "",
             "SO_CORRECTION T" if soc else "",
             "USE_SYMMETRY F"
-            if path or (o.sirius_results == "All bands and FFT grids" and not magnetic)
+            if path
+            or o.sirius_results == "Plane waves and FFT grids"
+            or (o.sirius_results == "All bands and FFT grids" and not magnetic)
             else "USE_SYMMETRY " + ("T" if o.pw_symmetry == "Magnetic symmetry" else "F")
             if magnetic
             else "",
@@ -265,6 +278,11 @@ def motion_blocks(o, signs, xyz, offset, ranks):
                 replica(end),
             )
         )
+    if o.metadyn in ("Multiple CVs", "Well-tempered", "Umbrella"):
+        from .sampling import configure
+
+        variable, sampling = configure(o, len(signs))
+        blocks.extend(sampling)
     if o.metadyn == "Distance":
         atoms = list(map(int, o.distance_atoms.split()))
         if len(atoms) != 2 or len(set(atoms)) != 2 or min(atoms) < 1 or max(atoms) > len(signs):

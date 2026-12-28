@@ -9,6 +9,7 @@ from vibeviewer.qvf import QVFReader
 from vibeviewer.renderers.bloch import BlochWavefunctionRenderer
 from vibeviewer.renderers.wavefunction import WavefunctionRenderer
 
+from . import plane_waves
 from .spinor import COMPONENTS, orbital, projected
 
 FIELDS = {
@@ -155,6 +156,12 @@ def supported_fields(reader, section, frame=None):
     """
     if getattr(reader, "has_edit_overlay", False):
         return ()
+    if plane_waves.available(reader, section):
+        return (
+            ("spinor", "density", "mx", "my", "mz")
+            if reader.read_json_member("pw", "metadata")["components"] == 2
+            else ("mo", "density")
+        )
     if section.kind == "trajectory":
         links = frames(section)
         if not links:
@@ -199,6 +206,11 @@ def supported_fields(reader, section, frame=None):
 
 
 def field_choices(reader, section):
+    if plane_waves.available(reader, section):
+        return [
+            {"value": key, "title": FIELDS[key] + " · SIRIUS"}
+            for key in supported_fields(reader, section)
+        ]
     meta = reader.read_json_member(section.id, "mo_metadata")
     labels = dict(FIELDS)
     if "x_spinor" in meta:
@@ -215,6 +227,8 @@ def field_choices(reader, section):
 
 def evaluate(reader, section, req, tracked=None):
     """Return one grid, scalar field and optional NCI colours or density integral."""
+    if plane_waves.available(reader, section):
+        return plane_waves.evaluate(reader, req)
     bloch = section.kind == "wavefunction.bloch"
     if not bloch and section.kind != "wavefunction.gto":
         raise ValueError("Select QVF Gaussian or Bloch orbitals")
@@ -334,7 +348,10 @@ def export(source, output, req):
         sections = [s for s in reader.sections if frames(s)]
         if not sections:
             sections = [
-                s for s in reader.sections if s.kind in ("wavefunction.bloch", "wavefunction.gto")
+                s
+                for s in reader.sections
+                if s.kind in ("wavefunction.bloch", "wavefunction.gto")
+                or plane_waves.available(reader, s)
             ]
         if len(sections) != 1:
             raise ValueError("Choose one electronic trajectory or calculation")
