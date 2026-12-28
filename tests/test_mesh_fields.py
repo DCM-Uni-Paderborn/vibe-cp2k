@@ -14,6 +14,21 @@ from vibe_cp2k.spectra import mesh_dos, path_sets
 
 
 class MeshFields(unittest.TestCase):
+    def libraries(self):
+        # The core suite runs before CP2K is installed. Only headers are
+        # needed for matching aliases and valences during input generation.
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        basis = directory / "basis"
+        potential = directory / "potential"
+        elements = {"Mg": 10, "O": 6, "Si": 4}
+        basis.write_text(
+            "".join(
+                f"{e} DZVP-MOLOPT-SR-GTH DZVP-MOLOPT-SR-GTH-q{q}\n" for e, q in elements.items()
+            )
+        )
+        potential.write_text("".join(f"{e} GTH-PBE-q{q}\n" for e, q in elements.items()))
+        return {"basis_file": str(basis), "pseudo_file": str(potential)}
+
     def test_preset(self):
         sites = [
             SimpleNamespace(occupancy=1, disorder_group=None, symbol=name, fractional=[x] * 3)
@@ -29,7 +44,12 @@ class MeshFields(unittest.TestCase):
             pbc=(True,) * 3,
         )
         spec = SimpleNamespace(
-            cp2k={"run": "CELL_OPT", "pressure_gpa": "-2.5", "wavefunction": "Off"}
+            cp2k={
+                **self.libraries(),
+                "run": "CELL_OPT",
+                "pressure_gpa": "-2.5",
+                "wavefunction": "Off",
+            }
         )
         text = periodic(solid, spec, 5, False)["text"]
         self.assertIn("EXTERNAL_PRESSURE [GPa] -2.5", text)
@@ -48,7 +68,10 @@ class MeshFields(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(path_sets(path + "\n\nZ 0 0 1", (True,) * 3, 3))
         crystal = Structure([Atom("Si", np.zeros(3))], (True,) * 3, np.eye(3) * 5)
-        text = build(crystal, {"band_path": path, "kmesh": "2 2 2", "wavefunction": "Off"})
+        text = build(
+            crystal,
+            {**self.libraries(), "band_path": path, "kmesh": "2 2 2", "wavefunction": "Off"},
+        )
         self.assertEqual(text.count("&KPOINT_SET"), 2)
 
     def test_spin_curves(self):
