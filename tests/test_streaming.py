@@ -83,6 +83,24 @@ def archive(path, x, cells, v, bad=False, start=None, predecessor=None, energy=0
 
 
 class Streaming(unittest.TestCase):
+    def test_implicit_byte_order(self):
+        from io import BytesIO
+
+        from vibe_cp2k.mdsource import manifest
+
+        data = {"qvf_version": 1, "sections": [{"id": "trajectory", "kind": "trajectory"}]}
+
+        def parse():
+            return manifest(BytesIO(json.dumps(data).encode()))
+
+        self.assertIn("trajectory", parse())
+        data["byte_order"] = "little"
+        self.assertIn("trajectory", parse())
+        for wrong in ("big", None, 0):
+            data["byte_order"] = wrong
+            with self.assertRaisesRegex(ValueError, "little-endian"):
+                parse()
+
     def test_browser_preview(self):
         from unittest.mock import patch
 

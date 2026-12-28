@@ -39,7 +39,9 @@ class Checked:
 def manifest(stream, flags=None):
     # An MD manifest may itself have one x_cp2k_steps entry per frame.
     sections = {}
-    version = order = None
+    version = None
+    # QVF v1 §2.2 makes byte_order optional. Binary members are little-endian.
+    order = "little"
     for path, event, val in ijson.parse(stream):
         if (
             flags is not None
