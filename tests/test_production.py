@@ -124,21 +124,31 @@ class Production(unittest.TestCase):
                 build(cell, dict(model, steps=105))
             with self.assertRaisesRegex(ValueError, "no GAUSS"):
                 build(cell, dict(model, electronic="PM6"))
-        gpw = dict(model, electronic="GPW", qm_gmax=1.0)
-        embedded = build(cell, gpw)
-        self.assertIn("&PERIODIC\n      GMAX 1.0", embedded)
-        self.assertNotIn("CENTER_GRID", embedded)
-        centered = dict(gpw, qm_center_grid="On")
-        self.assertIn("CENTER_GRID T", build(cell, centered))
-        with self.assertRaisesRegex(ValueError, "centering"):
-            build(cell, dict(centered, qm_extra="CENTER SETUP_ONLY"))
-        self.assertEqual(embedded.count("NOCOMPATIBILITY"), 1)
-        self.assertNotIn("&PERIODIC", build(cell, dict(gpw, qm_gmax=0)))
-        self.assertNotIn("&PERIODIC", build(cell, dict(gpw, coupling="NONE")))
-        with self.assertRaisesRegex(ValueError, "only once"):
-            build(cell, dict(gpw, qm_extra="&PERIODIC\n&END PERIODIC"))
-        with self.assertRaisesRegex(ValueError, "numerical range"):
-            build(cell, dict(gpw, qm_gmax=-1))
+            # Input generation only needs basis and pseudopotential alias records.
+            basis = Path(tmp) / "basis"
+            pseudo = Path(tmp) / "pseudo"
+            basis.write_text(
+                "H DZVP-MOLOPT-SR-GTH DZVP-MOLOPT-SR-GTH-q1\n"
+                "O DZVP-MOLOPT-SR-GTH DZVP-MOLOPT-SR-GTH-q6\n"
+            )
+            pseudo.write_text("H GTH-PBE-q1\nO GTH-PBE-q6\n")
+            gpw = dict(
+                model, electronic="GPW", qm_gmax=1.0, basis_file=str(basis), pseudo_file=str(pseudo)
+            )
+            embedded = build(cell, gpw)
+            self.assertIn("&PERIODIC\n      GMAX 1.0", embedded)
+            self.assertNotIn("CENTER_GRID", embedded)
+            centered = dict(gpw, qm_center_grid="On")
+            self.assertIn("CENTER_GRID T", build(cell, centered))
+            with self.assertRaisesRegex(ValueError, "centering"):
+                build(cell, dict(centered, qm_extra="CENTER SETUP_ONLY"))
+            self.assertEqual(embedded.count("NOCOMPATIBILITY"), 1)
+            self.assertNotIn("&PERIODIC", build(cell, dict(gpw, qm_gmax=0)))
+            self.assertNotIn("&PERIODIC", build(cell, dict(gpw, coupling="NONE")))
+            with self.assertRaisesRegex(ValueError, "only once"):
+                build(cell, dict(gpw, qm_extra="&PERIODIC\n&END PERIODIC"))
+            with self.assertRaisesRegex(ValueError, "numerical range"):
+                build(cell, dict(gpw, qm_gmax=-1))
         with patch("vibe_cp2k.quickstep.check_se"):
             pm6 = dict(model, electronic="PM6", coupling="COULOMB")
             with self.assertRaisesRegex(ValueError, "NaCl · CHARMM TIP3P"):
