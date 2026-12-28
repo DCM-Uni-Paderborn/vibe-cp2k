@@ -33,6 +33,10 @@ def run(root, case, st, **opts):
         validate_archive(archive)
         with QVFReader(archive) as reader:
             print(case, archive.name, [(s.id, s.kind) for s in reader.sections], flush=True)
+    # MD produces one trajectory archive per position stream.
+    if opts.get("run") == "MD":
+        (trajectory,) = folder.glob("calculation-pos-*.qvf")
+        return QVFReader(trajectory)
     return QVFReader(folder / "calculation.qvf")
 
 
@@ -59,8 +63,5 @@ if __name__ == "__main__":
     with run(root, "infrared", w, run="VIBRATIONAL_ANALYSIS", infrared="On", electronic="PM6") as r:
         assert len(r.read_vibrations("modes").frequencies) == 3
         assert np.all(r.read_spectra("ir").intensities > 0)
-    with (
-        run(root, "argon", a, run="MD", ensemble="NPT_I", steps=2, **lj),
-        QVFReader(next((root / "argon").glob("*-pos-*.qvf"))) as r,
-    ):
+    with run(root, "argon", a, run="MD", ensemble="NPT_I", steps=2, **lj) as r:
         assert len(r.read_trajectory("trajectory").coords) == 3
