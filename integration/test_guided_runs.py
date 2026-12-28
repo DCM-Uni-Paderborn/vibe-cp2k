@@ -69,6 +69,12 @@ class GuidedRuns(unittest.TestCase):
             path.with_suffix(".ener").write_text("# header\n1 -2\n")
             (sample,) = coordinates(path, ["Ar"], True)
             self.assertEqual(sample[:2], (1, -2))
+            path.write_text("1\nINITIAL BOX 1\nAR 0 0 0\n1\nFINAL BOX 1\nAR 0 0 0\n")
+            path.with_name("mc_energies").write_text("Initial Energies: -2\nFinal Energies: -2\n")
+            (sample,) = coordinates(path, ["Ar"], False)
+            self.assertEqual(sample[:2], (0, -2))
+            with self.assertRaisesRegex(ValueError, "atom order"):
+                list(coordinates(path, ["Ne"], False))
 
     def test_propagation_and_partner(self):
         text = build(water(), {"run": "EHRENFEST_DYN", "ehrenfest_pulse": "Z"})

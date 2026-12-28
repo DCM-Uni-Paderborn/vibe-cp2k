@@ -121,7 +121,11 @@ def coordinates(path, symbols, tempered):
                 raise ValueError("MC atom count differs from the structure")
             header = stream.readline().strip()
             rows = [stream.readline().split() for _ in symbols]
-            if any(len(r) != 4 or r[0] != s for r, s in zip(rows, symbols, strict=True)):
+            # PSF-based molecular moves can print element labels in upper case.
+            if any(
+                len(r) != 4 or r[0].casefold() != s.casefold()
+                for r, s in zip(rows, symbols, strict=True)
+            ):
                 raise ValueError("MC atom order differs from the structure")
             frame = np.array([r[1:] for r in rows], float)
             row = en.readline().split()
