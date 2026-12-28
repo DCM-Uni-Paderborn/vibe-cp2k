@@ -4,13 +4,22 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.29.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.30.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
 
 The plugin checks installed entry points and host APIs. Restart both applications after
 upgrading. Use the JSON report from `--doctor` to check each feature individually.
+`cp2k.routes` lists the selected binaries. `cp2k.optional_setup` suggests
+environment variables for missing optional capabilities. Set
+`CP2K_TBLITE_EXECUTABLE` or `CP2K_MIMIC_EXECUTABLE` for separate builds.
+The plugin also recognizes `$CP2K_ROOT/cpu-tblite/cp2k.psmp` and
+`$CP2K_ROOT/cpu-mimic/cp2k.psmp`. Confirm shared libraries are available.
+
+In the fields panel select **QVF file** to open fields from any supported engine.
+The file supplies its own structure and cell. Review the engine and field
+selection before preparing a new calculation.
 
 | Feature | Required support |
 | --- | --- |
@@ -181,7 +190,7 @@ production run. `Manual` remains the default.
 
 ### Spatial fields
 
-For isolated, restricted ENERGY or ENERGY_FORCE calculations set
+For isolated, restricted or unrestricted ENERGY or ENERGY_FORCE calculations set
 `minimal_orbitals` to `Spatial fields`. Keep `minimal.basis` and the CP2K
 output together. xTB uses the exported Gaussian basis and checks the AO
 overlap metric. NDDO maps orthogonal model orbitals into the Gaussian basis
@@ -193,6 +202,14 @@ orthonormality. Its spatial detail depends on that radial model.
 Inspect the QVF provenance before interpreting orbitals, density or ELF.
 
 ### Periodic structure and response
+
+* Enter `pressure_gpa` for CELL_OPT. Blank retains the CP2K default.
+  In Sketcher a primitive rocksalt MgO model defaults to a 2 × 2 × 2 mesh
+  unless a mesh is supplied. Enter a blank line to break a `band_path`.
+  Use PDOS for projected curves and retain the mesh data and band file
+  together for QVF conversion.
+* Choose `All bands and FFT grids` with the [SIRIUS adapter](PARTNERS.md)
+  to include occupations and volumetric data in addition to the spectra.
 
 * Choose `sirius_results` = `Bands, DOS and moments`. Keep `sirius.txt` and
   the DOS files with the calculation. Enter fractional mesh vertices in
@@ -220,7 +237,33 @@ broadening and Average, X, Y or Z polarization. Each line is normalized
 to its oscillator strength. The last example takes EMBED ENERGY settings,
 a CP2K XYZ or QVF trajectory and a new directory. It computes independent
 energies for selected frames, with per-frame QVF files and `energies.csv`.
-CP2K EMBED supplies no forces for propagating these snapshots.
+Append `--embed-forces 1,3 --displacement 0.005` to request numerical
+forces for atoms 1 and 3. Each selected atom adds six ENERGY evaluations per
+frame. The frame directory contains `forces.csv` with the positive and negative
+energies and central differences in Ha/bohr. Check grid noise, SCF convergence
+and displacement dependence before using the results. These calculations
+do not propagate a trajectory.
+
+### Additional plots
+
+**Active covariance** shows a row of the occupation covariance matrix for
+one active input slot, including its variance. Select a frame to follow the
+matrix on an active-space path. Slot identities depend on orbital tracking.
+
+**Distance free energy** uses two one-based atom numbers, a distance range
+in Å, a bin count and a temperature in K. The CLI accepts the same settings
+through `vibe-cp2k --stream-md trajectory.qvf --settings profile.json`.
+
+```json
+{"kind":"distance","atoms":[1,2],"interval":[0,5],"bins":50,"kelvin":300}
+```
+
+Use equilibrated, equally weighted samples such as MD frames, an unbiased
+PINT centroid trajectory or appropriately sampled MC states. The plot is
+−RT ln P(r) shifted to a minimum of zero in kJ/mol, with minimum images on
+periodic axes. Empty bins remain gaps. The histogram uses equal bin widths
+without a radial Jacobian correction or bias reweighting. Inspect the bin
+counts and sampling before interpreting barriers.
 
 ### Other run types
 
@@ -233,8 +276,8 @@ Select `run` and review the generated sections. Atom numbering starts at 1.
 | TAMC | Quickstep with a distance `tamc_pair`, e.g. `1 2`. The importer labels hybrid trials and slow coordinates separately. A trial frame does not imply acceptance. |
 | TMC | Use multiple ranks, increasing temperatures and `calculation.inp` in the working directory. Allow more than 20 seconds of wall time. One trajectory per sampled temperature. |
 | EHRENFEST_DYN | Molecular GPW or GAPW, ETRS propagation, optional `ehrenfest_pulse` along X, Y or Z, time step in atomic units and dipole series. |
-| NEGF | Periodic spin-paired GPW at Γ. Set `transport_layers` to seven atom lists in order – two translated bulk cells, screening, device, screening and two translated bulk cells. Review the contact bias, Fermi estimates and `transport_window` (lower and upper energy in eV and point count). Inspect current, transmission and scattering DOS after convergence. |
-| MIMIC | Isolated GPW client. Use an MCL-enabled CP2K and a compatible external partner. The partner manages the coupled trajectory. |
+| NEGF | Periodic GPW at Γ with paired spins or UKS. Select Total, Alpha or Beta for the transmission and current. Set `transport_layers` to seven atom lists in order – two translated bulk cells, screening, device, screening and two translated bulk cells. Review the contact bias, Fermi estimates and `transport_window` (lower and upper energy in eV and point count). Inspect current, transmission and scattering DOS after convergence. |
+| MIMIC | Isolated GPW client with an external MCL server or [coupled dynamics with GROMACS](PARTNERS.md). |
 
 Use `CP2K_MIMIC_EXECUTABLE` to point to a separate client. Place the
 partner command last, using its absolute executable path. For a trusted
@@ -516,7 +559,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.29.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.30.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -802,7 +845,10 @@ from the total and is limited by the printed precision.
 With a CHARMM PSF and parameters or an AMBER topology the region editor
 uses the bond table. `qm_boundary` defaults to `Manual`. `Auto links` fills
 missing C–C cuts with H caps and IMOMM alpha 1.38. Review bond orders.
-Provide explicit links for other cuts. `Auto links and integer charge`
+Alternatively, choose `qm_caps` = `From geometry · C N O S Si P` after
+checking that each cut is a single bond. This estimates the IMOMM ratio from
+the initial minimum-image separation and a target X–H distance. Provide
+explicit scales for other cuts. `Auto links and integer charge`
 infers the QM charge only if the selected partial charges sum to an integer.
 `Auto links and balance charges` uses the requested QM charge and adjusts
 new boundary MM charges by the smallest squared change subject to the

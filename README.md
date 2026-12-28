@@ -9,7 +9,23 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.29.0
+## New in 0.30.0
+
+* Set external pressure for cell optimization and combine k meshes, disconnected
+  band paths, projected DOS and portable orbital data in periodic Quickstep jobs.
+* Open QVF fields from CP2K, ORCA and vibe-qc in the same Viewer panel.
+  Inspect spin-resolved molecular xTB, NDDO and DFTB fields.
+* Review geometry-based QM/MM link scales and compute numerical EMBED forces.
+* Run fixed-cell QM/MM with CP2K, MiMiC and GROMACS. Import the coupled
+  trajectory and continue from the last state. For SIRIUS, optionally
+  collect band occupations and charge and magnetization grids.
+  See [native components and the four-particle test](PARTNERS.md).
+* Compare spin channels in NEGF, follow active-orbital occupation
+  covariance and estimate a distance free energy in streaming mode.
+* Use `vibe-cp2k --doctor` to inspect the selected builds and missing
+  optional software. See the [desktop guide](PLUGIN.md).
+
+## Changes in 0.29.0
 
 * Match basis sets, valence charges, pseudopotentials and boundary conditions
   against the installed CP2K libraries. Automatic model selection is opt-in.
@@ -149,13 +165,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.29.0
+## Install 0.30.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.29.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.30.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.29.0/vibe_cp2k-0.29.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.30.0/vibe_cp2k-0.30.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -163,8 +179,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.29.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.29.0/vibe_cp2k-0.29.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.30.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.30.0/vibe_cp2k-0.30.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -173,7 +189,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.29.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.30.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 0.8.15 and Viewer 4.1.10 support input generation. Use

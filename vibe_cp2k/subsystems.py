@@ -555,7 +555,9 @@ def archive(body, log, folder, project, path):
     validate_archive(path)
 
 
-def embed_series(trajectory, selection, settings, dest, charge, mult, plan):
+def embed_series(
+    trajectory, selection, settings, dest, charge, mult, plan, *, force_atoms="", delta=0.005
+):
     """Rescore selected snapshots without evolving nuclei on unavailable gradients."""
     import csv
     from contextlib import chdir
@@ -577,6 +579,8 @@ def embed_series(trajectory, selection, settings, dest, charge, mult, plan):
     settings = settings | {"method": "EMBED", "run": "ENERGY"}
     if not selection.strip() or settings.get("embed_source"):
         raise ValueError("Select 1-based frames and specify EMBED fragments without a template")
+    if force_atoms and (not np.isfinite(delta) or not 1e-5 <= delta <= 0.1):
+        raise ValueError("Choose a finite displacement between 1e-5 and 0.1 Å")
     dest = Path(dest).absolute()
     plan.validate()
     with source(Path(trajectory)) as src:
@@ -586,6 +590,7 @@ def embed_series(trajectory, selection, settings, dest, charge, mult, plan):
         ):
             raise ValueError("Specify boundary NONE or periodicity and box for bare XYZ")
         chosen = indices(selection, src.n)
+        atoms = indices(force_atoms, len(src.symbols)) if force_atoms else []
         if not chosen or "times" not in src.members:
             raise ValueError("Select frames from a timed trajectory")
         dest.mkdir()
@@ -605,6 +610,25 @@ def embed_series(trajectory, selection, settings, dest, charge, mult, plan):
             d.mkdir()
             (d / "calculation.inp").write_text(body)
             (d / "time_fs").write_text(str(float(batch["times"][0])))
+            if atoms:
+                # Generate both signs from the same unmodified geometry.
+                for atom in atoms:
+                    for axis in range(3):
+                        for sign in (-1, 1):
+                            offset = np.eye(3)[axis] * sign * delta
+                            a = [
+                                Atom(
+                                    site.symbol,
+                                    site.position + offset if j == atom else site.position,
+                                )
+                                for j, site in enumerate(st.atoms, 1)
+                            ]
+                            displaced = Structure(a, st.pbc, st.lattice_vectors)
+                            sub = d / f"displace-{atom}-{'xyz'[axis]}-{sign:+d}"
+                            sub.mkdir()
+                            (sub / "calculation.inp").write_text(
+                                build(displaced, settings, charge, mult, ranks=plan.ranks)
+                            )
     with (dest / "energies.csv").open("x", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(["frame", "time_fs", "embedded_energy_Ha"])
@@ -615,6 +639,28 @@ def embed_series(trajectory, selection, settings, dest, charge, mult, plan):
                     report = read(reader)
                 if report["method"] != "EMBED" or not np.isfinite(report["total_Ha"]):
                     raise ValueError(f"No valid EMBED result at frame {i}")
+                if atoms:
+                    with Path("forces.csv").open("x", newline="") as stream:
+                        forces = csv.writer(stream)
+                        forces.writerow(
+                            ["atom", "axis", "step_A", "minus_Ha", "plus_Ha", "force_Ha_bohr"]
+                        )
+                        for atom in atoms:
+                            for axis in "xyz":
+                                energies = []
+                                for sign in (-1, 1):
+                                    with chdir(f"displace-{atom}-{axis}-{sign:+d}"):
+                                        plan.launch("calculation.inp", "calculation.out")
+                                        with QVFReader(Path("calculation.qvf")) as reader:
+                                            data = read(reader)
+                                        if data["method"] != "EMBED" or not np.isfinite(
+                                            data["total_Ha"]
+                                        ):
+                                            raise ValueError("Invalid displaced EMBED energy")
+                                        energies.append(data["total_Ha"])
+                                force = (energies[0] - energies[1]) * 0.529177210903 / (2 * delta)
+                                forces.writerow([atom, axis, delta, *energies, force])
+                                stream.flush()
                 writer.writerow([i, Path("time_fs").read_text(), report["total_Ha"]])
                 out.flush()
     return dest / "energies.csv"

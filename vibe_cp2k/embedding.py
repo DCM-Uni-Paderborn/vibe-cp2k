@@ -36,7 +36,19 @@ def pair_statistics(spins, g):
     p = p.clip(0, 1)
     p /= p.sum(axis=1, keepdims=True)
     entropy = -(p * np.log(np.where(p > 0, p, 1))).sum(axis=1)
+    # <n_i n_j> = Gamma_iijj + delta_ij <n_i>. The two off-diagonal
+    # spin blocks are transposes in the matched alpha/beta ordering.
+    density = up + down
+    if g.ndim == 5:
+        aa, ab, bb = np.einsum("siijj->sij", g)
+        pair = aa + ab + ab.T + bb
+    else:
+        pair = np.einsum("iijj->ij", g)
+    cov = pair + np.diag(density) - np.outer(density, density)
+    if not np.allclose(cov, cov.T, atol=1e-7):
+        raise ValueError("Inconsistent particle-number covariance")
     return {
+        "occupation_covariance": cov.tolist(),
         "pair_basis": "matched alpha/beta slots" if g.ndim == 5 else "active spatial orbitals",
         "probability_order": "empty, alpha, beta, double",
         "pair_probabilities": p.tolist(),

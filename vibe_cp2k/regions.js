@@ -123,6 +123,7 @@
     const q = {
       qm_charge: values.qm_charge ?? 0,
       qm_boundary: values.qm_boundary || "Manual",
+      qm_caps: values.qm_caps || "C–C only",
       qm_mult: values.qm_mult ?? 1,
       coupling: values.coupling || "NONE",
       potential: values.potential || "Water · flexible",
@@ -407,9 +408,12 @@
           );
         el("strong", right, "IMOMM boundary");
         if (scene.charges)
-          field(right, "Automatic C–C cuts · review single bonds and scales", q.qm_boundary,
+          field(right, "Automatic cuts · review single bonds and scales", q.qm_boundary,
             (s) => (q.qm_boundary = s),
             ["Manual", "Auto links", "Auto links and integer charge", "Auto links and balance charges"]);
+        if (scene.charges)
+          field(right, "H caps · single bonds only", q.qm_caps, (s) => (q.qm_caps = s),
+            ["C–C only", "From geometry · C N O S Si P"]);
         const toggle = row(right);
         for (const m of ["Atoms", "Links"])
           button(

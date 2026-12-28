@@ -1,0 +1,27 @@
+[ defaults ]
+1 2 no 1 1
+[ atomtypes ]
+H  1  1.008 0.0 A 0.18 0.05
+Na 11 22.990 1.0 A 0.25 0.10
+Cl 17 35.450 -1.0 A 0.38 0.20
+[ moleculetype ]
+QM 1
+[ atoms ]
+1 H 1 QM H1 1 0.0 1.008
+2 H 1 QM H2 2 0.0 1.008
+[ bonds ]
+1 2 5
+[ moleculetype ]
+NA 1
+[ atoms ]
+1 Na 2 NA Na 1 1.0 22.990
+[ moleculetype ]
+CL 1
+[ atoms ]
+1 Cl 3 CL Cl 1 -1.0 35.450
+[ system ]
+Hydrogen and two ions
+[ molecules ]
+QM 1
+NA 1
+CL 1

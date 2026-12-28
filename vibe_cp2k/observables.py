@@ -222,6 +222,12 @@ def lines(report, frame=0):
                 for tr in s["transitions"][:4]:
                     out.append(f"    {tr['occupied']} → {tr['virtual']}   {tr['amplitude']:+.5g}")
             continue
+        if name == "spin_orbitals":
+            for spin, block in value.items():
+                out.append(
+                    f"{spin.title()} orbitals · {len(block['occupations'])} states · {sum(block['occupations']):g} electrons"
+                )
+            continue
         if name == "mo_coefficients":
             out.append(f"MO coefficient matrix · {len(value)} AOs × {len(value[0])} orbitals")
             continue

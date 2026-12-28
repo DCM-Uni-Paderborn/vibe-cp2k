@@ -286,7 +286,11 @@ def pack(
             re.IGNORECASE,
         )
     )
-    pdos = sorted(p for p in folder.glob(project + "-*.pdos") if p.is_file() and not p.is_symlink())
+    pdos = sorted(
+        p
+        for p in folder.glob(project + "-*.pdos")
+        if p.is_file() and not p.is_symlink() and "_curve-" not in p.name
+    )
     import sys
 
     from qvf.convert import import_cp2k_pdos
@@ -303,7 +307,7 @@ def pack(
             from . import wavefunction
 
             text = log.read_text(errors="replace")
-            added.extend(attach(builder, base, text, folder))
+            added.extend(attach(builder, base, text, folder, project))
             from .observables import single
 
             if single(builder, base, body, folder, text, project):
@@ -382,7 +386,10 @@ def setup_quickstep(viewer):
     if state.cpgen_wavefunction != "Off":
         if getattr(state, "cpgen_printing", None) in ("SILENT", "LOW"):
             state.cpgen_printing = "MEDIUM"
-        if getattr(state, "cpgen_scf", None) == "LS_SCF":
+        if getattr(state, "cpgen_scf", None) == "LS_SCF" or (
+            getattr(state, "cpgen_scf", None) == "OT"
+            and (getattr(state, "cpgen_kmesh", "") or getattr(state, "cpgen_band_path", ""))
+        ):
             state.cpgen_scf = "Auto"
     state.cpgen_orbital_cubes = (
         "None"
@@ -400,7 +407,7 @@ def controls(v, html, ctrl):
     with html.Div(v_if=("scalar_source === 'Cube file'",)):
         v.VTextField(
             v_model=("scalar_cube_path", ""),
-            label="Cube file on this Mac",
+            label="Cube file",
             density="compact",
             placeholder="Path to .cube or .cub",
             clearable=True,

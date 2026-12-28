@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-0.29.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-0.30.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-0.29.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-0.30.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -48,6 +48,27 @@ The external calculation files are excluded from release archives.
 ```sh
 python integration/verify.py development --corpus /path/to/reference-root
 ```
+
+## Short workflow checks for 0.30.0
+
+* On macOS and Linux, combine a silicon mesh with disjoint paths and PDOS.
+  Check the band count and QVF mesh orbitals. Use an OH doublet for PM6,
+  xTB and DFTB to test both spin channels, density and ELF.
+* Compare SIRIUS FFT integrals with the electron count for silicon and
+  noncollinear iron. Follow [the native guide](PARTNERS.md) to build the
+  optional adapter and to run the independent MiMiC example. Check three
+  frames, restart at step 2 and compare all positions at the join.
+* Test AMBER and CHARMM boundary charges and link scales on ethane. For
+  EMBED check both signs of each displaced coordinate. Compare total and
+  spin-resolved NEGF columns and the active-space covariance of H₂.
+* Check a two-atom distance histogram across a periodic boundary using
+  different block sizes. The counts and free energies must be identical.
+* Run `integration/local_fields.py` with the local reference corpus to
+  exercise the shared QVF file picker and field preparation without
+  submitting jobs.
+
+These checks establish data flow and numerical identities on short examples.
+They do not measure production stability or the accuracy of a parametrization.
 
 ## Short workflow checks for 0.29.0
 

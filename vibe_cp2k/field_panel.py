@@ -16,7 +16,7 @@ def reset_document(state):
     reset_choices(state)
     state.series_md = False
     state.scalar_source = CURRENT
-    state.scalar_cube_path = ""
+    state.scalar_cube_path = state.scalar_qvf_path = ""
     state.scalar_cp2k_log = state.scalar_cp2k_orbitals = state.scalar_cp2k_basis = ""
     state.scalar_quantity = state.scalar_format = "Auto"
     state.scalar_axes = "From structure"
@@ -41,13 +41,87 @@ def local_engines(state):
     return available(state)
 
 
+def review(state, engines):
+    """Describe the exact input and checks shared by all three calculation routes."""
+    engine = state.calc_engine
+    periodic = bool(state.is_periodic)
+    rows = getattr(state, "section_list", None) or []
+    selected = next(
+        (r for r in rows if r.get("id") == getattr(state, "selected_section", None)), {}
+    )
+    geometry = "Periodic structure" if periodic else "Molecule"
+    if selected.get("kind") in {"trajectory", "reaction.path"}:
+        geometry += f" · frame {int(state.trajectory_frame or 0) + 1}"
+    if getattr(state, "trajectory_playing", False):
+        return False, "Pause playback to use this frame."
+    if not any(row.get("kind") == "structure" and row.get("status") != "error" for row in rows):
+        return False, "Open a structure to prepare a calculation."
+    if engine == "ORCA" and periodic:
+        return False, "The ORCA input writer requires an isolated molecule."
+    if engine not in ENGINES or engine not in engines:
+        return False, "Choose an available engine for this structure in the queue."
+    if engine == "CP2K":
+        bloch = bool(getattr(state, "cpgen_kmesh", "") or getattr(state, "cpgen_band_path", ""))
+        if (
+            getattr(state, "density_outputs", None) == "None"
+            and getattr(state, "density_wavefunction", None) == "Off"
+            and (bloch or getattr(state, "density_orbitals", None) == "None")
+        ):
+            return False, "Select at least one field or wavefunction."
+    charge = getattr(state, "calc_charge", None)
+    mult = getattr(state, "calc_multiplicity", None)
+    if charge is not None and mult is not None:
+        geometry += f" · charge {charge} · multiplicity {mult}"
+    return True, geometry
+
+
+def open_fields(viewer):
+    """QVF fields from any engine retain the geometry and cell of their own archive."""
+    from zipfile import BadZipFile
+
+    from vibeviewer.qvf import QVFError, QVFReader
+
+    state = viewer.server.state
+    reader = None
+    try:
+        path = Path(state.scalar_qvf_path or "").expanduser()
+        if path.suffix.lower() != ".qvf" or not path.is_file():
+            raise ValueError("Select an existing .qvf file")
+        reader = QVFReader(path)
+        reader.read_structure()
+        choices = []
+        for section in reader.sections:
+            row = {
+                "kind": section.kind,
+                "partial": reader.section_is_partial(section.id),
+                "supported": True,
+                "status": "ok",
+            }
+            group = field_group(row)
+            if group:
+                choices.append((group, section.id))
+        if not choices:
+            raise ValueError("No complete grid or wavefunction in this QVF")
+        host.adopt(viewer, reader)
+        reader = None
+        state.scalar_source = CURRENT
+        viewer.display.activate_section(choices[0][1])
+    except (OSError, BadZipFile, QVFError, ValueError, TypeError, RuntimeError) as exc:
+        state.status_message = f"Cannot open QVF fields: {exc}"
+    finally:
+        if reader is not None:
+            reader.close()
+
+
 def prepare(viewer):
     from .volumes import setup_quickstep
 
     state = viewer.server.state
-    if state.calc_engine not in ENGINES or state.calc_engine not in local_engines(state):
-        state.status_message = "Select an available engine for this structure."
+    ok, message = review(state, local_engines(state))
+    if not ok:
+        state.status_message = message
         return
+    state.calc_writer_preview = state.calc_orca_preview = ""
     if state.calc_engine == "CP2K":
         setup_quickstep(viewer)
     else:
@@ -82,6 +156,33 @@ def bind(viewer):
         else:
             state.vq_local_checked = False
 
+    state.scalar_qvf_path = ""
+    state.field_review = ""
+    state.field_ready = False
+    viewer.ctrl.set("open_qvf_fields")(lambda: open_fields(viewer))
+
+    @host.watch(
+        viewer,
+        "scalar_source",
+        "vq_local_engines",
+        "selected_section",
+        "section_list",
+        "calc_engine",
+        "is_periodic",
+        "trajectory_frame",
+        "trajectory_playing",
+        "calc_charge",
+        "calc_multiplicity",
+        "density_outputs",
+        "density_wavefunction",
+        "density_orbitals",
+        "cpgen_kmesh",
+        "cpgen_band_path",
+    )
+    def update_review(**kwargs):
+        if state.scalar_source == NEW:
+            state.field_ready, state.field_review = review(state, state.vq_local_engines or [])
+
     @host.watch(viewer, "orca_plot_gbw")
     def clear_matrices(**kwargs):
         if state.orca_plot_gbw != state.orca_listed_gbw:
@@ -100,11 +201,29 @@ def source_controls(v, html, ctrl):
     v.VCardTitle("Density & field plots")
     v.VSelect(
         v_model=("scalar_source", CURRENT),
-        items=("scalar_sources", [CURRENT, "Cube file", "CP2K orbitals", ORCA, NEW]),
+        items=("scalar_sources", [CURRENT, "QVF file", "Cube file", "CP2K orbitals", ORCA, NEW]),
         label="Field source",
         density="compact",
         hide_details=True,
     )
+    with html.Div(v_if=("scalar_source === 'QVF file'",), classes="mt-2"):
+        v.VTextField(
+            v_model=("scalar_qvf_path", ""),
+            label="QVF file · any engine",
+            clearable=True,
+            density="compact",
+        )
+        html.Div(
+            "Open the stored structure and fields together. No calculation is submitted.",
+            classes="text-caption",
+        )
+        v.VBtn(
+            "Open QVF fields",
+            click=ctrl.open_qvf_fields,
+            disabled=("!scalar_qvf_path",),
+            block=True,
+            size="small",
+        )
     cp2k_import_controls(v, html, ctrl)
     with html.Div(v_if=("scalar_source === 'Current calculation'",), classes="mt-2"):
         html.Div(
@@ -164,24 +283,13 @@ def calculation_controls(v, html, ctrl):
             update_modelValue="calc_engine = $event",
             density="compact",
         )
-        has_structure = "section_list.some(s => s.kind === 'structure' && s.status !== 'error')"
-        html.Div(
-            "Open a structure to prepare a calculation.",
-            v_if=("!" + has_structure,),
-            classes="text-caption",
-        )
-        html.Div(
-            "Pause playback to use this frame.",
-            v_if=("trajectory_playing",),
-            classes="text-caption",
-        )
+        html.Div("{{ field_review }}", v_if=("vq_local_checked",), classes="text-caption mb-2")
         with html.Div(v_if=("calc_engine === 'CP2K'",)):
             v.VSelect(
                 v_model=("density_wavefunction", "Occupied + 3 virtual"),
                 items=("density_wavefunction_choices", list(WAVEFUNCTIONS)),
                 label="QVF wavefunction · Γ or k points",
                 density="compact",
-                disabled=("!!cpgen_band_path",),
             )
             html.Div(
                 "Evaluate orbitals and densities for molecules, wires, slabs and crystals. Weighted meshes require MO_KP. Use one mesh point along each open axis.",
@@ -189,7 +297,7 @@ def calculation_controls(v, html, ctrl):
             )
             v.VSelect(
                 v_model=("density_outputs", "None"),
-                items=("density_choices", [x for x in OUTPUTS if x != "PDOS"]),
+                items=("density_choices", list(OUTPUTS)),
                 label="Quickstep grids and PDOS",
                 density="compact",
             )
@@ -202,7 +310,7 @@ def calculation_controls(v, html, ctrl):
                 disabled=("!!cpgen_kmesh || !!cpgen_band_path",),
             )
             html.Div(
-                "For k points use QVF wavefunctions. Orbital cubes need Γ. Clear the band path to export orbitals.",
+                "For k points use QVF wavefunctions. Orbital cubes need Γ. A band path can share a QVF with the mesh orbitals.",
                 v_if=("!!cpgen_kmesh || !!cpgen_band_path",),
                 classes="text-caption",
             )
@@ -220,29 +328,13 @@ def calculation_controls(v, html, ctrl):
             v_if=("calc_engine === 'ORCA' && !is_periodic",),
             classes="text-caption",
         )
-        html.Div(
-            "The ORCA input writer requires an isolated molecule.",
-            v_if=("calc_engine === 'ORCA' && is_periodic",),
-            classes="text-caption",
-        )
-        html.Div("Checking local programs…", v_if=("!vq_local_checked",), classes="text-caption")
-        html.Div(
-            "{{ calc_engine }} is unavailable for this selection. Check the local vq program and version.",
-            v_if=(
-                "vq_local_checked && field_engines.includes(calc_engine) && !vq_local_engines.includes(calc_engine) && !(calc_engine === 'ORCA' && is_periodic)",
-            ),
-            classes="text-caption",
-        )
+        html.Div("Checking queue programs…", v_if=("!vq_local_checked",), classes="text-caption")
         v.VBtn(
             "Review calculation",
             click=ctrl.prepare_fields,
             block=True,
             size="small",
-            disabled=(
-                "!vq_local_checked || trajectory_playing || !"
-                + has_structure
-                + " || !field_engines.includes(calc_engine) || !vq_local_engines.includes(calc_engine) || (calc_engine === 'CP2K' && density_outputs === 'None' && (((density_orbitals === 'None' || !!cpgen_kmesh) && density_wavefunction === 'Off') || !!cpgen_band_path))",
-            ),
+            disabled=("!vq_local_checked || !field_ready",),
         )
 
 

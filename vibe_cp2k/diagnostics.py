@@ -203,8 +203,41 @@ def installation():
         "sirius": select(sirius, "sirius"),
         "libtorch": select(runtime.TORCH, "libtorch"),
         "deepmd": select(runtime.TORCH, "deepmd"),
+        "tblite": select(runtime.companion("tblite"), "tblite"),
+        "mimic": select(runtime.companion("mimic"), "mimic"),
     }
-    cp2k.update(builds=builds, routes=routes)
+    from .coupling import partners
+    from .pw_fields import adapter
+
+    driver, gromacs = partners()
+    configured = adapter()
+    optional = {
+        "tblite": "CP2K_TBLITE_EXECUTABLE",
+        "mimic": "CP2K_MIMIC_EXECUTABLE",
+        "sirius": "CP2K_SIRIUS_EXECUTABLE",
+        "libtorch": "CP2K_TORCH_EXECUTABLE",
+        "deepmd": "CP2K_TORCH_EXECUTABLE",
+        "mo_kp_spinors": "CP2K_SPINOR_EXECUTABLE",
+    }
+    missing = {k: key for k, key in optional.items() if not routes.get(k)}
+    if not configured:
+        missing["sirius_fields"] = "CP2K_SIRIUS_FIELDS"
+    for name, file, key in (
+        ("driver", driver, "MIMIC_DRIVER"),
+        ("gromacs", gromacs, "MIMIC_GROMACS"),
+    ):
+        if not (file.is_absolute() and file.is_file() and os.access(file, os.X_OK)):
+            missing[name] = key
+    cp2k.update(
+        builds=builds,
+        routes=routes,
+        optional_setup=missing,
+        sirius_adapter=str(configured) if configured else None,
+        mimic_programs={"driver": str(driver), "gromacs": str(gromacs)},
+        coupled_md_configured=bool(
+            routes["mimic"] and cp2k.get("mimic_partners") and cp2k["mpi_launcher"]
+        ),
+    )
     report["cp2k"] = cp2k
     report["desktop_ready"] = (
         all(report["features"].values())

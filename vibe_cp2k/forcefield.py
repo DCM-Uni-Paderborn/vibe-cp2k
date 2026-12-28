@@ -158,7 +158,30 @@ def _link_scales(values, correction):
     return np.clip(1 + np.divide(change, q, out=np.zeros_like(q), where=q != 0), 0, 1)
 
 
-def resolve_boundary(o, symbols, qm, bonds, charges, total):
+def cap_factor(pair, symbols, xyz, cell, axes):
+    """Initial IMOMM geometry for a user-reviewed single bond, distances in Å."""
+    import numpy as np
+
+    from .dynamics import image
+
+    i, j = pair
+    a, b = symbols[i - 1], symbols[j - 1]
+    # Approximate target X-H distances, used only to set the initial scale.
+    target = {"C": 1.09, "N": 1.01, "O": 0.97, "S": 1.34, "Si": 1.48, "P": 1.42}
+    radius = {"C": 0.76, "N": 0.71, "O": 0.66, "S": 1.05, "Si": 1.11, "P": 1.07}
+    if a not in target or b not in target or xyz is None:
+        raise ValueError(f"Provide an explicit cap for link {i}–{j}")
+    vector = np.asarray(xyz[i - 1]) - xyz[j - 1]
+    if axes == "XYZ":
+        vector = image(vector[None], cell, np.ones(3, bool))[0]
+    distance = np.linalg.norm(vector)
+    ideal = radius[a] + radius[b]
+    if not max(target[a], ideal * 0.94) < distance < ideal * 1.16:
+        raise ValueError(f"Review short or stretched link {i}–{j} before capping")
+    return distance / target[a]
+
+
+def resolve_boundary(o, symbols, qm, bonds, charges, total, xyz=None, cell=None, axes="NONE"):
     """Resolve the actual topology before generating the QM basis and electron count."""
     from .subsystems import cuts
 
@@ -166,6 +189,7 @@ def resolve_boundary(o, symbols, qm, bonds, charges, total):
     selected = math.fsum(charges[i - 1] for i in q)
     if o.qm_boundary != "Manual":
         missing = []
+        factors = {}
         explicit = cuts(o.qm_links, q, len(symbols))
         keep = {(i, j) for i, j, *_ in explicit}
         for a, b in bonds:
@@ -176,7 +200,10 @@ def resolve_boundary(o, symbols, qm, bonds, charges, total):
                 i, j = j, i
             if (i, j) in keep:
                 continue
-            if symbols[i - 1] != "C" or symbols[j - 1] != "C":
+            factors[i, j] = 1.38
+            if getattr(o, "qm_caps", "C–C only").startswith("From geometry"):
+                factors[i, j] = cap_factor((i, j), symbols, xyz, cell, axes)
+            elif symbols[i - 1] != "C" or symbols[j - 1] != "C":
                 raise ValueError(
                     f"Check bond {i}–{j}. Specify cap and alpha for non-C–C cuts or move the boundary."
                 )
@@ -197,7 +224,7 @@ def resolve_boundary(o, symbols, qm, bonds, charges, total):
             )
             scales = _link_scales([charges[j - 1] for i, j in missing], delta)
         rows = [
-            f"{i} {j} 1.38 H {factor:.15g} 1"
+            f"{i} {j} {factors[i, j]:.12g} H {factor:.15g} 1"
             for (i, j), factor in zip(missing, scales, strict=True)
         ]
         o.qm_links = "\n".join([o.qm_links, *rows]).strip()
@@ -208,14 +235,16 @@ def resolve_boundary(o, symbols, qm, bonds, charges, total):
         f"# QM + MM charge: FIST {classical:.10g}, embedding {embedding:.10g}, system {total}\n"
     )
     if actual and o.qm_boundary != "Manual":
-        o.boundary_summary += "# Review generated C-C cuts for single bonds, H caps, IMOMM alpha 1.38 and charge scales.\n"
+        o.boundary_summary += (
+            "# Review generated cuts for single bonds, H caps, IMOMM alpha and charge scales.\n"
+        )
 
 
 def charmm(o, symbols, axes, charge, xyz, cell, qm=()):
     """Use a CHARMM PSF for connectivity and atom types. Keep coordinates in the host."""
     fmt, paths, types, charges, bonds = psf_topology(o, symbols, axes, charge, xyz, cell)
     if qm:
-        resolve_boundary(o, symbols, qm, bonds, charges, charge)
+        resolve_boundary(o, symbols, qm, bonds, charges, charge, xyz, cell, axes)
     topo = f"CONN_FILE_FORMAT {fmt}\nCONN_FILE_NAME " + paths[0]
     params = section("FORCEFIELD", "PARMTYPE CHM", "PARM_FILE_NAME " + paths[1])
     ewald = (

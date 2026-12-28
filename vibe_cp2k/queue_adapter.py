@@ -96,6 +96,12 @@ def collect(inp, log, *, density=False):
         return
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", project):
         raise ValueError("Use simple project names for automatic QVF conversion")
+    if run == "MIMIC":
+        from . import coupling
+
+        if params := coupling.settings(body):
+            coupling.convert(log, params)
+        return
     if run in ("BSSE", "NEGF", "MC", "TMC", "TAMC"):
         from .run_results import convert
 

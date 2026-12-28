@@ -405,10 +405,11 @@ def setup(text, o, symbols, xyz, axes, charge, mult, ranks):
             or o.electronic != "GPW"
             or o.kmesh
             or mult != 1
-            or o.spin == "UKS"
             or o.scf not in ("Auto", "Diagonalization", "Smearing")
         ):
-            raise ValueError("Use a periodic spin-paired GPW cell, Γ and diagonalization for NEGF")
+            raise ValueError(
+                "Use a periodic GPW cell with multiplicity 1, Γ and diagonalization for NEGF"
+            )
         scf = select(select(force, "DFT"), "SCF")
         scf.children = [
             c for c in scf.children if not isinstance(c, str) or not re.match(r"ADDED_MOS\b", c)
@@ -441,7 +442,12 @@ def setup(text, o, symbols, xyz, axes, charge, mult, ranks):
     elif o.run == "MIMIC":
         if axes != "NONE" or o.electronic != "GPW":
             raise ValueError("Choose isolated GPW for the MiMiC QM client")
-        root.children.insert(0, "# MiMiC QM client. Launch with the matching MCL server.")
+        if o.mimic_mode == "CP2K + GROMACS":
+            from .coupling import MARKER
+
+            root.children.insert(0, f"{MARKER}{o.mimic_steps} {o.mimic_dt:.14g}")
+        else:
+            root.children.insert(0, "# MiMiC QM client. Launch with the matching MCL server.")
     return "\n".join(root.lines()) + "\n"
 
 

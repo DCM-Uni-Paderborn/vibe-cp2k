@@ -56,9 +56,30 @@ def counterpoise(text):
 
 def transport(folder, project, log):
     hits = re.findall(r"NEGF\|\s+Electric current \(A\)\s+(\S+)", log)
+    spins = re.findall(r"NEGF\|\s+(Alpha|Beta)-spin electric current \(A\)\s+(\S+)", log)
+    if spins:
+        if hits or [s for s, _ in spins] != ["Alpha", "Beta"]:
+            raise ValueError("Incomplete NEGF spin current")
+        currents = [float(v) for _, v in spins]
+        hits = [sum(currents)]
     if len(hits) != 1 or not np.isfinite(float(hits[0])) or "NEGF run converged" not in log:
         raise ValueError("Missing converged two-contact NEGF result")
     data = {"method": "NEGF", "current_A": float(hits[0])}
+    if spins:
+        data["spin_current_A"] = currents
+    contacts = re.findall(
+        r"NEGF\|\s+Fermi level at (\S+) Kelvin \(a\.u\.\):\s+(\S+)\s+(?:NEGF\|[^\n]*\n[ \t]*){0,3}NEGF\|\s+Electro-chemical potential .*?:\s+(\S+)",
+        log,
+    )
+    if len(contacts) >= 2:
+        t, ef, mu = np.array(contacts[-2:], float).T
+        if not np.isfinite([t, ef, mu]).all():
+            raise ValueError("Invalid contact levels")
+        data.update(
+            contact_temperatures_K=t.tolist(),
+            contact_fermi_Ha=ef.tolist(),
+            contact_mu_Ha=mu.tolist(),
+        )
     for ext, key in (("trans", "transmission_G0"), ("dos", "scattering_DOS")):
         files = list(
             folder.glob(project + ("-transm-*." if ext == "trans" else "-device-*.") + ext)
@@ -68,13 +89,17 @@ def transport(folder, project, log):
         x = np.loadtxt(files[0], ndmin=2)
         if (
             len(x) < 2
-            or x.shape[1] != 2
+            or x.shape[1] != (4 if spins else 2)
             or not np.isfinite(x).all()
             or np.any(np.diff(x[:, 0]) <= 0)
         ):
             raise ValueError("Invalid NEGF table")
         if "grid_eV" in data and not np.array_equal(data["grid_eV"], x[:, 0]):
             raise ValueError("NEGF energy grids differ")
+        if spins:
+            if not np.allclose(x[:, 1], x[:, 2:].sum(axis=1), rtol=1.0e-7, atol=1.0e-11):
+                raise ValueError("NEGF total and spin components disagree")
+            data["spin_" + key] = x[:, 2:].T.tolist()
         data.update(grid_eV=x[:, 0].tolist())
         data[key] = x[:, 1].tolist()
     return data
@@ -166,7 +191,7 @@ def coordinates(path, symbols, tempered):
             raise ValueError("Unmatched MC energies")
 
 
-def save(b, report, symbols, xyz, box, pbc, target):
+def save(b, report, symbols, xyz, box, pbc, target, *, attached=False):
     if os.path.lexists(target):
         return
     atoms = [
@@ -174,7 +199,8 @@ def save(b, report, symbols, xyz, box, pbc, target):
         for s, r in zip(symbols, xyz, strict=True)
     ]
     b.add_json("structure", "structure", "structure", structure_payload(atoms, pbc, box))
-    attach(b, report)
+    if not attached:
+        attach(b, report)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         path = Path(tmp) / "run.qvf"
         b.write(path)
@@ -208,11 +234,15 @@ def convert(run, body, log, project):
                 section_extra={
                     "label": "NEGF · scattering region",
                     "structure_ref": "structure",
-                    "n_spin": 1,
+                    "n_spin": 2 if "spin_current_A" in report else 1,
                 },
             )
             b.add_binary(
-                "dos_total", "dos.total", "dos", np.array([report["scattering_DOS"]]), "float64"
+                "dos_total",
+                "dos.total",
+                "dos",
+                np.array(report.get("spin_scattering_DOS", [report["scattering_DOS"]])),
+                "float64",
             )
         save(b, report, symbols, xyz, box, pbc, log.with_suffix(".qvf"))
         return

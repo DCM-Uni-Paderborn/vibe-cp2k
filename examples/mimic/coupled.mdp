@@ -1,0 +1,12 @@
+integrator = mimic
+mimic-grps = Quantum
+dt = 0.0001
+nsteps = 10
+cutoff-scheme = Verlet
+nstlist = 10
+rlist = 1.0
+rcoulomb = 1.0
+rvdw = 1.0
+coulombtype = Cut-off
+constraints = none
+pbc = xyz

@@ -18,6 +18,23 @@ from vibe_cp2k.subsystems import links
 
 
 class MethodResults(unittest.TestCase):
+    def test_spin_transport(self):
+        from vibe_cp2k.run_results import transport
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            log = "NEGF run converged\nNEGF| Alpha-spin electric current (A) 1e-8\nNEGF| Beta-spin electric current (A) -2e-8\n"
+            for name in ("test-transm-1.trans", "test-device-1.dos"):
+                (folder / name).write_text("0 3 1 2\n1 2 1 1\n")
+            data = transport(folder, "test", log)
+            self.assertEqual(data["current_A"], -1e-8)
+            self.assertEqual(data["spin_transmission_G0"], [[1, 1], [2, 1]])
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                transport(folder, "test", log.split("NEGF| Beta")[0])
+            (folder / name).write_text("0 3 2 2\n1 2 1 1\n")
+            with self.assertRaisesRegex(ValueError, "disagree"):
+                transport(folder, "test", log)
+
     def test_orbital_probabilities(self):
         from vibe_cp2k.embedding import pair_statistics
 

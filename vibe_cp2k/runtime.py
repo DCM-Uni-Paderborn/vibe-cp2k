@@ -101,15 +101,36 @@ def sirius_engine():
     return SIRIUS.absolute() if SIRIUS.is_file() and os.access(SIRIUS, os.X_OK) else ENGINE
 
 
+def companion(feature):
+    """Use a configured companion, a matching installation prefix or the primary build."""
+    key = "CP2K_" + feature.upper() + "_EXECUTABLE"
+    if value := os.environ.get(key):
+        return Path(shutil.which(value) or value).expanduser().absolute()
+    roots = []
+    if root := os.environ.get("CP2K_ROOT"):
+        roots.append(Path(root).expanduser().absolute())
+    if LOCAL and ENGINE == SUITE / "bin/cp2k" and not os.environ.get("CP2K_EXECUTABLE"):
+        roots.append(SUITE)
+    for root in roots:
+        for folder in (root / "libexec" / f"cp2k-{feature}", root / f"cpu-{feature}"):
+            binary = folder / "cp2k.psmp"
+            if binary.is_file() and os.access(binary, os.X_OK):
+                return binary
+    return ENGINE
+
+
 def engine(inp):
     text = input_text(inp)
     if re.search(r"(?im)^\s*RUN_TYPE\s+MIMIC\b", text):
-        companion = SUITE / "libexec/cp2k-mimic/cp2k.psmp"
-        if os.environ.get("CP2K_MIMIC_EXECUTABLE"):
-            return Path(os.environ["CP2K_MIMIC_EXECUTABLE"]).expanduser().absolute()
-        if LOCAL and not os.environ.get("CP2K_EXECUTABLE") and companion.is_file():
-            return companion
-        return ENGINE
+        return companion("mimic")
+    if re.search(r"(?im)^\s*(?:GFN_TYPE[ \t]+TBLITE|&TBLITE)\b", text):
+        candidate = companion("tblite")
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            raise ValueError("Check CP2K_TBLITE_EXECUTABLE")
+        version = subprocess.check_output([str(candidate), "--version"], text=True, timeout=15)
+        if not re.search(r"(?im)^\s*cp2kflags:.*\btblite\b", version):
+            raise ValueError("Select a CP2K build with TBLite via CP2K_TBLITE_EXECUTABLE")
+        return candidate
     if (
         re.search(r"(?im)^[ \t]*SPINORS[ \t]+(?:T|TRUE|ON|YES|1)\b", text)
         and re.search(r"(?im)^\s*&MO_KP\b", text)
@@ -235,6 +256,10 @@ class Plan:
             Path(sys.executable).with_name("vibe-cp2k-runner"),
         ):
             raise ValueError("Register vibe-cp2k-runner or the suite's local CP2K launcher in vq")
+        from . import coupling
+
+        if coupling.settings(input_text(Path(directory) / "calculation.inp")):
+            coupling.check(directory, self.ranks, self.threads)
         preflight(directory)
         return queue.submit(
             Submission(
@@ -292,6 +317,10 @@ class Plan:
 
         text = input_text(inp)
         cmd = [str(engine(inp)), "-i", inp, "-o", out]
+        from . import pw_fields
+
+        if pw_fields.DIRECTIVE in text:
+            cmd = pw_fields.command(cmd)
         if mode := layout(text):
             cmd = [
                 sys.executable,
@@ -308,7 +337,16 @@ class Plan:
         mimic = bool(re.search(r"(?im)^\s*RUN_TYPE\s+MIMIC\b", text))
         if (mimic_replay or mimic_server) and not mimic:
             raise ValueError("Select RUN_TYPE MIMIC for a MiMiC partner")
-        if mimic:
+        from . import coupling
+
+        params = coupling.settings(text)
+        if params:
+            if mimic_server or mimic_replay:
+                raise ValueError("Select just one MiMiC driver")
+            env.pop("MCL_COMM_MODE", None)
+            env["GMX_MAXBACKUP"] = "0"
+            cmd = coupling.launch(cmd, MPI, self, params)
+        elif mimic:
             from .runs import mimic_command
 
             cmd = mimic_command(cmd, env, MPI, self.ranks, mimic_server, server_ranks, mimic_replay)
@@ -348,6 +386,8 @@ def capabilities():
     """Probe the selected engine and its actual XML schema, including local extensions."""
     import shutil
 
+    from . import coupling
+    from .pw_fields import adapter
     from .schema import catalog
 
     version = subprocess.check_output(
@@ -392,6 +432,8 @@ def capabilities():
         else None,
         "spinor_export": "FORCE_EVAL/DFT/PRINT/MO_KP/SPINORS" in paths,
         "sirius": sirius,
+        "mimic_partners": coupling.ready(),
+        "sirius_fields": sirius and adapter() is not None,
         "site_moments": sirius and "FORCE_EVAL/PW_DFT/SITE_MOMENT" in paths,
         "soc_data": (DATA / "GTH_SOC_POTENTIALS").is_file(),
     }
@@ -712,6 +754,13 @@ def main():
         metavar="TRAJECTORY",
         help="Recompute selected QVF or CP2K XYZ frames with EMBED ENERGY",
     )
+    parser.add_argument(
+        "--embed-forces",
+        default="",
+        metavar="ATOMS",
+        help="Central differences for selected 1-based atoms (6 extra ENERGY jobs per atom and frame)",
+    )
+    parser.add_argument("--displacement", type=float, default=0.005, help="EMBED displacement in Å")
     parser.add_argument("--frames", help="1-based frame numbers and ranges for --embed-series")
     parser.add_argument(
         "--optical", type=Path, help="BSE/TDDFPT oscillator strength density from QVF"
@@ -758,10 +807,12 @@ def main():
                     args.charge,
                     args.multiplicity,
                     Plan(args.mpi, args.omp),
+                    force_atoms=args.embed_forces,
+                    delta=args.displacement,
                 )
             )
             return
-        if args.frames:
+        if args.frames or args.embed_forces:
             raise ValueError("--frames requires --embed-series")
         if args.archive_job:
             from .provenance import archive_job

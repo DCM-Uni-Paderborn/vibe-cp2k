@@ -119,6 +119,62 @@ def atom_mask(s, value):
     return keep
 
 
+def distance_profile(batches, pbc, atoms, interval, bins, kelvin):
+    """Relative -RT ln P(r) for equal-weight equilibrium samples in equal-width bins."""
+    from .dynamics import image
+
+    if (
+        not isinstance(atoms, (tuple, list))
+        or len(atoms) != 2
+        or any(type(a) is not int or a <= 0 for a in atoms)
+        or atoms[0] == atoms[1]
+    ):
+        raise ValueError("Choose two distinct atom numbers (1-based)")
+    if (
+        type(bins) is not int
+        or not 2 <= bins <= 100000
+        or not isinstance(interval, (tuple, list))
+        or len(interval) != 2
+        or any(type(x) not in (int, float) or not np.isfinite(x) for x in (*interval, kelvin))
+        or not 0 <= interval[0] < interval[1]
+        or kelvin <= 0
+    ):
+        raise ValueError("Check distance interval, bin count and temperature")
+    edges = np.linspace(*interval, bins + 1)
+    counts = np.zeros(bins, dtype=np.int64)
+    total = 0
+    a, b = (i - 1 for i in atoms)
+    for batch in batches:
+        xyz = batch["coords"]
+        if max(a, b) >= xyz.shape[1]:
+            raise ValueError("Atom number exceeds trajectory size")
+        delta = xyz[:, a] - xyz[:, b]
+        if any(pbc):
+            if batch.get("lattice") is None:
+                raise ValueError("Missing periodic cell")
+            for j, cell in enumerate(batch["lattice"]):
+                if not np.isfinite(cell).all() or abs(np.linalg.det(cell)) < 1e-12:
+                    raise ValueError("Invalid periodic cell")
+                delta[j : j + 1] = image(delta[j : j + 1], cell, pbc)
+        distance = np.linalg.norm(delta, axis=1)
+        if not np.isfinite(distance).all():
+            raise ValueError("Invalid distance")
+        total += len(distance)
+        counts += np.histogram(distance, bins=edges)[0]
+    if not counts.any():
+        raise ValueError("No distances in the selected range")
+    scale = 0.00831446261815324 * kelvin
+    peak = counts.max()
+    return {
+        "atoms": list(atoms),
+        "temperature_K": kelvin,
+        "frames": total,
+        "distance_A": ((edges[1:] + edges[:-1]) / 2).tolist(),
+        "counts": counts.tolist(),
+        "free_energy_kJ_mol": [float(scale * np.log(peak / n)) if n else None for n in counts],
+    }
+
+
 def analyze(
     reader,
     kind="series",
@@ -133,6 +189,9 @@ def analyze(
     auto=False,
     molecules="",
     masses=None,
+    atoms=None,
+    interval=(0, 5),
+    kelvin=300,
 ):
     if not reader or not reader.has_section("trajectory"):
         raise ValueError("Open a QVF trajectory")
@@ -165,6 +224,8 @@ def analyze(
     if c is not None:
         c = c[window]
 
+    if kind == "distance":
+        return distance_profile([{"coords": x, "lattice": c}], pbc, atoms, interval, bins, kelvin)
     ids = groups(molecules, len(s)) if molecules.strip() else None
 
     first = atom_mask(s, species)

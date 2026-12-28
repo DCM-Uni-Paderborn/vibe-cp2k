@@ -122,7 +122,7 @@ def bands(text):
     }, data
 
 
-def attach(builder, base, log, folder=None):
+def attach(builder, base, log, folder=None, project="calculation"):
     import sys
 
     added = []
@@ -229,6 +229,21 @@ def attach(builder, base, log, folder=None):
             )
             added.append("uvvis")
 
+    mesh = None
+
+    @attempt
+    def curves():
+        nonlocal mesh
+        from .spectra import mesh_dos
+
+        if (
+            folder
+            and (folder / f"{project}-curve-1.dos").is_file()
+            and any(folder.glob(f"{project}-*_curve-1.pdos"))
+        ):
+            mesh = mesh_dos(builder, folder, project, props)
+            added.extend(("dos_total", "dos_projected"))
+
     @attempt
     def dispersion():
         paths = [
@@ -237,6 +252,10 @@ def attach(builder, base, log, folder=None):
         if len(paths) != 1:
             return
         path, values = bands(paths[0].read_text())
+        if mesh:
+            if mesh[1] != path["n_spin"]:
+                raise ValueError("Band and mesh spin counts disagree")
+            path["fermi"] = mesh[0]
         builder.add_json(
             "bands", "bands", "kpath", path, section_extra=props | {"label": "CP2K band path (eV)"}
         )

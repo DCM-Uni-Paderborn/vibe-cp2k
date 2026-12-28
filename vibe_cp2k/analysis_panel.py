@@ -25,6 +25,8 @@ MODES = [
     "Optical spectrum",
     "NEGF transmission",
     "Active pair entropy",
+    "Active covariance",
+    "Distance free energy",
 ]
 DEFAULTS = {
     "stream": False,
@@ -58,6 +60,11 @@ DEFAULTS = {
     "shape": "Gaussian",
     "fwhm": 0.25,
     "polarization": "Average",
+    "transport": "Total",
+    "slot": 1,
+    "pair_ids": "1 2",
+    "range": "0 5 50",
+    "kelvin": 300,
 }
 
 
@@ -161,9 +168,30 @@ def controls(v, html, ctrl):
             v.VTextField(
                 label="FWHM (eV)", v_model=("cp_plot_fwhm",), type="number", density="compact"
             )
+        v.VSelect(
+            v_if="cp_plot_mode === 'NEGF transmission'",
+            label="Spin channel",
+            items=("cp_plot_channels", ["Total", "Alpha", "Beta"]),
+            v_model=("cp_plot_transport",),
+            density="compact",
+        )
+        v.VTextField(
+            v_if="cp_plot_mode === 'Active covariance'",
+            label="Active orbital slot (1-based)",
+            v_model=("cp_plot_slot",),
+            type="number",
+            density="compact",
+        )
+        with html.Div(v_if="cp_plot_mode === 'Distance free energy'"):
+            for name, label in (
+                ("pair_ids", "Two atom IDs (1-based)"),
+                ("range", "Min and max (Å), bins"),
+                ("kelvin", "Temperature (K)"),
+            ):
+                v.VTextField(label=label, v_model=("cp_plot_" + name,), density="compact")
         with html.Div(
             classes="d-flex ga-2",
-            v_if="!['Optical spectrum','NEGF transmission','Spin projection','Active pair entropy'].includes(cp_plot_mode)",
+            v_if="!['Optical spectrum','NEGF transmission','Spin projection','Active pair entropy','Active covariance'].includes(cp_plot_mode)",
         ):
             for name, label in (("first", "First frame (1-based)"), ("last", "Last (blank = end)")):
                 v.VTextField(
@@ -171,7 +199,7 @@ def controls(v, html, ctrl):
                 )
         with html.Div(
             classes="d-flex ga-2",
-            v_if="!['Optical spectrum','NEGF transmission','Spin projection','Active pair entropy','History'].includes(cp_plot_mode)",
+            v_if="!['Optical spectrum','NEGF transmission','Spin projection','Active pair entropy','Active covariance','History','Distance free energy'].includes(cp_plot_mode)",
         ):
             v.VTextField(
                 label="Element, atom IDs or *", v_model=("cp_plot_element",), density="compact"
@@ -431,7 +459,12 @@ def bind(viewer):
             reset()
             reader = session.get("reader")
             mode = state.cp_plot_mode
-            if mode in ("Optical spectrum", "NEGF transmission", "Active pair entropy"):
+            if mode in (
+                "Optical spectrum",
+                "NEGF transmission",
+                "Active pair entropy",
+                "Active covariance",
+            ):
                 from .excitations import optical
                 from .observables import read as records
 
@@ -439,10 +472,22 @@ def bind(viewer):
                 if mode == "NEGF transmission":
                     if data.get("method") != "NEGF":
                         raise ValueError("Select a converged two-contact NEGF result")
+                    channel = state.cp_plot_transport
+                    trans, current = data["transmission_G0"], data["current_A"]
+                    if channel != "Total":
+                        if "spin_current_A" not in data:
+                            raise ValueError("Select Total for spin-restricted data")
+                        index = ["Alpha", "Beta"].index(channel)
+                        trans = data["spin_transmission_G0"][index]
+                        current = data["spin_current_A"][index]
                     state.cp_plot_image = curve(
-                        data["grid_eV"], data["transmission_G0"], "Transmission (G₀) · energy (eV)"
+                        data["grid_eV"], trans, "Transmission (G₀) · energy (eV)"
                     )
-                    state.cp_plot_message = f"Electric current {data['current_A']:.6g} A"
+                    state.cp_plot_message = f"{channel} current {current:.6g} A"
+                    if "contact_mu_Ha" in data:
+                        state.cp_plot_message += " · μ (Ha) " + " / ".join(
+                            f"{v:.7g}" for v in data["contact_mu_Ha"]
+                        )
                 elif mode == "Optical spectrum":
                     result = optical(
                         data,
@@ -456,6 +501,21 @@ def bind(viewer):
                         "Oscillator strength / eV · energy (eV)",
                     )
                     state.cp_plot_message = f"Sum of printed strengths · {result['sum_f']:.5g}"
+                elif mode == "Active covariance":
+                    matrix = data.get("occupation_covariance")
+                    if not matrix:
+                        raise ValueError("Open an active-space result with occupation covariance")
+                    if "step" in data:
+                        matrix = matrix[int(state.trajectory_frame or 0)]
+                    slot = int(state.cp_plot_slot)
+                    if not matrix or not 1 <= slot <= len(matrix):
+                        raise ValueError("Select a valid active slot for this frame")
+                    state.cp_plot_image = curve(
+                        np.arange(1, len(matrix) + 1),
+                        matrix[slot - 1],
+                        f"Cov(n{slot}, nj) · active orbital j",
+                    )
+                    state.cp_plot_message = "Occupation covariance in the active input basis"
                 else:
                     y = data.get("pair_entropy_nats")
                     if not y:
@@ -511,6 +571,22 @@ def bind(viewer):
                 session["follow"] = mode
                 run = partial(analyze, reader)
             msg = ""
+            if mode == "Distance free energy":
+                lower, upper, bins = state.cp_plot_range.split()
+                result = run(
+                    kind="distance",
+                    start=first,
+                    stop=last,
+                    atoms=list(map(int, state.cp_plot_pair_ids.split())),
+                    interval=(float(lower), float(upper)),
+                    bins=int(bins),
+                    kelvin=float(state.cp_plot_kelvin),
+                )
+                state.cp_plot_image = curve(
+                    result["distance_A"], result["free_energy_kJ_mol"], "ΔF (kJ/mol) · distance (Å)"
+                )
+                state.cp_plot_message = f"{sum(result['counts'])}/{result['frames']} samples · −RT ln P(r) · unbiased equilibrium only"
+                return
             if mode == "History" and streaming:
                 key = state.cp_plot_observable
                 result = run("series", observable=key, start=first, stop=last)
@@ -609,7 +685,7 @@ def bind(viewer):
 
     @host.watch(viewer, "trajectory_frame")
     def moved(**kwargs):
-        if state.cp_plot_mode == "Active pair entropy":
+        if state.cp_plot_mode in ("Active pair entropy", "Active covariance"):
             plot()
             return
         reader = getattr(viewer, "reader", None)

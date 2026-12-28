@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibe-cp2k"
-version = "0.29.0"
+version = "0.30.0"
 description = "Optional CP2K editor, parallel launches and electronic fields for Vibyverse"
 requires-python = ">=3.12"
 readme = "README.md"
@@ -60,4 +60,4 @@ packages = ["vibe_cp2k"]
 line-length = 100
 
 [tool.setuptools.package-data]
-vibe_cp2k = ["editor.js", "studio.js", "regions.js", "sketch_panel.js", "upload.js"]
+vibe_cp2k = ["coupled_md.f90","sirius_fields.c", "editor.js", "studio.js", "regions.js", "sketch_panel.js", "upload.js"]

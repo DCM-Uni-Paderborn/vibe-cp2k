@@ -69,28 +69,32 @@ def attach_fields(builder, base, folder, body, text, report, mode):
 
     st = base.read_structure()
     symbols = [a.symbol for a in st.atoms]
-    c = np.array(report.get("mo_coefficients", []), float)
-    occ = np.asarray(report.get("occupations", []))
-    n = len(occ)
+    channels = report.get("spin_orbitals") or {"restricted": report}
+    n = len(report.get("ao_labels", []))
     nel = re.findall(r"(?m)^\s*Number of electrons:\s+(\d+)\s*$", text)
     if (
         mode not in (*NDDO, *XTB, "DFTB")
         or any(st.pbc)
         or not n
-        or c.shape != (n, n)
-        or not np.isfinite(c).all()
-        or not np.isfinite(occ).all()
-        or not np.all((occ >= 0) & (occ <= 2))
-        or len(nel) != 1
-        or abs(sum(occ) - int(nel[0])) > 1.0e-5
+        or len(nel) != len(channels)
         or text.count("PROGRAM ENDED AT") != 1
         or "SCF run NOT converged" in text
         or "[ABORT]" in text
         or base.has_section("wf")
     ):
-        raise ValueError(
-            "Spatial fields need one complete isolated closed-shell MO table and matching electron count"
-        )
+        raise ValueError("Spatial fields need one complete isolated MO table for each spin")
+    for block, total in zip(channels.values(), nel, strict=True):
+        c = np.asarray(block["mo_coefficients"])
+        occ = np.asarray(block["occupations"])
+        if (
+            c.shape != (n, n)
+            or occ.shape != (n,)
+            or not np.isfinite(c).all()
+            or not np.isfinite(block["orbital_energies_Ha"]).all()
+            or not np.all((occ >= 0) & (occ <= 2 / len(channels)))
+            or abs(occ.sum() - int(total)) > 1.0e-5
+        ):
+            raise ValueError("MO table or spin electron count mismatch")
     if mode == "DFTB":
         fitted = [
             s.strip()[len(_PREFIX) :] for s in body.splitlines() if s.strip().startswith(_PREFIX)
@@ -131,9 +135,29 @@ def attach_fields(builder, base, folder, body, text, report, mode):
         np.zeros(3),
     )
     metric = cross_overlap(basis, basis).real
-    coeff, label = _transform(c, metric, mode)
-    if not np.allclose(coeff.T @ metric @ coeff, np.eye(n), rtol=0, atol=3.0e-4):
-        raise ValueError("Reconstructed orbitals are not normalized")
+    matrices = {}
+    meta = {
+        "n_ao": n,
+        "spin": "unrestricted" if len(channels) == 2 else "restricted",
+        "orbital_kind": "custom",
+        "occupation_semantics": "electron_occupation",
+        "x_source_format": "CP2K " + mode,
+    }
+    for spin, block in channels.items():
+        coeff, label = _transform(np.asarray(block["mo_coefficients"]), metric, mode)
+        if not np.allclose(coeff.T @ metric @ coeff, np.eye(n), rtol=0, atol=3.0e-4):
+            raise ValueError("Reconstructed orbitals are not normalized")
+        data = {
+            "n_mo": n,
+            "occupations": block["occupations"],
+            "energies": block["orbital_energies_Ha"],
+        }
+        if len(channels) == 2:
+            meta[spin] = data
+            matrices["mo_coefficients_" + spin] = coeff.T.copy()
+        else:
+            meta.update(data)
+            matrices["mo_coefficients"] = coeff.T.copy()
     if mode == "DFTB":
         label += " " + key + " (approximate)"
     elif mode in NDDO:
@@ -147,20 +171,7 @@ def attach_fields(builder, base, folder, body, text, report, mode):
         {"n_ao": n, "structure_ref": ref, "pure": True, "shells": shells},
         section_extra={"structure_ref": ref, "label": "CP2K · " + label},
     )
-    builder.add_json(
-        "wf",
-        "wavefunction.gto",
-        "mo_metadata",
-        {
-            "n_ao": n,
-            "n_mo": n,
-            "spin": "restricted",
-            "orbital_kind": "custom",
-            "occupation_semantics": "electron_occupation",
-            "occupations": occ.tolist(),
-            "energies": report["orbital_energies_Ha"],
-            "x_source_format": "CP2K " + mode,
-            "x_spatial_representation": label,
-        },
-    )
-    builder.add_binary("wf", "wavefunction.gto", "mo_coefficients", coeff.T.copy(), "float64")
+    meta["x_spatial_representation"] = label
+    builder.add_json("wf", "wavefunction.gto", "mo_metadata", meta)
+    for name, matrix in matrices.items():
+        builder.add_binary("wf", "wavefunction.gto", name, matrix, "float64")

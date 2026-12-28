@@ -42,6 +42,8 @@ def options(values):
     if unknown := set(values) - DEFAULTS.keys():
         raise ValueError("Unknown CP2K settings: " + ", ".join(sorted(unknown)))
     raw = DEFAULTS | values
+    if type(raw["pressure_gpa"]) in (int, float):
+        raw["pressure_gpa"] = str(raw["pressure_gpa"])
     raw["run"] = RUN_ALIASES.get(raw["run"], raw["run"])
     # Older saved projects can be regenerated with a stock CP2K binary.
     raw["wf_writer"] = {
@@ -313,13 +315,16 @@ def electronic(o, symbols, axes, charge, mult):
         and o.method == "Quickstep"
         and o.electronic in ("GPW", "GAPW", "GAPW · GTH", "GAPW_XC", "LRIGPW", "RIGPW")
         and o.printing in ("MEDIUM", "HIGH", "DEBUG")
-        and not o.band_path
         and o.scf != "LS_SCF"
     ):
         if series and export != "Off":
             raise ValueError("Step orbitals require a supported Gaussian Quickstep calculation")
         export = "Off"
     virtual = {"Off": 0, "Occupied": 0, "Occupied + 3 virtual": 3, "All available": -1}[export]
+    if o.band_path:
+        if axes == "NONE":
+            raise ValueError("Band paths require a periodic cell")
+        o.kmesh = o.kmesh or "1 1 1"
     kpoints = ""
     if o.kmesh:
         if axes == "NONE":
@@ -381,6 +386,16 @@ def electronic(o, symbols, axes, charge, mult):
         if legacy_molden and virtual and o.scf == "OT":
             raise ValueError("Virtual orbitals with this MO_MOLDEN require diagonalization")
     extra_mos = virtual if o.kmesh or legacy_molden else 0
+    curves = bool(o.kmesh and "PDOS" in o.properties and not series)
+    if curves:
+        from .schema import ENGINE, catalog
+
+        curves = (
+            not ENGINE.is_file()
+            or "FORCE_EVAL/DFT/PRINT/DOS/CURVE/ENERGY_ZERO" in catalog()["paths"]
+        )
+        if curves and extra_mos != -1:
+            extra_mos = max(extra_mos, o.band_virtual)
     scf = scf_section(o, bloch_virtual=-1 if soc else extra_mos)
     vdw = ""
     if o.dispersion != "None":
@@ -421,33 +436,26 @@ def electronic(o, symbols, axes, charge, mult):
     if o.band_path:
         if o.orbital_cubes != "None":
             raise ValueError("Choose either a band path or Γ-point orbital grids")
-        if axes != "XYZ":
-            raise ValueError("Band paths require a periodic cell")
-        if not kpoints:
-            kpoints = section("KPOINTS", "SCHEME MONKHORST-PACK 1 1 1")
-        points = []
-        for row in o.band_path.splitlines():
-            if not row.strip():
-                continue
-            label, *coord = row.split()
-            if (
-                not re.fullmatch(r"[a-zA-Z0-9_Γ-]+", label)
-                or len(coord) != 3
-                or not all(math.isfinite(float(x)) for x in coord)
-            ):
-                raise ValueError("Enter each point as label kx ky kz, e.g. Gamma 0 0 0")
-            points.append("SPECIAL_POINT " + " ".join([label.replace("Γ", "Gamma"), *coord]))
-        if len(points) < 2:
-            raise ValueError("Enter at least two special points")
+        from .spectra import path_sets
+
         results.append(
             section(
                 "BAND_STRUCTURE",
                 "FILE_NAME bands.bs",
-                f"ADDED_MOS {o.band_virtual}",
-                section("KPOINT_SET", "UNITS B_VECTOR", f"NPOINTS {o.band_steps}", *points),
+                f"ADDED_MOS {o.band_virtual}" if not curves else "",
+                *path_sets(o.band_path, periodic, o.band_steps),
             )
         )
-    if "PDOS" in o.properties:
+    if curves:
+        results.append(
+            section(
+                "DOS ON",
+                f"NLUMO {o.band_virtual}",
+                section("PDOS ON"),
+                section("CURVE", "ENERGY_UNIT EV", "ENERGY_ZERO ABSOLUTE"),
+            )
+        )
+    elif "PDOS" in o.properties:
         results.append(section("DOS", "NLUMO 3", section("PDOS", "COMPONENTS T")))
     if "density" in o.properties.lower() or (o.tddft == "On" and o.nto_states) or o.mom != "Off":
         total = o.gapw_grid == "TOTAL_DENSITY"
@@ -791,7 +799,15 @@ def motion(o, ranks, locked, axes, blocks):
     if o.kick != "Off":
         parts.append(section("MD", f"STEPS {o.rt_steps}", f"TIMESTEP [au_t] {o.rt_time:.12g}"))
     if o.run in ("GEO_OPT", "CELL_OPT"):
-        parts.append(section(o.run, "OPTIMIZER " + o.optimizer, "MAX_ITER " + str(o.iterations)))
+        load = ""
+        if o.run == "CELL_OPT" and o.pressure_gpa:
+            value = float(o.pressure_gpa)
+            if not math.isfinite(value):
+                raise ValueError("External pressure in GPa must be finite")
+            load = f"EXTERNAL_PRESSURE [GPa] {value:.14g}"
+        parts.append(
+            section(o.run, "OPTIMIZER " + o.optimizer, "MAX_ITER " + str(o.iterations), load)
+        )
     if o.run == "MD":
         thermo = ""
         pressure = ""

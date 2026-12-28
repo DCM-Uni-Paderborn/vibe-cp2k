@@ -180,6 +180,7 @@ def sirius(o, symbols, axes):
     pw = section(
         "PW_DFT",
         control,
+        "# VIBE_CP2K SIRIUS_FIELDS" if o.sirius_results == "All bands and FFT grids" else "",
         *moments,
         path,
         section("PRINT", section("DOS ON", f"DELTA_E [eV] {o.sirius_bin:.12g}"))
@@ -194,7 +195,7 @@ def sirius(o, symbols, axes):
             "NUM_MAG_DIMS 3" if magnetic else "",
             "SO_CORRECTION T" if soc else "",
             "USE_SYMMETRY F"
-            if path
+            if path or (o.sirius_results == "All bands and FFT grids" and not magnetic)
             else "USE_SYMMETRY " + ("T" if o.pw_symmetry == "Magnetic symmetry" else "F")
             if magnetic
             else "",

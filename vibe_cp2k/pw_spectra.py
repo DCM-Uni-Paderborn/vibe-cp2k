@@ -45,7 +45,7 @@ def path_indices(text, grid):
     return np.array(samples), segments
 
 
-def diagnostics(path):
+def diagnostics(path, full=None):
     """Stream past SCF iterations, keeping only the final diagonalization."""
     kpts = {}
     values = {}
@@ -72,6 +72,19 @@ def diagnostics(path):
                 match := re.match(r"\[find\]\s+(\d+)\s+\[([^\]]+)\]", line)
             ):
                 spins[int(match[1])] = list(map(float, match[2].split(",")))
+    if full is not None:
+        _, coords, exact, _, _ = full
+        if (
+            not values
+            or exact.shape[1] != nb
+            or any(
+                i >= len(coords) or not np.allclose(row, exact[i, : len(row)], atol=5.1e-7, rtol=0)
+                for i, row in values.items()
+            )
+        ):
+            raise ValueError("SIRIUS bands differ from the final SCF table")
+        kpts = dict(enumerate(coords))
+        values = dict(enumerate(exact))
     if (
         not kpts
         or set(kpts) != set(values)
@@ -119,7 +132,11 @@ def attach(builder, body, folder, project, text, natoms):
         return report
     if source.is_symlink() or not source.is_file() or "ground state is converged" not in text:
         raise ValueError("Missing converged SIRIUS diagnostics")
-    k, e, nb, fermi, spins = diagnostics(source)
+    from . import pw_fields
+
+    full = pw_fields.read(folder) if pw_fields.DIRECTIVE in body else None
+    k, e, nb, fermi, spins = diagnostics(source, full)
+    occ = None
     spinor = keyword(body, "NUM_MAG_DIMS") == "3"
     grid = np.array(keyword(body, "NGRIDK").split(), int)
     if grid.shape != (3,) or np.min(grid) < 1 or np.any(grid > 4096):
@@ -132,6 +149,10 @@ def attach(builder, body, folder, project, text, natoms):
             raise ValueError("Invalid spin moments")
         report["site_moments_muB"] = vectors.tolist()
     report.update(fermi_eV=fermi, mesh_points=len(k), printed_bands=e.shape[1], computed_bands=nb)
+    if full is not None:
+        mesh, coords, _, occ, grids = full
+        if not np.array_equal(grid, mesh) or len(grids) != (4 if spinor else 1):
+            raise ValueError("Inconsistent SIRIUS mesh or magnetization")
     segments = []
     path = "\n".join(
         line.strip()[len(PREFIX) :] for line in body.splitlines() if line.strip().startswith(PREFIX)
@@ -141,13 +162,20 @@ def attach(builder, body, folder, project, text, natoms):
         lookup = {tuple(np.rint(q * grid).astype(int) % grid): i for i, q in enumerate(k)}
         if len(lookup) != math.prod(grid) or len(k) != len(lookup):
             raise ValueError("Requested band path needs a full unshifted mesh")
-        e = e[[lookup[tuple(p % grid)] for p in samples]]
+        order = [lookup[tuple(p % grid)] for p in samples]
+        e = e[order]
+        if occ is not None:
+            occ = occ[order]
         k = samples / grid
     source = folder / (project + "-1.dos")
     if source.is_symlink() or not source.is_file():
         raise ValueError("Missing SIRIUS histogram")
     energy, dos, nel = histogram(source, nb, spinor)
     report["integrated_occupation_e"] = nel
+    if full is not None:
+        if abs(coords[:, 3] @ full[3].sum(axis=1) - nel) > 0.01:
+            raise ValueError("Inconsistent SIRIUS occupations and histogram")
+        report["fft_integrals"] = pw_fields.volumes(builder, grids, nel)
     props = {"structure_ref": "structure"}
     band = {
         "kpoints": k.tolist(),
@@ -168,6 +196,8 @@ def attach(builder, body, folder, project, text, natoms):
         section_extra=props | {"label": f"SIRIUS · lowest {e.shape[1]} of {nb} bands · {kind}"},
     )
     builder.add_binary("bands", "bands", "eigenvalues", e[None], "float64")
+    if occ is not None:
+        builder.add_binary("bands", "bands", "occupations", occ[None], "float64")
     builder.add_binary(
         "dos_total",
         "dos.total",

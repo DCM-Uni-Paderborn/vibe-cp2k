@@ -195,7 +195,7 @@ def amber(o, symbols, xyz, cell, axes, charge, qm=(), *, topology_only=False):
     if qm:
         from .forcefield import resolve_boundary
 
-        resolve_boundary(o, symbols, qm, bonds, charges, charge)
+        resolve_boundary(o, symbols, qm, bonds, charges, charge, xyz, cell, axes)
     scales = []
     for field, standard in (("scee", 1.2), ("scnb", 2.0)):
         values = [

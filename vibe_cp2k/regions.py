@@ -16,6 +16,7 @@ KEYS = {
     "qm_mult",
     "qm_links",
     "qm_boundary",
+    "qm_caps",
     "coupling",
     "mix_first",
     "mix_second",

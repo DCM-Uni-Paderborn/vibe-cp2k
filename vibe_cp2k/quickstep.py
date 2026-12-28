@@ -245,10 +245,13 @@ def tight_binding(o, symbols, axes, common):
             )
             guess = "MOPAC"
     scf = scf_section(o, guess)
+    if mode == "GFN1-xTB · native" and "UKS T" in common and o.scf == "Auto" and not o.extra_dft:
+        damping = section("MIXING", "METHOD BROYDEN_MIXING", "ALPHA 0.1")
+        scf = scf.replace("&END SCF", damping + "\n&END SCF")
     if o.minimal_orbitals != "Off":
-        if periodic or "UKS T" in common or o.scf not in ("Auto", "Diagonalization") or o.extra_dft:
+        if periodic or o.scf not in ("Auto", "Diagonalization") or o.extra_dft:
             raise ValueError(
-                "Select an isolated closed shell with diagonalization and no extra DFT block"
+                "Select an isolated system with diagonalization and no extra DFT block"
             )
         scf = scf.replace("&END SCF", "  ADDED_MOS -1\n&END SCF")
         spatial = o.minimal_orbitals == "Spatial fields"

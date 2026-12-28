@@ -705,8 +705,24 @@ FIELDS = [
         "mimic_mode",
         "MiMiC coupling · start together with MCL server",
         "Isolated QM client",
-        ("Isolated QM client",),
+        ("Isolated QM client", "CP2K + GROMACS"),
         run="MIMIC",
+    ),
+    field(
+        "mimic_steps",
+        "NVE steps · stage mimic.tpr and mimic.toml · ≥3 total ranks",
+        1,
+        kind="number",
+        run="MIMIC",
+        mimic_mode="CP2K + GROMACS",
+    ),
+    field(
+        "mimic_dt",
+        "MiMiC time step (fs) · fixed cell, no constraints",
+        0.1,
+        kind="number",
+        run="MIMIC",
+        mimic_mode="CP2K + GROMACS",
     ),
     field("kick", "Molecular delta pulse", "Off", ("Off", "X", "Y", "Z"), **RTP),
     field("kick_scale", "Pulse scale (a.u.)", 0.001, kind="number", kick="X|Y|Z", **RTP),
@@ -730,7 +746,7 @@ FIELDS = [
         "sirius_results",
         "SIRIUS analysis",
         "Energy",
-        ("Energy", "Bands, DOS and moments"),
+        ("Energy", "Bands, DOS and moments", "All bands and FFT grids"),
         method="SIRIUS",
         run="ENERGY|ENERGY_FORCE",
     ),
@@ -739,7 +755,7 @@ FIELDS = [
         "Optional mesh path · label kx ky kz per line, fractional",
         kind="area",
         method="SIRIUS",
-        sirius_results="Bands, DOS and moments",
+        sirius_results="Bands, DOS and moments|All bands and FFT grids",
         run="ENERGY|ENERGY_FORCE",
     ),
     field(
@@ -748,7 +764,7 @@ FIELDS = [
         0.05,
         kind="number",
         method="SIRIUS",
-        sirius_results="Bands, DOS and moments",
+        sirius_results="Bands, DOS and moments|All bands and FFT grids",
         run="ENERGY|ENERGY_FORCE",
     ),
     field(
@@ -812,7 +828,6 @@ FIELDS = [
         run="ENERGY|ENERGY_FORCE",
         scf="Auto|OT|Diagonalization|Smearing",
         printing="MEDIUM|HIGH|DEBUG",
-        band_path="",
     ),
     field(
         "md_wavefunction",
@@ -849,7 +864,7 @@ FIELDS = [
     ),
     field(
         "band_path",
-        "Band path · one label kx ky kz per line in reciprocal lattice units",
+        "Band path · label kx ky kz in reciprocal units · blank line breaks the path",
         kind="area",
         method="Quickstep",
         electronic="GPW|GAPW|GAPW · GTH",
@@ -904,7 +919,7 @@ FIELDS = [
     ),
     field(
         "kmesh",
-        "k points · nx ny nz, or kx ky kz weight per line · open axes require n=1 or k=0 · blank for Γ",
+        "k points · nx ny nz, or kx ky kz weight per line · open axes require n=1 or k=0 · 1 1 1 forces Γ",
         kind="area",
         method="Quickstep",
         electronic="|".join(GRID),
@@ -1024,6 +1039,14 @@ FIELDS = [
         potential="CHARMM PSF|AMBER topology|Amber14 from PDB|OpenFF ligand|Amber14 + OpenFF",
     ),
     field(
+        "qm_caps",
+        "Automatic H caps for reviewed single bonds",
+        "C–C only",
+        ("C–C only", "From geometry · C N O S Si P"),
+        method="QMMM",
+        qm_boundary="Auto links|Auto links and integer charge|Auto links and balance charges",
+    ),
+    field(
         "qm_links",
         "IMOMM cuts · QM MM alpha [cap [FIST scale and QM/MM scale]] per line",
         kind="area",
@@ -1106,6 +1129,12 @@ FIELDS = [
     ),
     field("qm_box", "QM cell a b c (Å) · blank uses main cell", method="QMMM"),
     field("qm_extra", "Additional &QMMM contents · links, MM_KIND, …", kind="area", method="QMMM"),
+    field(
+        "pressure_gpa",
+        "External cell pressure (GPa) · blank uses CP2K default",
+        method=DIRECT,
+        run="CELL_OPT",
+    ),
     field(
         "optimizer",
         "Optimizer",
@@ -1289,6 +1318,20 @@ def installed_fields():
                         "EMBED": "Partition all atoms into fragments. Select the high-level group and specify spin and charge, or supply a native mapping.",
                     }
                 )
+        if key == "sirius_results":
+            from .pw_fields import adapter
+
+            if adapter() is None:
+                item["notes"] = {
+                    "All bands and FFT grids": "Configure CP2K_SIRIUS_FIELDS for the selected SIRIUS build before running."
+                }
+        if key == "mimic_mode":
+            from .coupling import ready
+
+            if not ready():
+                item["notes"] = {
+                    "CP2K + GROMACS": "Install the MiMiC driver and MCL-enabled GROMACS. Check MIMIC_DRIVER and MIMIC_GROMACS."
+                }
         if key == "pseudo_xc":
             item["notes"] = {
                 "Auto": "PBE for PBE0, TPSS and BEEFVDW. BLYP for B3LYP. Check these references for your system."

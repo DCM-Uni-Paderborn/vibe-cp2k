@@ -1,0 +1,10 @@
+title = "ions"
+[box]
+use_subsystem_box = 2
+[overlaps]
+auto = true
+[interactions.QMMM]
+use_lr_coupling = false
+[subsystems.QM]
+centering_mode = "standard"
+[subsystems.MM]

@@ -104,6 +104,16 @@ state.flush()
 c.compute_wf_elf()
 state.flush()
 assert "CP2K ELF_CUBE · beta" in state.status_message, state.status_message
+assert "QVF file" in state.scalar_sources
+state.scalar_source = "QVF file"
+state.scalar_qvf_path = str(
+    Path(os.environ.get("VIBE_CP2K_PROJECT", Path(__file__).resolve().parents[2]))
+    / "examples/vibyverse/water-orbitals.qvf"
+)
+state.flush()
+c.open_qvf_fields()
+state.flush()
+assert len(fields()) == 2 and state.active_volume_id in dict(fields()), state.status_message
 print("passed")
 for r in readers:
     r.close()

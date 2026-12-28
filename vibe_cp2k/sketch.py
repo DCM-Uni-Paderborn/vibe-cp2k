@@ -167,7 +167,25 @@ def periodic(solid, spec, minutes, submit):
     cell = np.asarray(solid.lattice_angstrom, dtype=float)
     atoms = [Atom(s.symbol, np.asarray(s.fractional) @ cell) for s in solid.sites]
     structure = Structure(atoms, solid.pbc, cell)
-    text = render(structure, spec, solid.charge or 0, solid.multiplicity or 1)
+    values = dict(parameters(spec) or {})
+    # The Sketcher builder records the prototype, unlike a bare XYZ file.
+    # An explicit mesh (including 1 1 1) always wins.
+    builder = (getattr(solid, "provenance", None) or {}).get("builder")
+    if (
+        values.get("run") == "CELL_OPT"
+        and values.get("method", "Quickstep") == "Quickstep"
+        and not values.get("kmesh", "").strip()
+        and getattr(solid, "cell_setting", "") == "primitive"
+        and len(atoms) == 2
+        and {a.symbol for a in atoms} == {"Mg", "O"}
+        and isinstance(builder, dict)
+        and builder.get("prototype") == "rocksalt"
+    ):
+        values["kmesh"] = "2 2 2"
+    ranks = values.pop("mpi", 1)
+    text = build(
+        structure, values, charge=solid.charge or 0, mult=solid.multiplicity or 1, ranks=ranks
+    )
     if not submit:
         return {"text": text}
     from vibeviewer import vq_client

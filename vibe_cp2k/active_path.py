@@ -362,6 +362,7 @@ def _solve(source, folder, settings, charge, mult, plan, indices, minimum, ident
                     for key in (
                         "max_pair_entropy_nats",
                         "pair_entropy_nats",
+                        "occupation_covariance",
                         "most_entangled_pair_1based",
                     ):
                         if key in result:

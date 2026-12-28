@@ -287,6 +287,9 @@ def stream_md(
     block=64,
     observable="potential_Ha",
     points=512,
+    atoms=None,
+    interval=(0, 5),
+    kelvin=300,
     **files,
 ):
     """Fixed block and delay lengths, regardless of the total trajectory length."""
@@ -300,6 +303,13 @@ def stream_md(
             raise ValueError("Check frame interval, block size and bin count")
         if kind == "series":
             return summary(src, observable, start, stop, points)
+        if kind == "distance":
+            from .analysis import distance_profile
+
+            keys = ["coords", "lattice"] if any(src.pbc) else ["coords"]
+            return distance_profile(
+                src.batches(keys, start, stop, block), src.pbc, atoms, interval, bins, kelvin
+            )
         first = atom_mask(src.symbols, species)
         ids = groups(molecules, len(src.symbols)) if molecules.strip() else None
         if kind == "rdf":
@@ -309,7 +319,7 @@ def stream_md(
         if kind == "forces":
             return force_summary(src, first, start, stop, block)
         if kind != "transport":
-            raise ValueError("Choose series, rdf, transport or forces")
+            raise ValueError("Choose series, distance, rdf, transport or forces")
         if ids is not None:
             if species != "*":
                 raise ValueError("Use * with complete molecular groups")
