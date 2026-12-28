@@ -3,6 +3,7 @@
 import math
 import re
 import tempfile
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -157,7 +158,7 @@ def _molden(stream, atoms, lattice, effective, nao, nspin):
 def _library(path, requested):
     """Read only the atom/name combinations confirmed by the companion log."""
     result = {}
-    with path.open() as stream:
+    with nullcontext(path) if hasattr(path, "read") else path.open() as stream:
         lines = (s.split("#", 1)[0].strip() for s in stream)
         rows = (s for s in lines if s)
         for line in rows:

@@ -269,6 +269,8 @@ def electronic(o, symbols, axes, charge, mult):
                 raise ValueError(
                     "Choose one occupied and one virtual UKS orbital in the selected spin channel"
                 )
+    if o.bse != "Off" and (mult != 1 or o.spin == "UKS" or o.run != "ENERGY"):
+        raise ValueError("Use a closed-shell GW reference and ENERGY for the BSE builder")
     wf = methods.correlation(o, axes)
     if o.electronic == "OFGPW" and o.of_functional == "TF + Dirac exchange":
         if (
@@ -521,11 +523,9 @@ def classical(o, signs, xyz, cell, axes, qm, charge):
     elements = list(dict.fromkeys(signs))
     types = signs
     if o.potential in ("AMBER topology", "Amber14 from PDB", "OpenFF ligand", "Amber14 + OpenFF"):
-        if qm:
-            raise ValueError("Choose a dedicated template for AMBER QM/MM")
         from .amber import amber
 
-        return amber(o, signs, xyz, cell, axes, charge)
+        return amber(o, signs, xyz, cell, axes, charge, qm)
     if o.potential == "CHARMM PSF":
         from .forcefield import charmm
 
@@ -769,6 +769,23 @@ def force_model(o, signs, axes):
     )
 
 
+def global_block(o):
+    if o.walltime and not re.fullmatch(r"\d+(?::[0-5]\d:[0-5]\d)?", o.walltime):
+        raise ValueError("Use seconds or HH:MM:SS for WALLTIME")
+    if o.seed and not re.fullmatch(r"[+-]?\d+", o.seed):
+        raise ValueError("SEED needs an integer")
+    return section(
+        "GLOBAL",
+        "PROJECT calculation",
+        "PRINT_LEVEL " + o.printing,
+        "RUN_TYPE " + o.run,
+        "WALLTIME " + o.walltime if o.walltime else "",
+        "SEED " + o.seed if o.seed else "",
+        "ECHO_INPUT T" if o.echo == "On" else "",
+        o.extra_global,
+    )
+
+
 def motion(o, ranks, locked, axes, blocks):
     parts = list(blocks)
     if o.kick != "Off":
@@ -824,7 +841,7 @@ def motion(o, ranks, locked, axes, blocks):
             )
         )
     if o.run in ("GEO_OPT", "CELL_OPT", "MD"):
-        stride = o.md_stride if o.run == "MD" and o.method in ("FIST", "QMMM") else 1
+        stride = o.md_stride if o.run == "MD" and o.method in ("FIST", "QMMM", "MIXED") else 1
         if stride > 1 and o.steps % stride:
             raise ValueError("Choose an MD output interval that divides the number of steps")
         each = section("EACH", f"{o.run} {stride}")
@@ -915,7 +932,7 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
     if o.method == "MIXED" and (o.mix_first or o.mix_second or o.mix_more or o.mix_weights):
         from .subsystems import mixed
 
-        return apply(mixed(structure, o, charge, mult, ranks), o.xml_settings)
+        return apply(mixed(structure, o, charge, mult, ranks, locked), o.xml_settings)
     if o.method == "EMBED" and o.embed_indices and not o.embed_source:
         from .subsystems import embed
 
@@ -976,21 +993,38 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
     qm = indices(o.qm_atoms, n) if o.method == "QMMM" else []
     if o.method == "QMMM" and not 0 < len(qm) < n:
         raise ValueError("Choose a nonempty QM region and leave atoms in the MM region")
+    topology = o.potential in (
+        "CHARMM PSF",
+        "AMBER topology",
+        "Amber14 from PDB",
+        "OpenFF ligand",
+        "Amber14 + OpenFF",
+    )
+    prepared = (
+        classical(o, signs, xyz, cell, axes, qm, integer(charge)) if qm and topology else None
+    )
+    if prepared:
+        note += o.boundary_summary
     from .subsystems import cuts
 
     caps = [r[3] for r in cuts(o.qm_links, qm, n)] if qm else []
     kinds = electrons = mm = top = qmmm = ""
     types = signs
     if o.method in ("Quickstep", "QMMM"):
+        region = [signs[i - 1] for i in qm] + caps if qm else signs
+        if o.auto_setup != "Manual":
+            from .selection import configure
+
+            note += configure(o, region, "NONE" if qm else axes, o.qm_mult if qm else integer(mult))
         electrons, kinds = electronic(
             o,
-            [signs[i - 1] for i in qm] + caps if qm else signs,
+            region,
             "NONE" if qm else axes,
             o.qm_charge if qm else integer(charge),
             o.qm_mult if qm else integer(mult),
         )
     if o.method in ("FIST", "QMMM"):
-        mm, top, types = classical(o, signs, xyz, cell, axes, qm, integer(charge))
+        mm, top, types = prepared or classical(o, signs, xyz, cell, axes, qm, integer(charge))
         if o.components == "On":
             if re.search(r"(?im)^\s*&PRINT\b", mm):
                 raise ValueError(
@@ -1131,20 +1165,7 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
         else "",
         o.extra_force,
     )
-    if o.walltime and not re.fullmatch(r"\d+(?::[0-5]\d:[0-5]\d)?", o.walltime):
-        raise ValueError("Use seconds or HH:MM:SS for WALLTIME")
-    if o.seed and not re.fullmatch(r"[+-]?\d+", o.seed):
-        raise ValueError("SEED needs an integer")
-    global_section = section(
-        "GLOBAL",
-        "PROJECT calculation",
-        "PRINT_LEVEL " + o.printing,
-        "RUN_TYPE " + o.run,
-        "WALLTIME " + o.walltime if o.walltime else "",
-        "SEED " + o.seed if o.seed else "",
-        "ECHO_INPUT T" if o.echo == "On" else "",
-        o.extra_global,
-    )
+    global_section = global_block(o)
     body = [
         global_section,
         force,
@@ -1154,7 +1175,19 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
         else "",
         o.extra,
     ]
-    return apply(note + "\n\n".join(v for v in body if v) + "\n", o.xml_settings)
+    from .runs import setup
+
+    text = setup(
+        note + "\n\n".join(v for v in body if v) + "\n",
+        o,
+        signs,
+        xyz,
+        axes,
+        integer(charge),
+        integer(mult),
+        ranks,
+    )
+    return apply(text, o.xml_settings)
 
 
 def generate(structure, values, **kwargs):

@@ -21,6 +21,10 @@ MODES = [
     "Green–Kubo",
     "Force projection",
     "Bead projection",
+    "Spin projection",
+    "Optical spectrum",
+    "NEGF transmission",
+    "Active pair entropy",
 ]
 DEFAULTS = {
     "stream": False,
@@ -51,12 +55,17 @@ DEFAULTS = {
     "message": "",
     "image": "",
     "choices": [],
+    "shape": "Gaussian",
+    "fwhm": 0.25,
+    "polarization": "Average",
 }
 
 
 def controls(v, html, ctrl):
     with html.Details(classes="mb-3"):
-        html.Summary("Trajectory and convergence", style="cursor:pointer;font-weight:600")
+        html.Summary(
+            "Trajectory, spectra, spin and convergence", style="cursor:pointer;font-weight:600"
+        )
         v.VCheckbox(
             label="Large trajectory · stream from disk",
             v_model=("cp_plot_stream",),
@@ -136,12 +145,34 @@ def controls(v, html, ctrl):
             v_if="cp_plot_stream && cp_plot_mode === 'History'",
             density="compact",
         )
-        with html.Div(classes="d-flex ga-2"):
+        with html.Div(v_if="cp_plot_mode === 'Optical spectrum'"):
+            v.VSelect(
+                label="Line shape",
+                items=("cp_plot_shapes", ["Gaussian", "Lorentzian"]),
+                v_model=("cp_plot_shape",),
+                density="compact",
+            )
+            v.VSelect(
+                label="Polarization",
+                items=("cp_plot_axes", ["Average", "X", "Y", "Z"]),
+                v_model=("cp_plot_polarization",),
+                density="compact",
+            )
+            v.VTextField(
+                label="FWHM (eV)", v_model=("cp_plot_fwhm",), type="number", density="compact"
+            )
+        with html.Div(
+            classes="d-flex ga-2",
+            v_if="!['Optical spectrum','NEGF transmission','Spin projection','Active pair entropy'].includes(cp_plot_mode)",
+        ):
             for name, label in (("first", "First frame (1-based)"), ("last", "Last (blank = end)")):
                 v.VTextField(
                     label=label, v_model=("cp_plot_" + name,), type="number", density="compact"
                 )
-        with html.Div(classes="d-flex ga-2", v_if="cp_plot_mode !== 'History'"):
+        with html.Div(
+            classes="d-flex ga-2",
+            v_if="!['Optical spectrum','NEGF transmission','Spin projection','Active pair entropy','History'].includes(cp_plot_mode)",
+        ):
             v.VTextField(
                 label="Element, atom IDs or *", v_model=("cp_plot_element",), density="compact"
             )
@@ -173,7 +204,7 @@ def controls(v, html, ctrl):
             label="Plane",
             items=("cp_plot_planes", ["XY", "XZ", "YZ"]),
             v_model=("cp_plot_plane",),
-            v_if="['Force projection','Bead projection'].includes(cp_plot_mode)",
+            v_if="['Force projection','Bead projection','Spin projection'].includes(cp_plot_mode)",
             density="compact",
         )
         v.VTextField(
@@ -241,6 +272,26 @@ def arrows(data, plane, frame, quantity="forces"):
     return picture(
         f"Frame {frame + 1} · {plane} · {quantity}", out
     ), f"Longest projected force {scale:.5g} Ha/bohr · scaled per frame"
+
+
+def spin_projection(reader, plane):
+    from .observables import read
+
+    moments = read(reader).get("site_moments_muB")
+    if not moments:
+        raise ValueError("Select a SIRIUS result with converged site moments")
+    xyz = [a.position for a in reader.read_structure().atoms]
+    m = np.asarray(moments, float)
+    if m.shape != (len(xyz), 3) or not np.isfinite(m).all():
+        raise ValueError("Moment count does not match the structure")
+    image, _ = arrows(
+        {"position_A": [xyz], "forces_Ha_bohr": [m], "indices_1based": range(1, len(xyz) + 1)},
+        plane,
+        0,
+        quantity="site moments (μB)",
+    )
+    size = np.linalg.norm(m[:, ["XYZ".index(s) for s in plane]], axis=1).max()
+    return image, f"Longest projected site moment {size:.5g} μB · scaled to this projection"
 
 
 def bind(viewer):
@@ -380,6 +431,49 @@ def bind(viewer):
             reset()
             reader = session.get("reader")
             mode = state.cp_plot_mode
+            if mode in ("Optical spectrum", "NEGF transmission", "Active pair entropy"):
+                from .excitations import optical
+                from .observables import read as records
+
+                data = records(getattr(viewer, "reader", None))
+                if mode == "NEGF transmission":
+                    if data.get("method") != "NEGF":
+                        raise ValueError("Select a converged two-contact NEGF result")
+                    state.cp_plot_image = curve(
+                        data["grid_eV"], data["transmission_G0"], "Transmission (G₀) · energy (eV)"
+                    )
+                    state.cp_plot_message = f"Electric current {data['current_A']:.6g} A"
+                elif mode == "Optical spectrum":
+                    result = optical(
+                        data,
+                        float(state.cp_plot_fwhm),
+                        state.cp_plot_shape,
+                        state.cp_plot_polarization,
+                    )
+                    state.cp_plot_image = curve(
+                        result["energy_eV"],
+                        result["strength_per_eV"],
+                        "Oscillator strength / eV · energy (eV)",
+                    )
+                    state.cp_plot_message = f"Sum of printed strengths · {result['sum_f']:.5g}"
+                else:
+                    y = data.get("pair_entropy_nats")
+                    if not y:
+                        raise ValueError("Open an embedded calculation with pair entropies")
+                    if "step" in data:
+                        y = y[int(state.trajectory_frame or 0)]
+                    state.cp_plot_image = curve(
+                        np.arange(1, len(y) + 1), y, "Entropy (nats) · active orbital pair"
+                    )
+                    state.cp_plot_message = "Input active slots · " + data.get(
+                        "pair_basis", "see individual frames"
+                    )
+                return
+            if mode == "Spin projection":
+                state.cp_plot_image, state.cp_plot_message = spin_projection(
+                    getattr(viewer, "reader", None), state.cp_plot_plane
+                )
+                return
             first = int(state.cp_plot_first) - 1
             streaming = state.cp_plot_stream
             if not streaming and hasattr(reader, "md_path"):
@@ -515,6 +609,9 @@ def bind(viewer):
 
     @host.watch(viewer, "trajectory_frame")
     def moved(**kwargs):
+        if state.cp_plot_mode == "Active pair entropy":
+            plot()
+            return
         reader = getattr(viewer, "reader", None)
         if hasattr(reader, "md_path"):
             index = int(state.trajectory_frame or 0)

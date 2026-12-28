@@ -16,6 +16,7 @@ PUBLIC = [
     "test_partial",
     "test_active_path",
     "test_method_results",
+    "test_guided_runs",
     "test_model_validation",
     "test_scaling",
     "test_launchers",

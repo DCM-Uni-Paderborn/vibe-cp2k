@@ -122,6 +122,7 @@
       start = null;
     const q = {
       qm_charge: values.qm_charge ?? 0,
+      qm_boundary: values.qm_boundary || "Manual",
       qm_mult: values.qm_mult ?? 1,
       coupling: values.coupling || "NONE",
       potential: values.potential || "Water · flexible",
@@ -138,6 +139,8 @@
       });
     let groups = json(values.embed_indices, [[], []]),
       charges = json(values.embed_charges, []),
+      spins = json(values.embed_multiplicities, []),
+      cluster = values.embed_cluster || "",
       source = values.embed_source || "";
     let parts = [values.mix_first, values.mix_second].map((s) =>
       json(s, { method: "Quickstep" }),
@@ -211,7 +214,7 @@
     note(
       left,
       scene.charges
-        ? "Bonds and charges from PSF. Orange lines mark links. Every cut and both charge balances are checked when applied."
+        ? "Bonds and charges from the topology. Orange lines mark explicit links. Review generated cuts and charges in the input preview."
         : "Drag to rotate. Blue marks the selected atoms. Orange lines mark links. Thin bonds are distance estimates. Confirm cuts against your topology.",
     );
     const status = note(left, "");
@@ -367,7 +370,7 @@
       if (method === "QMMM") {
         el("strong", right, "Quantum region");
         if (scene.charges)
-          note(right, "PSF charge on selected atoms: " +
+          note(right, "Topology charge on selected atoms: " +
             qm.reduce((s, i) => s + scene.charges[i - 1], 0).toFixed(5) + " e");
         const line = row(right);
         field(line, "Charge", q.qm_charge, (s) => (q.qm_charge = s));
@@ -403,6 +406,10 @@
             "area",
           );
         el("strong", right, "IMOMM boundary");
+        if (scene.charges)
+          field(right, "Automatic C–C cuts · review single bonds and scales", q.qm_boundary,
+            (s) => (q.qm_boundary = s),
+            ["Manual", "Auto links", "Auto links and integer charge", "Auto links and balance charges"]);
         const toggle = row(right);
         for (const m of ["Atoms", "Links"])
           button(
@@ -586,13 +593,21 @@
             button(tabs, "Remove", () => {
               groups.splice(active, 1);
               charges.splice(active, 1);
+              spins.splice(active, 1);
+              cluster = "";
               active = 0;
               render();
             });
           note(
             right,
-            "Without a template, select the environment first and the cluster second. Cover every atom exactly once. With a native template, use FORCE_EVAL order and allow repeated atoms across groups.",
+            "Without a template, cover every atom exactly once. Fragment spins are aligned. Select high-level fragments by subsystem number. With a native template, use FORCE_EVAL order and allow repeated atoms across groups.",
           );
+          if (!source) {
+            field(right, "High-level fragments · default last", cluster,
+              (s) => (cluster = s));
+            field(right, "Multiplicity of this fragment", spins[active] ?? 1,
+              (s) => (spins[active] = s));
+          }
           field(
             right,
             "DFT charge · blank keeps native",
@@ -643,6 +658,10 @@
         method,
         embed_source: source,
         embed_map: "Rebuild",
+        embed_cluster: source ? "" : cluster,
+        embed_multiplicities: source ? "" : JSON.stringify(
+          groups.map((g, i) => integer(String(spins[i] ?? 1))),
+        ),
         embed_indices: JSON.stringify(groups),
         embed_charges: JSON.stringify(
           groups.map((g, i) =>

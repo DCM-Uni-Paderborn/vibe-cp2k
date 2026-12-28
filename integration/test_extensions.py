@@ -11,12 +11,23 @@ from vibe_cp2k.runtime import check_text
 
 
 class ExtensionTests(unittest.TestCase):
+    def test_sirius_path(self):
+        from vibe_cp2k.pw_spectra import path_indices
+
+        k, segments = path_indices("G 0 0 0\nX 0.5 0 0\nM 0.5 0.5 0", [4, 4, 4])
+        np.testing.assert_array_equal(k, [[0, 0, 0], [1, 0, 0], [2, 0, 0], [2, 1, 0], [2, 2, 0]])
+        self.assertEqual(segments[-1]["start"], 2)
+        with self.assertRaisesRegex(ValueError, "NGRIDK"):
+            path_indices("G 0 0 0\nX 0.5 0 0", [3, 3, 3])
+
     def test_syntax(self):
         for opts, expected in [
             ({"admm": "On", "xc": "PBE0"}, "BASIS_SET AUX_FIT"),
             ({"correlation": "RI-MP2"}, "&RI_MP2"),
             ({"correlation": "RI-RPA"}, "&RI_RPA"),
             ({"correlation": "G0W0"}, "&GW"),
+            ({"correlation": "G0W0", "bse": "Singlet", "bse_window": "20 10"}, "&BSE"),
+            ({"correlation": "RI-MP2", "mp2_scale": "1.2 0.3"}, "SCALE_T 0.3"),
             ({"tddft": "On"}, "&TDDFPT"),
             ({"hubbard": "O 1 4.2"}, "U_MINUS_J [eV] 4.2"),
             ({"run": "MD", "metadyn": "Distance"}, "&METADYN"),

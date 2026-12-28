@@ -96,12 +96,14 @@ def _blocks(parent, key):
     return [b for b in parent.children if isinstance(b, Block) and b.name.upper() == key]
 
 
-def mixed(structure, o, charge, mult, ranks):
+def mixed(structure, o, charge, mult, ranks, locked=()):
     from .core import Atom, Structure
-    from .generator import build, cell_section, geometry, integer, line
+    from .generator import build, cell_section, geometry, global_block, integer, line, motion
 
-    if o.run not in ("ENERGY", "ENERGY_FORCE") or o.extra or o.multi:
-        raise ValueError("Use component settings only for MIXED single points")
+    if o.run not in ("ENERGY", "ENERGY_FORCE", "MD", "GEO_OPT") or o.extra or o.multi:
+        raise ValueError("Use MIXED component settings with ENERGY, ENERGY_FORCE, GEO_OPT or MD")
+    if o.run == "MD" and o.ensemble not in ("NVE", "NVT"):
+        raise ValueError("MIXED dynamics needs a fixed cell. Select NVE or NVT.")
     more = json.loads(o.mix_more or "[]")
     if not isinstance(more, list):
         raise TypeError("Additional MIXED components must be a JSON list")
@@ -160,7 +162,12 @@ def mixed(structure, o, charge, mult, ranks):
         spin = integer(settings.pop("multiplicity", mult))
         raw = build(
             component,
-            {**settings, "run": o.run, "boundary": o.boundary, "box": o.box},
+            {
+                **settings,
+                "run": "ENERGY_FORCE" if o.run in ("MD", "GEO_OPT") else o.run,
+                "boundary": o.boundary,
+                "box": o.box,
+            },
             q,
             spin,
             ranks=ranks,
@@ -192,7 +199,7 @@ def mixed(structure, o, charge, mult, ranks):
     return (
         "\n\n".join(
             [
-                section("GLOBAL", "PROJECT calculation", "RUN_TYPE " + o.run, "PRINT_LEVEL MEDIUM"),
+                global_block(o),
                 section(
                     "MULTIPLE_FORCE_EVALS",
                     "FORCE_EVAL_ORDER " + " ".join(str(i + 2) for i in range(len(blocks))),
@@ -206,6 +213,7 @@ def mixed(structure, o, charge, mult, ranks):
                     section("PRINT", section("FORCES ON")) if o.run == "ENERGY_FORCE" else "",
                 ),
                 *blocks,
+                motion(o, ranks, locked, axes, []),
             ]
         )
         + "\n"
@@ -214,23 +222,51 @@ def mixed(structure, o, charge, mult, ranks):
 
 def embed(structure, o, charge, mult, ranks):
     """Generate CP2K's environment, cluster, reference, high-level cluster sequence."""
-    from .core import Atom, Structure
-    from .generator import build, geometry, integer
+    from .core import SYMBOL_TO_Z, Atom, Structure
+    from .generator import build, geometry, indices, integer
 
-    if o.run != "ENERGY" or mult != 1 or o.multi or o.extra:
-        raise ValueError("Use a closed-shell ENERGY calculation for the two-fragment EMBED builder")
+    if o.run != "ENERGY" or o.multi or o.extra:
+        raise ValueError(
+            "Use ENERGY for density embedding. CP2K provides no EMBED nuclear gradients."
+        )
     labels, xyz, cell, axes, _ = geometry(structure, o)
     all_ids = list(range(1, len(labels) + 1))
     groups = json.loads(o.embed_indices)
-    if not isinstance(groups, list) or len(groups) != 2:
-        raise ValueError("Select the environment and cluster as two ordered EMBED fragments")
-    env, cluster = [valid_group(ids, len(labels)) for ids in groups]
-    if sorted(env + cluster) != all_ids:
+    if not isinstance(groups, list) or len(groups) < 2:
+        raise ValueError("Select at least two EMBED fragments")
+    if sorted(i for group in groups for i in valid_group(group, len(labels))) != all_ids:
         raise ValueError("EMBED fragments must partition all atoms without overlap")
-    charges = json.loads(o.embed_charges or "[0,0]")
-    if not isinstance(charges, list) or len(charges) != 2:
-        raise ValueError("Provide two EMBED fragment charges")
-    qe, qc = [0 if q is None else integer(q) for q in charges]
+    n = len(groups)
+    chosen = set(indices(o.embed_cluster or str(n), n))
+    if not 0 < len(chosen) < n:
+        raise ValueError("Select a nonempty high-level cluster and leave an environment")
+    charges = json.loads(o.embed_charges) if o.embed_charges else [0] * n
+    spins = json.loads(o.embed_multiplicities) if o.embed_multiplicities else [1] * n
+    if any(not isinstance(a, list) or len(a) != n for a in (charges, spins)):
+        raise ValueError("Provide one charge and multiplicity per EMBED fragment")
+    # CP2K evaluates E(reference) + E(high cluster) - E(cluster) by role index.
+    # Combine fragments into these roles before constructing the native map.
+    env, cluster = [], []
+    qe = qc = 0
+    me = mc = 1
+    for index, (group, q, m) in enumerate(zip(groups, charges, spins, strict=True), 1):
+        q = 0 if q is None else integer(q)
+        m = integer(m)
+        electrons = sum(SYMBOL_TO_Z[labels[j - 1]] for j in group) - q
+        if not 1 <= m <= electrons + 1 or (electrons - m + 1) % 2:
+            raise ValueError(f"Check EMBED charge and multiplicity for fragment {index}")
+        if index in chosen:
+            cluster.extend(group)
+            qc += q
+            mc += m - 1
+        else:
+            env.extend(group)
+            qe += q
+            me += m - 1
+    if me + mc - 1 != integer(mult):
+        raise ValueError(
+            "Match total multiplicity to aligned EMBED fragment spins or supply a native mapping"
+        )
     if qe + qc != integer(charge):
         raise ValueError("EMBED fragment charges must match the system charge")
     common = json.loads(o.embed_settings or "{}")
@@ -238,7 +274,7 @@ def embed(structure, o, charge, mult, ranks):
     if not isinstance(common, dict) or not isinstance(high, dict):
         raise TypeError("Use JSON objects for EMBED settings")
     convergence = []
-    for key in ("dens_conv_int", "dens_conv_max"):
+    for key in ("dens_conv_int", "dens_conv_max", "spin_dens_conv_int", "spin_dens_conv_max"):
         if key in common:
             limit = float(common.pop(key))
             if not np.isfinite(limit) or limit <= 0:
@@ -293,7 +329,7 @@ def embed(structure, o, charge, mult, ranks):
             {"scf": "OT", "basis_file": "BASIS_RI_cc-TZ", "basis": "cc-TZ"}
             | common
             | (high if i == 3 else {})
-            | {"run": "ENERGY", "wavefunction": "Off"}
+            | {"run": "ENERGY", "wavefunction": "Off", **({"spin": "UKS"} if mult > 1 else {})}
         )
         for key in ("gth", "basis_by_element"):
             if key in opts:
@@ -303,7 +339,7 @@ def embed(structure, o, charge, mult, ranks):
                 opts[key] = json.dumps(
                     {s: table[s] for s in {labels[j - 1] for j in ids} if s in table}
                 )
-        (fe,) = _blocks(parse(build(st, opts, q, 1, ranks=ranks)), "FORCE_EVAL")
+        (fe,) = _blocks(parse(build(st, opts, q, (me, mc, mult, mc)[i], ranks=ranks)), "FORCE_EVAL")
         (dft,) = _blocks(fe, "DFT")
         (qs,) = _blocks(dft, "QS")
         qs.children.extend(["EPS_DEFAULT 1.0E-15", "EPS_PGF_ORB 1.0E-30"])
@@ -517,3 +553,68 @@ def archive(body, log, folder, project, path):
     attach(b, report)
     b.write(path)
     validate_archive(path)
+
+
+def embed_series(trajectory, selection, settings, dest, charge, mult, plan):
+    """Rescore selected snapshots without evolving nuclei on unavailable gradients."""
+    import csv
+    from contextlib import chdir
+    from pathlib import Path
+
+    from vibeviewer.qvf import QVFReader
+
+    from .core import Atom, Structure
+    from .generator import build, indices
+    from .mdsource import source
+    from .observables import read
+
+    if (
+        not isinstance(settings, dict)
+        or settings.get("method", "EMBED") != "EMBED"
+        or settings.get("run", "ENERGY") != "ENERGY"
+    ):
+        raise ValueError("Provide EMBED ENERGY settings")
+    settings = settings | {"method": "EMBED", "run": "ENERGY"}
+    if not selection.strip() or settings.get("embed_source"):
+        raise ValueError("Select 1-based frames and specify EMBED fragments without a template")
+    dest = Path(dest).absolute()
+    plan.validate()
+    with source(Path(trajectory)) as src:
+        if (
+            not getattr(src, "periodicity_known", True)
+            and settings.get("boundary", "Structure") == "Structure"
+        ):
+            raise ValueError("Specify boundary NONE or periodicity and box for bare XYZ")
+        chosen = indices(selection, src.n)
+        if not chosen or "times" not in src.members:
+            raise ValueError("Select frames from a timed trajectory")
+        dest.mkdir()
+        wanted = set(chosen)
+        keys = ["coords", "times"] + (["lattice"] if "lattice" in src.members else [])
+        # Finish reading the checked members before starting any calculation.
+        for i, batch in enumerate(src.batches(keys, 0, src.n, 1), 1):
+            if i not in wanted:
+                continue
+            st = Structure(
+                [Atom(str(a), x) for a, x in zip(src.symbols, batch["coords"][0], strict=True)],
+                src.pbc,
+                batch["lattice"][0] if "lattice" in batch else None,
+            )
+            body = build(st, settings, charge, mult, ranks=plan.ranks)
+            d = dest / f"frame-{i}"
+            d.mkdir()
+            (d / "calculation.inp").write_text(body)
+            (d / "time_fs").write_text(str(float(batch["times"][0])))
+    with (dest / "energies.csv").open("x", newline="") as out:
+        writer = csv.writer(out)
+        writer.writerow(["frame", "time_fs", "embedded_energy_Ha"])
+        for i in chosen:
+            with chdir(dest / f"frame-{i}"):
+                plan.launch("calculation.inp", "calculation.out")
+                with QVFReader(Path("calculation.qvf")) as reader:
+                    report = read(reader)
+                if report["method"] != "EMBED" or not np.isfinite(report["total_Ha"]):
+                    raise ValueError(f"No valid EMBED result at frame {i}")
+                writer.writerow([i, Path("time_fs").read_text(), report["total_Ha"]])
+                out.flush()
+    return dest / "energies.csv"

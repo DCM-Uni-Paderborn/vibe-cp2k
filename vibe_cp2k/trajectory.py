@@ -383,7 +383,9 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body="", nati
                 section["x_wavefunction_frames"] = index
                 section["label"] = f"CP2K {optimization or 'MD'} · {len(steps)} wavefunctions"
             section["x_cp2k_steps"] = steps
-            section["x_cp2k_run_type"] = optimization or "MD"
+            section["x_cp2k_run_type"] = optimization or (
+                "EHRENFEST_DYN" if kind and kind[1] == "EHRENFEST_DYN" else "MD"
+            )
             if positions_only and not optimization and steps[0] > 0:
                 from .restarts import previous_key
 

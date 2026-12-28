@@ -87,6 +87,8 @@ def collect(inp, log, *, density=False):
     if done != 1 or failed:
         return
     project = project or "calculation"
+    if run is None and re.search(r"(?im)^\s*RUN_TYPE\s+TMC\b", body):
+        run = "TMC"
     if re.fullmatch(r"vsk_[0-9a-f]{32}", project) and any(folder.glob("*_cp2k_pbe_*.inp")):
         from .sketch_results import export
 
@@ -94,6 +96,11 @@ def collect(inp, log, *, density=False):
         return
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", project):
         raise ValueError("Use simple project names for automatic QVF conversion")
+    if run in ("BSSE", "NEGF", "MC", "TMC", "TAMC"):
+        from .run_results import convert
+
+        convert(run, body, log, project)
+        return
     if (
         folder.resolve() == Path.cwd()
         and Path("active.molden").is_file()
@@ -133,7 +140,7 @@ def collect(inp, log, *, density=False):
                 source = Path(tmp) / "system.qvf"
                 archive(body, log.read_text(errors="replace"), folder, project, source)
                 primary.hardlink_to(source)
-    if run not in ("MD", "GEO_OPT", "CELL_OPT", "BAND") and coords:
+    if run not in ("MD", "GEO_OPT", "CELL_OPT", "BAND", "EHRENFEST_DYN", "MIMIC") and coords:
         primary = log.with_suffix(".qvf")
         if not os.path.lexists(primary):
             with tempfile.TemporaryDirectory(dir=folder, prefix=".result-") as work:
@@ -172,7 +179,7 @@ def collect(inp, log, *, density=False):
         target = xyz.with_suffix(".qvf")
         if not xyz.is_file() or xyz.is_symlink() or os.path.lexists(target):
             continue
-        if run in ("MD", "GEO_OPT", "CELL_OPT"):
+        if run in ("MD", "GEO_OPT", "CELL_OPT", "EHRENFEST_DYN"):
             electronic = bool(re.search(r"(?im)^\s*FILENAME\s+orbitals\b", body))
             pack_trajectory(
                 log, xyz, target, density=density, positions_only=not electronic, body=body

@@ -18,6 +18,47 @@ from vibe_cp2k.subsystems import links
 
 
 class MethodResults(unittest.TestCase):
+    def test_orbital_probabilities(self):
+        from vibe_cp2k.embedding import pair_statistics
+
+        x = np.array([[[0.5]], [[0.5]]])
+        for g in (np.array([[[[0.5]]]]), np.full((3, 1, 1, 1, 1), 0.25)):
+            row = pair_statistics(x, g)
+            np.testing.assert_allclose(row["pair_probabilities"], [[0.25] * 4])
+            self.assertAlmostEqual(row["max_pair_entropy_nats"], np.log(4))
+        with self.assertRaisesRegex(ValueError, "probabilities"):
+            pair_statistics(x, np.full((1, 1, 1, 1), 2.0))
+
+    def test_optical(self):
+        from vibe_cp2k.excitations import optical
+
+        log = "BSE|   1 Singlet -ABBA- 4.1\nBSE| 1 -ABBA- 0.0 0.2 0.0 0.012\n"
+        data = excited(log)
+        self.assertAlmostEqual(optical(data, axis="Y")["sum_f"], 0.036)
+        self.assertEqual(optical(data, axis="X")["sum_f"], 0)
+        s = optical(data)
+        self.assertAlmostEqual(sum(s["strength_per_eV"]) * np.diff(s["energy_eV"])[0], 0.012)
+        with self.assertRaises(ValueError):
+            excited(log.replace("1 -ABBA-", "2 -ABBA-"))
+        with self.assertRaisesRegex(ValueError, "strengths"):
+            optical(excited("BSE| 1 Triplet -TDA- 2.4\n"))
+
+    def test_spatial_orbitals(self):
+        from vibe_cp2k.fields import NDDO
+        from vibe_cp2k.minimal import _transform
+
+        s = np.array([[1.0, 0.3], [0.3, 1.0]])
+        c = np.array([[1.0, 1.0], [1.0, -1.0]]) / np.sqrt(2.0)
+        for mode in NDDO:
+            w, _ = _transform(c, s, mode)
+            np.testing.assert_allclose(w.T @ s @ w, np.eye(2), atol=1.0e-12)
+        mapped, _ = _transform(w, s, "DFTB")
+        np.testing.assert_allclose(mapped, w, atol=1.0e-12)
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            _transform(c, s, "GFN2-xTB")
+        with self.assertRaisesRegex(ValueError, "dependence"):
+            _transform(c, np.ones_like(s), "PM6")
+
     def test_checkpoint(self):
         from vibe_cp2k.ipi import resume_xml
         from vibe_cp2k.pint import normal_modes

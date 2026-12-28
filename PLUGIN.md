@@ -4,7 +4,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.28.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.29.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -149,7 +149,7 @@ periodic cell. The suggested bonds are geometric estimates. Check all cuts
 against the molecular topology. In QMMM, select the QM region and assign
 charge, multiplicity, coupling, link pairs, cap species and scaling factors.
 MIXED accepts ordered atom lists with component settings and a mixing weight.
-EMBED needs a compatible native template. Assign atoms and charges to each
+For EMBED, use the fragment builder or a native template. Assign atoms and charges to each
 component to rebuild the fragment map. Applying the selection verifies the
 geometry revision and regenerates the input.
 
@@ -161,6 +161,89 @@ report possible mismatches in XC, Poisson periodicity, k-point sampling and
 RI auxiliary settings. Inputs with macros or includes require separate
 review after preprocessing. Confirm the functional, valence, boundary
 conditions and numerical convergence for the actual calculation.
+
+## Guided calculations
+
+Use the same settings in the editor and in a JSON file for the CLI.
+For example, save `{"auto_setup":"Match model","run":"ENERGY"}` as
+`settings.json` and run the following command.
+
+```sh
+vibe-cp2k --generate examples/water.xyz --settings settings.json > calculation.inp
+```
+
+`Match model` uses the chosen electronic method. It checks element coverage,
+matching valence and auxiliary bases where required, spin, solver and
+boundary conditions. `Choose GPW or all-electron GAPW` allows a switch to
+all-electron GAPW when the GPW libraries lack coverage. Review the
+generated comments, basis names, core grid and convergence before a
+production run. `Manual` remains the default.
+
+### Spatial fields
+
+For isolated, restricted ENERGY or ENERGY_FORCE calculations set
+`minimal_orbitals` to `Spatial fields`. Keep `minimal.basis` and the CP2K
+output together. xTB uses the exported Gaussian basis and checks the AO
+overlap metric. NDDO maps orthogonal model orbitals into the Gaussian basis
+by symmetric orthogonalization. The radial functions are absent from DFTB
+Slater–Koster tables. For DFTB, choose `dftb_radials` explicitly. Use
+`Approximate · MIN-PBE` for an illustration or `Fitted GTOs` and supply
+`DFTB_FIT` basis records in `dftb_basis`. The projection preserves
+orthonormality. Its spatial detail depends on that radial model.
+Inspect the QVF provenance before interpreting orbitals, density or ELF.
+
+### Periodic structure and response
+
+* Choose `sirius_results` = `Bands, DOS and moments`. Keep `sirius.txt` and
+  the DOS files with the calculation. Enter fractional mesh vertices in
+  `sirius_path`, e.g. `G 0 0 0` then `X 0.5 0 0` on separate lines on an
+  even grid. A path needs the full mesh and uses only the bands printed
+  by SIRIUS. The spin plot projects local magnetic moments onto a plane.
+* `mp2_scale` sets opposite-spin and same-spin RI-MP2 factors in that order.
+  For G0W0 choose `bse` = `Singlet` or `Triplet` and `bse_solver` = `Full`
+  or `TDA`. Optionally limit `bse_window` to two widths in eV (occupied,
+  empty) and specify `bse_count`. A spectrum needs printed oscillator
+  strengths. Directional spectra additionally need transition components.
+* Active-space diagnostics use the one- and two-particle density matrices
+  to obtain empty, alpha, beta and double probabilities and entropy in
+  nats for each orbital pair in the solver input basis. In unrestricted
+  calculations the paired spin orbitals can differ spatially.
+
+```sh
+vibe-cp2k --optical calculation.qvf --fwhm-ev 0.25 --line-shape Gaussian --polarization Average
+vibe-cp2k --observables calculation.qvf
+vibe-cp2k --embed-series trajectory.xyz --settings embed.json --frames 1,3-5 -o rescore
+```
+
+The optical command accepts BSE or TDDFPT records, Gaussian or Lorentzian
+broadening and Average, X, Y or Z polarization. Each line is normalized
+to its oscillator strength. The last example takes EMBED ENERGY settings,
+a CP2K XYZ or QVF trajectory and a new directory. It computes independent
+energies for selected frames, with per-frame QVF files and `energies.csv`.
+CP2K EMBED supplies no forces for propagating these snapshots.
+
+### Other run types
+
+Select `run` and review the generated sections. Atom numbering starts at 1.
+
+| Run | Settings and scope |
+| --- | --- |
+| BSSE | Molecular GPW or GAPW. Supply `bsse_groups` as a JSON list of atom lists, e.g. `[[1,2],[3,4]]`. For two fragments, `bsse_states` accepts charge and multiplicity pairs. The importer cross-checks the five energies when present. |
+| MC | One periodic orthorhombic box. Hybrid MC or molecular moves using `sample_psf` for a repeated molecule. |
+| TAMC | Quickstep with a distance `tamc_pair`, e.g. `1 2`. The importer labels hybrid trials and slow coordinates separately. A trial frame does not imply acceptance. |
+| TMC | Use multiple ranks, increasing temperatures and `calculation.inp` in the working directory. Allow more than 20 seconds of wall time. One trajectory per sampled temperature. |
+| EHRENFEST_DYN | Molecular GPW or GAPW, ETRS propagation, optional `ehrenfest_pulse` along X, Y or Z, time step in atomic units and dipole series. |
+| NEGF | Periodic spin-paired GPW at Γ. Set `transport_layers` to seven atom lists in order – two translated bulk cells, screening, device, screening and two translated bulk cells. Review the contact bias, Fermi estimates and `transport_window` (lower and upper energy in eV and point count). Inspect current, transmission and scattering DOS after convergence. |
+| MIMIC | Isolated GPW client. Use an MCL-enabled CP2K and a compatible external partner. The partner manages the coupled trajectory. |
+
+Use `CP2K_MIMIC_EXECUTABLE` to point to a separate client. Place the
+partner command last, using its absolute executable path. For a trusted
+MCL regression recording, match the original number of client ranks.
+
+```sh
+vibe-cp2k --mpi 4 --omp 1 --mimic-replay MCL_LOG_1
+vibe-cp2k --mpi 4 --omp 1 --server-ranks 1 --mimic-server /path/to/partner
+```
 
 ## Inspect CP2K results
 
@@ -349,7 +432,7 @@ positive in tension, in GPa. Pressure is minus one third of the trace.
 The MD stress stream can include a kinetic contribution. A repeated final
 optimization geometry does not create a new convergence measurement.
 
-Open the trajectory and expand **Trajectory and convergence**. Select a
+Open the trajectory and expand **Trajectory, spectra, spin and convergence**. Select a
 quantity and press **Plot**. Frame numbers here start at one. Use the
 trajectory control to move the history cursor or update the projected
 force arrows. A, B and C lengths, angles and volumes use the cell at each
@@ -433,7 +516,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.28.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.29.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -486,7 +569,7 @@ Local paths avoid copying a file and pick up a matching
 drop handler transfer QVF and XYZ files in acknowledged blocks of at most
 384 KiB, one file at a time. They can only read the selected files.
 For an explicit cell, velocity or force
-file use **Trajectory and convergence → Large trajectory · stream from
+file use **Trajectory, spectra, spin and convergence → Large trajectory · stream from
 disk → Open for playback**. The same panel can run an analysis without
 loading the file into a scene.
 
@@ -716,8 +799,15 @@ intra-region links. Inspect the MM charges at the boundary. The reported
 MM remainder subtracts CP2K's printed combined QM and coupling energy
 from the total and is limited by the printed precision.
 
-With a CHARMM PSF and its parameter file, the region editor uses the PSF
-bond table. Each cut needs one link. For each boundary MM atom the FIST
+With a CHARMM PSF and parameters or an AMBER topology the region editor
+uses the bond table. `qm_boundary` defaults to `Manual`. `Auto links` fills
+missing C–C cuts with H caps and IMOMM alpha 1.38. Review bond orders.
+Provide explicit links for other cuts. `Auto links and integer charge`
+infers the QM charge only if the selected partial charges sum to an integer.
+`Auto links and balance charges` uses the requested QM charge and adjusts
+new boundary MM charges by the smallest squared change subject to the
+charge sum, without reversing or increasing their magnitudes. Review
+the generated scales and the physical choice of the boundary. Each cut needs one link. For each boundary MM atom the FIST
 factor scales its classical charge and the QM/MM factor scales that
 result for embedding. Both MM sums plus the selected quantum charge
 must match the total. For other potentials check the distance-based
@@ -727,12 +817,17 @@ MIXED accepts two JSON component settings objects and a first weight w
 for w X + (1 − w) Y. Choose **Add component** or supply additional
 settings in the JSON array `mix_more` and all weights in `mix_weights`,
 for example `0.2 0.3 0.5`. Give one nonnegative weight per component,
-with sum one. Use ENERGY or ENERGY_FORCE, a common structure,
-and consistent energy references.
+with sum one. Use a common structure and consistent energy references.
+Choose ENERGY, ENERGY_FORCE, GEO_OPT or MD (NVE or NVT). Retain the
+mixing energy log next to the trajectory. The importer matches component
+energies to saved steps and checks the weighted sum.
 
-For a closed-shell EMBED energy calculation without a template, select
-two ordered fragments covering all atoms exactly once, environment first
-and cluster second. Supply their integer charges. The generator creates
+For EMBED ENERGY, define `embed_indices` as disjoint one-based atom lists
+covering the system exactly once. Supply integer `embed_charges`. Select
+one or more fragment numbers with `embed_cluster`, e.g. `1 3` out of four.
+The remaining fragments form the environment. The default cluster is the
+last fragment. `embed_multiplicities` takes a JSON list in fragment order.
+Open-shell fragments use aligned high-spin coupling. Match the total spin. The generator creates
 the environment, cluster, full-system reference and higher-level cluster
 evaluations. The two cluster calculations have the same default model.
 Choose a different cluster treatment explicitly in `embed_high`.

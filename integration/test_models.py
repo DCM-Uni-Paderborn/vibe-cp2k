@@ -68,6 +68,21 @@ class Methods(unittest.TestCase):
         self.assertNotIn("&XC", pm6)
         self.assertIn("METHOD PM6", pm6)
 
+    def test_automatic_selection(self):
+        opts = {"auto_setup": "Match model", "electronic": "LRIGPW"}
+        text = build(water(), opts)
+        self.assertIn("ANALYTIC (NONE)", text)
+        self.assertIn("LRI_AUX", text)
+        self.assertIn("GTH-PBE-q6", text)
+        with self.assertRaisesRegex(ValueError, "valence"):
+            build(water(), opts | {"gth": '{"O":"GTH-PBE-q4"}'})
+        with self.assertRaisesRegex(ValueError, "isolated"):
+            build(water(), opts | {"kmesh": "1 1 1"})
+        auto = {"auto_setup": "Choose GPW or all-electron GAPW"}
+        self.assertIn("Automatic setup: GPW", build(water(), auto))
+        with self.assertRaisesRegex(ValueError, "explicit"):
+            build(water(), auto | {"basis": "TZV2P-MOLOPT-GTH"})
+
     def test_ri_auxiliary_valence(self):
         with TemporaryDirectory() as work:
             path = Path(work) / "BASIS"

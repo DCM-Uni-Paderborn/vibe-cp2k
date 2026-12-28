@@ -103,6 +103,13 @@ def sirius_engine():
 
 def engine(inp):
     text = input_text(inp)
+    if re.search(r"(?im)^\s*RUN_TYPE\s+MIMIC\b", text):
+        companion = SUITE / "libexec/cp2k-mimic/cp2k.psmp"
+        if os.environ.get("CP2K_MIMIC_EXECUTABLE"):
+            return Path(os.environ["CP2K_MIMIC_EXECUTABLE"]).expanduser().absolute()
+        if LOCAL and not os.environ.get("CP2K_EXECUTABLE") and companion.is_file():
+            return companion
+        return ENGINE
     if (
         re.search(r"(?im)^[ \t]*SPINORS[ \t]+(?:T|TRUE|ON|YES|1)\b", text)
         and re.search(r"(?im)^\s*&MO_KP\b", text)
@@ -251,7 +258,17 @@ class Plan:
             )
         )
 
-    def launch(self, inp, out, *, convert=True, density=False):
+    def launch(
+        self,
+        inp,
+        out,
+        *,
+        convert=True,
+        density=False,
+        mimic_replay=None,
+        mimic_server=None,
+        server_ranks=1,
+    ):
         self.validate()
         env = dict(os.environ)
         if "VQ_CPUS" in env and int(env["VQ_CPUS"]) < self.cpus:
@@ -288,7 +305,14 @@ class Plan:
                 "--",
                 *cmd,
             ]
-        if self.ranks > 1:
+        mimic = bool(re.search(r"(?im)^\s*RUN_TYPE\s+MIMIC\b", text))
+        if (mimic_replay or mimic_server) and not mimic:
+            raise ValueError("Select RUN_TYPE MIMIC for a MiMiC partner")
+        if mimic:
+            from .runs import mimic_command
+
+            cmd = mimic_command(cmd, env, MPI, self.ranks, mimic_server, server_ranks, mimic_replay)
+        elif self.ranks > 1:
             if ENGINE.suffix in (".sopt", ".ssmp"):
                 raise ValueError("A serial CP2K executable cannot use multiple MPI ranks")
             cmd = [*mpi_command(MPI, self.ranks), *cmd]
@@ -683,6 +707,29 @@ def main():
     parser.add_argument(
         "--no-qvf", action="store_true", help="Skip automatic QVF conversion after CP2K finishes"
     )
+    parser.add_argument(
+        "--embed-series",
+        metavar="TRAJECTORY",
+        help="Recompute selected QVF or CP2K XYZ frames with EMBED ENERGY",
+    )
+    parser.add_argument("--frames", help="1-based frame numbers and ranges for --embed-series")
+    parser.add_argument(
+        "--optical", type=Path, help="BSE/TDDFPT oscillator strength density from QVF"
+    )
+    parser.add_argument("--fwhm-ev", type=float, default=0.25)
+    parser.add_argument("--line-shape", choices=("Gaussian", "Lorentzian"), default="Gaussian")
+    parser.add_argument("--polarization", choices=("Average", "X", "Y", "Z"), default="Average")
+    parser.add_argument(
+        "--mimic-replay", type=Path, help="Replay trusted MCL test data with a MiMiC client"
+    )
+    parser.add_argument(
+        "--mimic-server",
+        nargs=argparse.REMAINDER,
+        help="Local MCL partner executable and arguments (place last)",
+    )
+    parser.add_argument(
+        "--server-ranks", type=int, default=1, help="Local MPI ranks for the MiMiC partner"
+    )
     parser.add_argument("--mpi", type=int, default=1)
     parser.add_argument("--omp", type=int, default=4)
     parser.add_argument("-i", default="calculation.inp")
@@ -695,6 +742,27 @@ def main():
     if args.ligand and not args.parameterize:
         parser.error("--ligand requires --parameterize host.pdb")
     try:
+        if args.embed_series:
+            import json
+
+            from .subsystems import embed_series
+
+            if not args.settings or not args.frames or args.o == "calculation.out":
+                raise ValueError("Provide --settings JSON_FILE, --frames 1,3-4 and -o NEW_FOLDER")
+            print(
+                embed_series(
+                    args.embed_series,
+                    args.frames,
+                    json.loads(Path(args.settings).read_text()),
+                    args.o,
+                    args.charge,
+                    args.multiplicity,
+                    Plan(args.mpi, args.omp),
+                )
+            )
+            return
+        if args.frames:
+            raise ValueError("--frames requires --embed-series")
         if args.archive_job:
             from .provenance import archive_job
 
@@ -729,22 +797,27 @@ def main():
             or args.vibrations
             or args.hills
             or args.response
+            or args.optical
         ):
             import json
 
             from .active_path import adapt
             from .studies import convergence, states
 
-            if args.vibrations or args.response:
+            if args.vibrations or args.response or args.optical:
                 from vibeviewer.qvf import QVFReader
 
                 from .observables import read
                 from .special import harmonic
 
-                with QVFReader(args.vibrations or args.response) as r:
+                with QVFReader(args.vibrations or args.response or args.optical) as r:
                     if r.has_edit_overlay:
                         raise ValueError("Choose unedited CP2K data")
-                    if args.vibrations:
+                    if args.optical:
+                        from .excitations import optical
+
+                        report = optical(read(r), args.fwhm_ev, args.line_shape, args.polarization)
+                    elif args.vibrations:
                         if not r.has_section("modes"):
                             raise ValueError("Missing vibrational modes")
                         report = harmonic(
@@ -1169,7 +1242,13 @@ def main():
                     print(item["path"])
         else:
             Plan(args.mpi, args.omp).launch(
-                args.i, args.o, convert=not args.no_qvf, density=args.density_matrix
+                args.i,
+                args.o,
+                convert=not args.no_qvf,
+                density=args.density_matrix,
+                mimic_replay=args.mimic_replay,
+                mimic_server=args.mimic_server,
+                server_ranks=args.server_ranks,
             )
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

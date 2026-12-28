@@ -116,7 +116,7 @@ def check_boundary(qm, links, bonds, charges, qm_charge, total):
     pairs = {(i, j) for i, j, *_ in actual}
     if pairs != boundary:
         raise ValueError(
-            f"PSF boundary mismatch. Missing {sorted(boundary - pairs)}, extra {sorted(pairs - boundary)}"
+            f"Topology boundary mismatch. Missing {sorted(boundary - pairs)}, extra {sorted(pairs - boundary)}"
         )
     factors = {j: scale or [1.0, 1.0] for _, j, _, _, scale in actual}
     classical = embedding = float(qm_charge)
@@ -129,13 +129,93 @@ def check_boundary(qm, links, bonds, charges, qm_charge, total):
         raise ValueError(
             f"QM/MM charge mismatch. Expected {total}, QM plus FIST {classical:g}, QM plus embedding {embedding:g}. Review charges and link scales."
         )
+    return classical, embedding
+
+
+def _link_scales(values, correction):
+    """Closest boundary charges to the originals with no sign flip or amplification."""
+    import numpy as np
+
+    q = np.asarray(values, dtype=float)
+    if not np.isfinite(q).all() or not math.isfinite(correction):
+        raise ValueError("Nonfinite link charges")
+    if abs(correction) <= 1.0e-5:
+        return np.ones(len(q))
+    lo, hi = np.minimum(-q, 0.0), np.maximum(-q, 0.0)
+    if not len(q) or not lo.sum() - 1.0e-6 <= correction <= hi.sum() + 1.0e-6:
+        raise ValueError(
+            "Cannot balance charges by reducing boundary charges alone. Change the QM selection or supply reviewed link factors."
+        )
+    # Lagrange multiplier for minimum squared change subject to bounds.
+    left, right = lo.min(), hi.max()
+    for _ in range(60):
+        mid = (left + right) / 2
+        if np.clip(mid, lo, hi).sum() < correction:
+            left = mid
+        else:
+            right = mid
+    change = np.clip((left + right) / 2, lo, hi)
+    return np.clip(1 + np.divide(change, q, out=np.zeros_like(q), where=q != 0), 0, 1)
+
+
+def resolve_boundary(o, symbols, qm, bonds, charges, total):
+    """Resolve the actual topology before generating the QM basis and electron count."""
+    from .subsystems import cuts
+
+    q = set(qm)
+    selected = math.fsum(charges[i - 1] for i in q)
+    if o.qm_boundary != "Manual":
+        missing = []
+        explicit = cuts(o.qm_links, q, len(symbols))
+        keep = {(i, j) for i, j, *_ in explicit}
+        for a, b in bonds:
+            i, j = a + 1, b + 1
+            if (i in q) == (j in q):
+                continue
+            if j in q:
+                i, j = j, i
+            if (i, j) in keep:
+                continue
+            if symbols[i - 1] != "C" or symbols[j - 1] != "C":
+                raise ValueError(
+                    f"Check bond {i}–{j}. Specify cap and alpha for non-C–C cuts or move the boundary."
+                )
+            missing.append((i, j))
+        if o.qm_boundary == "Auto links and integer charge":
+            if abs(selected - round(selected)) > 1.0e-5:
+                raise ValueError(
+                    f"Selected MM charges sum to {selected:g} e. Specify an integer QM charge and review the boundary."
+                )
+            o.qm_charge = round(selected)
+        scales = [1.0] * len(missing)
+        if o.qm_boundary == "Auto links and balance charges":
+            delta = (
+                total - o.qm_charge - math.fsum(c for i, c in enumerate(charges, 1) if i not in q)
+            )
+            delta -= math.fsum(
+                charges[j - 1] * (scale[0] - 1.0) for _, j, _, _, scale in explicit if scale
+            )
+            scales = _link_scales([charges[j - 1] for i, j in missing], delta)
+        rows = [
+            f"{i} {j} 1.38 H {factor:.15g} 1"
+            for (i, j), factor in zip(missing, scales, strict=True)
+        ]
+        o.qm_links = "\n".join([o.qm_links, *rows]).strip()
+    classical, embedding = check_boundary(qm, o.qm_links, bonds, charges, o.qm_charge, total)
+    actual = cuts(o.qm_links, q, len(symbols))
+    o.boundary_summary = (
+        f"# QM/MM: {len(q)} QM atoms, topology charge {selected:.10g}, QM charge {o.qm_charge}, {len(actual)} links\n"
+        f"# QM + MM charge: FIST {classical:.10g}, embedding {embedding:.10g}, system {total}\n"
+    )
+    if actual and o.qm_boundary != "Manual":
+        o.boundary_summary += "# Review generated C-C cuts for single bonds, H caps, IMOMM alpha 1.38 and charge scales.\n"
 
 
 def charmm(o, symbols, axes, charge, xyz, cell, qm=()):
     """Use a CHARMM PSF for connectivity and atom types. Keep coordinates in the host."""
     fmt, paths, types, charges, bonds = psf_topology(o, symbols, axes, charge, xyz, cell)
     if qm:
-        check_boundary(qm, o.qm_links, bonds, charges, o.qm_charge, charge)
+        resolve_boundary(o, symbols, qm, bonds, charges, charge)
     topo = f"CONN_FILE_FORMAT {fmt}\nCONN_FILE_NAME " + paths[0]
     params = section("FORCEFIELD", "PARMTYPE CHM", "PARM_FILE_NAME " + paths[1])
     ewald = (

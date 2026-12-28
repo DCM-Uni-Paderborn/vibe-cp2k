@@ -145,7 +145,7 @@ def cached(source, ligand=None):
     return target
 
 
-def amber(o, symbols, xyz, cell, axes, charge):
+def amber(o, symbols, xyz, cell, axes, charge, qm=(), *, topology_only=False):
     if axes not in {"NONE", "XYZ"}:
         raise ValueError("Use Custom MM for partial periodicity")
     path = Path(o.amber_path)
@@ -187,7 +187,15 @@ def amber(o, symbols, xyz, cell, axes, charge):
         raise ValueError(
             "Choose a standard additive AMBER topology without perturbations or extra sites"
         )
-    check_bonds([(b.atom1.idx, b.atom2.idx) for b in top.bonds], xyz, cell, axes)
+    bonds = [(b.atom1.idx, b.atom2.idx) for b in top.bonds]
+    check_bonds(bonds, xyz, cell, axes)
+    charges = [a.charge for a in top.atoms]
+    if topology_only:
+        return charges, bonds
+    if qm:
+        from .forcefield import resolve_boundary
+
+        resolve_boundary(o, symbols, qm, bonds, charges, charge)
     scales = []
     for field, standard in (("scee", 1.2), ("scnb", 2.0)):
         values = [

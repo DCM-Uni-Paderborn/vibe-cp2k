@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-0.28.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-0.29.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-0.28.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-0.29.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -48,6 +48,34 @@ The external calculation files are excluded from release archives.
 ```sh
 python integration/verify.py development --corpus /path/to/reference-root
 ```
+
+## Short workflow checks for 0.29.0
+
+Run `python -m unittest -v test_models test_guided_runs test_method_results`
+from `integration` with CP2K and the desktop packages available. The
+development suite adds the fragment, post-SCF and trajectory checks.
+The [workflow guide](PLUGIN.md#guided-calculations) describes the settings.
+
+Release smoke tests used the same CP2K source revision on Apple silicon and
+Linux CPUs, with additional builds for the optional libraries. They used
+small systems and short trajectories. The following observations check
+that data reached the intended output and were internally consistent.
+
+| Case | Check |
+| --- | --- |
+| Water and periodic hydrogen | Match installed valence data and run GPW. Check generated GAPW and auxiliary basis inputs. |
+| Molecular water | Evaluate nonconstant finite MO, density and ELF grids for nine NDDO models, five xTB variants and DFTB. Exercise both DFTB radial options. |
+| Ethane | Check automatic links and charge scaling in PSF and AMBER QM/MM force calculations. |
+| Coupled calculations | Restart three-atom MIXED dynamics, compare component energies at saved steps and rescore selected open-shell hydrogen snapshots with EMBED. |
+| Silicon and iron | Check mesh paths, integrated occupied DOS and noncollinear moment projections. |
+| Molecular correlation and response | Check RI-MP2 scaling, singlet and triplet BSE, directional spectra and hydrogen FCI pair probabilities through the active-space socket. |
+| Guided runs | Check dimer counterpoise energies, argon MC and TMC samples, water TAMC trials, hydrogen dipoles during Ehrenfest propagation and converged transmission through a hydrogen chain. |
+
+For MiMiC the four-rank CP2K regression client replayed recorded MCL
+messages. The final energy agreed with the upstream reference to within
+`1e-9` hartree. A live external server was outside this check. These
+tests do not establish basis convergence, radial-model accuracy, long-term
+stability or sampling efficiency.
 
 ## Longer numerical checks
 

@@ -15,6 +15,7 @@ KEYS = {
     "qm_charge",
     "qm_mult",
     "qm_links",
+    "qm_boundary",
     "coupling",
     "mix_first",
     "mix_second",
@@ -25,6 +26,8 @@ KEYS = {
     "embed_indices",
     "embed_charges",
     "embed_map",
+    "embed_cluster",
+    "embed_multiplicities",
     "lj",
     "potential",
 }
@@ -77,15 +80,26 @@ def model(structure, values, charge, mult, ranks=1, frozen=()):
             if 0.3 < r <= 1.2 * (radii[i] + radii[j]):
                 bonds.append([int(i) + 1, int(j) + 1, round(float(r), 5)])
     data["bonds"] = bonds
-    if (
+    psf = (
         values.get("potential") == "CHARMM PSF"
         and values.get("psf_path")
         and values.get("prm_path")
-    ):
+    )
+    amber_file = values.get("potential") == "AMBER topology" and values.get("amber_path")
+    if psf or amber_file:
         from .dynamics import image
         from .forcefield import psf_topology
 
-        _, _, _, charges, edges = psf_topology(options(values), symbols, axes, charge, xyz, cell)
+        if psf:
+            _, _, _, charges, edges = psf_topology(
+                options(values), symbols, axes, charge, xyz, cell
+            )
+        else:
+            from .amber import amber
+
+            charges, edges = amber(
+                options(values), symbols, xyz, cell, axes, charge, topology_only=True
+            )
         data["charges"] = charges
         data["bonds"] = []
         for i, j in edges:

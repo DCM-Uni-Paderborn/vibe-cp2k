@@ -100,11 +100,73 @@ def stress(path, report, times):
     report.update(stress_GPa=stresses, pressure_GPa=pressure)
 
 
+def mixed_history(path, body, report):
+    """Align the GENMIX energy records, including strided and restarted runs."""
+    from .observables import keyword
+
+    formula = keyword(body, "MIXING_FUNCTION")
+    if not formula or not path.is_file() or path.is_symlink():
+        return
+    weights = [float(w) for w in keyword(body, "VALUES").split()]
+    if formula == "w*X+(1-w)*Y" and len(weights) == 1:
+        weights.append(1 - weights[0])
+    elif formula != "+".join(f"w{i}*x{i}" for i in range(1, len(weights) + 1)):
+        return
+    count = len(weights)
+    if count < 2 or not np.isfinite(weights).all():
+        raise ValueError("Invalid MIXED weights")
+    rows = {}
+    wanted = set(report["step"])
+    last = -1
+    with path.open() as stream:
+        for line in stream:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            fields = line.split()
+            step = int(fields[0])
+            if step <= last or len(fields) != count + 4:
+                raise ValueError("Unexpected MIXED step or component count")
+            last = step
+            if step in wanted:
+                # The last column is CP2K's reference energy.
+                time, energy, *parts = map(float, fields[1:-1])
+                if (
+                    not np.isfinite([time, energy, *parts]).all()
+                    or abs(np.dot(parts, weights) - energy) > 2e-9
+                ):
+                    raise ValueError("MIXED energy and component sum disagree")
+                rows[step] = (time, energy, parts)
+    for step, t, e in zip(report["step"], report["time_fs"], report["potential_Ha"], strict=True):
+        if t is None:
+            continue
+        if step not in rows or abs(t - rows[step][0]) > 5.01e-4 or abs(e - rows[step][1]) > 1e-8:
+            raise ValueError("MIXED energies cannot be aligned to position samples")
+    for j, w in enumerate(weights):
+        report[f"component_{j + 1}_weight"] = w
+        report[f"component_{j + 1}_Ha"] = [
+            rows[s][2][j] if s in rows else None for s in report["step"]
+        ]
+
+
 def history(builder, body, xyz, steps, log, cells, optimization, work):
     from .observables import attach, force_metrics, model
     from .trajectory import _xyz_frames
 
     report, groups = model(builder, body, xyz.parent)
+    if re.search(r"(?im)^\s*RUN_TYPE\s+EHRENFEST_DYN\b", body):
+        report["method"] = "EHRENFEST_DYN"
+        with log.open(errors="replace") as stream:
+            moments = []
+            for line in stream:
+                if "Dipole moment [Debye]" in line:
+                    hit = re.match(r"\s*X=\s*(\S+)\s+Y=\s*(\S+)\s+Z=\s*(\S+)", next(stream, ""))
+                    if hit:
+                        moments.append([float(v) for v in hit.groups()])
+        if steps == list(range(len(moments))) and np.isfinite(moments).all():
+            for i, axis in enumerate("xyz"):
+                report["dipole_" + axis + "_Debye"] = [row[i] for row in moments]
+    if re.search(r"(?im)^\s*METHOD\s+MIXED\b", body):
+        report["method"] = "MIXED"
 
     def path(suffix):
         return xyz.with_name(re.sub(r"-pos-(\d+)\.xyz$", suffix, xyz.name))
@@ -118,7 +180,12 @@ def history(builder, body, xyz, steps, log, cells, optimization, work):
         )
     ):
         return
-    report.update(step=steps, run_type=optimization or "MD")
+    report.update(
+        step=steps,
+        run_type="EHRENFEST_DYN"
+        if report.get("method") == "EHRENFEST_DYN"
+        else optimization or "MD",
+    )
     report.setdefault("method", "CP2K")
     if not groups:
         groups = {"all": None}
@@ -139,6 +206,8 @@ def history(builder, body, xyz, steps, log, cells, optimization, work):
         convergence(log, report, steps)
     else:
         report["time_fs"] = times
+        if report["method"] == "MIXED":
+            mixed_history(path(r"-mix-\1.ener"), body, report)
         table = path(r"-\1.ener")
         if table.is_file() and not table.is_symlink():
             data = array(np.loadtxt(table, ndmin=2))

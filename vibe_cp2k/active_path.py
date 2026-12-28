@@ -359,6 +359,13 @@ def _solve(source, folder, settings, charge, mult, plan, indices, minimum, ident
                     result = read(reader)
                     row["energy_Ha"] = result["energy"]
                     row["spin2"] = result["spin2"]
+                    for key in (
+                        "max_pair_entropy_nats",
+                        "pair_entropy_nats",
+                        "most_entangled_pair_1based",
+                    ):
+                        if key in result:
+                            row[key] = result[key]
                 if reuse:
                     if json.loads((step / "selection.json").read_text()) != json.loads(
                         json.dumps(row, allow_nan=False)

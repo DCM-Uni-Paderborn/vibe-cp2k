@@ -24,7 +24,7 @@ def orbital_free(text):
     return data if "total_Ha" in data else {}
 
 
-def levels(text):
+def levels(text, *, final_table=False):
     report = {}
     for key, label in (("gap", "gap_Ha"), ("free energy", "free_energy_Ha")):
         hit = re.findall(
@@ -59,7 +59,7 @@ def levels(text):
     headers = re.split(
         r"(?m)^ MO\| EIGENVALUES, OCCUPATION NUMBERS, AND SPHERICAL EIGENVECTORS[ \t]*$", text
     )
-    if len(headers) != 2:
+    if len(headers) < 2 or (len(headers) != 2 and not final_table):
         return report
     raw = headers[-1].split("MO| E(Fermi)", 1)[0]
     rows = [
@@ -69,6 +69,7 @@ def levels(text):
     ]
     cols = []
     labels = []
+    kinds = []
     energies = []
     occ = []
     i = 0
@@ -86,6 +87,7 @@ def levels(text):
         i += 3
         block = []
         indices = []
+        orbitals = []
         while (
             i < len(rows)
             and len(rows[i]) >= n + 3
@@ -96,11 +98,13 @@ def levels(text):
             if int(rows[i][0]) != len(block) + 1:
                 return report
             indices.append(int(rows[i][1]) - 1)
+            orbitals.append(" ".join(rows[i][2:-n]))
             block.append(list(map(float, rows[i][-n:])))
             i += 1
-        if not block or (labels and labels != indices):
+        if not block or (labels and (labels != indices or kinds != orbitals)):
             return report
         labels = indices
+        kinds = orbitals
         cols.append(np.array(block))
     if not cols:
         return report
@@ -109,6 +113,7 @@ def levels(text):
         orbital_energies_Ha=energies,
         occupations=occ,
         ao_atoms_1based=(np.array(labels) + 1).tolist(),
+        ao_labels=kinds,
         mo_coefficients=c.tolist(),
     )
     # For a complete real S-orthonormal basis C^{-1} = C^T S. Never

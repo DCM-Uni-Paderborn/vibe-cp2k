@@ -122,6 +122,20 @@ def single(builder, base, body, folder, text, project="calculation"):
             from .studies import settings
 
             values.update(settings(body))
+        if "mp2_correlation_Ha" in values and keyword(body, "SCALE_S") and keyword(body, "SCALE_T"):
+            for name, key in [("opposite", "SCALE_S"), ("same", "SCALE_T")]:
+                w = float(keyword(body, key))
+                values[f"mp2_{name}_factor"] = w
+                values[f"mp2_{name}_scaled_Ha"] = w * values[f"mp2_{name}_spin_Ha"]
+            if (
+                abs(
+                    values["mp2_opposite_scaled_Ha"]
+                    + values["mp2_same_scaled_Ha"]
+                    - values["mp2_correlation_Ha"]
+                )
+                > 1e-8
+            ):
+                raise ValueError("Scaled MP2 pair energies do not sum to correlation")
         if re.search(r"(?im)^\s*METHOD\s+OFGPW\s*$", body):
             from .levels import orbital_free
 
@@ -132,7 +146,22 @@ def single(builder, base, body, folder, text, project="calculation"):
         ):
             from .levels import levels
 
-            values.update(levels(text))
+            spatial = re.findall(r"(?m)^[ \t]*# VIBE_CP2K SPATIAL ([^\n]+)$", body)
+            values.update(levels(text, final_table=bool(spatial)))
+            if keyword(body, "METHOD").upper() == "SIRIUS":
+                from .pw_spectra import attach as attach_pw
+
+                values.update(
+                    attach_pw(
+                        builder, body, folder, project, text, len(base.read_structure().atoms)
+                    )
+                )
+            if spatial:
+                from .minimal import attach_fields
+
+                if len(spatial) != 1:
+                    raise ValueError("Multiple spatial field requests in a single calculation")
+                attach_fields(builder, base, folder, body, text, values, spatial[0].strip())
         if "# vibe-cp2k MOM =" in body:
             from .delta_scf import report_mom
 
@@ -172,6 +201,13 @@ def lines(report, frame=0):
             if not 0 <= frame < len(value):
                 raise ValueError("No matching CP2K result for this frame")
             value = value[frame]
+        if name == "bse_states":
+            for s in value[:100]:
+                strength = (
+                    f"   f = {s['oscillator_strength']:.5g}" if "oscillator_strength" in s else ""
+                )
+                out.append(f"BSE state {s['state']}   {s['energy_eV']:g} eV" + strength)
+            continue
         if name == "excitations":
             for s in value[:100]:
                 out.append(

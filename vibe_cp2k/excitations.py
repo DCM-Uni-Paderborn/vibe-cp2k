@@ -1,5 +1,6 @@
 """Parse labelled scalar post-SCF quantities without reinterpreting SCF eigenvalues."""
 
+import math
 import re
 
 import numpy as np
@@ -23,8 +24,40 @@ def gw_table(block):
     ]
 
 
+def bse_lines(log):
+    """Match the energy and optical tables by eigenproblem and state index."""
+    rows = re.findall(r"(?m)^\s*BSE\|\s+(\d+)\s+(Singlet|Triplet)\s+-(ABBA|TDA)-\s+(\S+)\s*$", log)
+    if not rows:
+        return {}
+    spin, mode = rows[0][1:3]
+    levels = []
+    for i, channel, solver, e in rows:
+        if (
+            int(i) != len(levels) + 1
+            or (channel, solver) != (spin, mode)
+            or not np.isfinite(float(e))
+        ):
+            raise ValueError("Inconsistent BSE excitation table")
+        levels.append({"state": int(i), "energy_eV": float(e)})
+    props = re.findall(
+        r"(?m)^\s*BSE\|\s+(\d+)\s+-(ABBA|TDA)-\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$", log
+    )
+    if props:
+        for state, (i, solver, x, y, z, f) in zip(levels, props, strict=True):
+            vector = list(map(float, (x, y, z)))
+            if (
+                int(i) != state["state"]
+                or solver != mode
+                or not np.isfinite([*vector, float(f)]).all()
+                or float(f) < 0
+            ):
+                raise ValueError("BSE optical data do not match energy levels")
+            state.update(dipole_au=vector, oscillator_strength=float(f))
+    return {"bse_spin": spin, "bse_diagonalization": mode, "bse_states": levels}
+
+
 def excited(log):
-    data = {}
+    data = bse_lines(log)
     for key, label in (
         ("mp2_opposite_spin_Ha", "MP2 Energy SO component (singlet)"),
         ("mp2_same_spin_Ha", "MP2 Energy SS component (triplet)"),
@@ -106,3 +139,50 @@ def excited(log):
                     break
             data["excitations"] = states
     return data
+
+
+def optical(values, width=0.25, shape="Gaussian", axis="Average"):
+    """Area-normalized line shapes, oscillator strengths per eV."""
+    states = values.get("bse_states") or values.get("excitations")
+    if not states or not all("oscillator_strength" in s for s in states):
+        raise ValueError("Choose BSE or TDDFPT data with oscillator strengths")
+    if (
+        shape not in ("Gaussian", "Lorentzian")
+        or axis not in ("Average", "X", "Y", "Z")
+        or not np.isfinite(width)
+        or width <= 0
+    ):
+        raise ValueError("Choose a positive finite FWHM, line shape and polarization")
+    e = np.array([s["energy_eV"] for s in states], float)
+    f = np.array([s["oscillator_strength"] for s in states], float)
+    if not np.isfinite([e, f]).all() or e.min() <= 0 or f.min() < 0:
+        raise ValueError("Invalid optical transition")
+    if axis != "Average":
+        d = np.asarray([s.get("dipole_au", []) for s in states], float)
+        if d.shape != (len(f), 3) or not np.isfinite(d).all():
+            raise ValueError("Expected Cartesian transition dipoles")
+        norm = (d * d).sum(axis=1)
+        if np.any((f > 0) & (norm == 0)):
+            raise ValueError("Insufficient printed dipole precision")
+        f *= 3 * d[:, "XYZ".index(axis)] ** 2 / np.where(norm == 0, 1, norm)
+    a = max(0, e.min() - 5 * width)
+    b = e.max() + 5 * width
+    if not np.isfinite(b) or (b - a) / width > 4000:
+        raise ValueError("Increase FWHM for this optical range")
+    grid = np.linspace(a, b, max(512, math.ceil(12 * (b - a) / width) + 1))
+    y = np.zeros_like(grid)
+    for center, weight in zip(e, f, strict=True):
+        u = (grid - center) / width
+        if shape == "Gaussian":
+            c = 4 * math.log(2)
+            y += weight * math.sqrt(c / math.pi) * np.exp(-c * u * u) / width
+        else:
+            y += weight * 2 / (math.pi * width * (1 + 4 * u * u))
+    return {
+        "energy_eV": grid.tolist(),
+        "strength_per_eV": y.tolist(),
+        "sum_f": float(f.sum()),
+        "fwhm_eV": width,
+        "shape": shape,
+        "polarization": axis,
+    }

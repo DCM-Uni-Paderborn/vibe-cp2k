@@ -26,6 +26,26 @@ def natural(d, maximum=2):
     return occ[::-1].clip(0, maximum), u[:, ::-1]
 
 
+def pair_statistics(spins, g):
+    """Occupation probabilities in the input active basis, not the natural orbitals."""
+    up, down = np.diagonal(spins, axis1=-2, axis2=-1)
+    both = np.einsum("iiii->i", g[1] if g.ndim == 5 else g / 2)
+    p = np.stack([1 - up - down + both, up - both, down - both, both], axis=1)
+    if not np.isfinite(p).all() or np.min(p) < -1e-7 or np.max(p) > 1 + 1e-7:
+        raise ValueError("Unphysical active pair probabilities")
+    p = p.clip(0, 1)
+    p /= p.sum(axis=1, keepdims=True)
+    entropy = -(p * np.log(np.where(p > 0, p, 1))).sum(axis=1)
+    return {
+        "pair_basis": "matched alpha/beta slots" if g.ndim == 5 else "active spatial orbitals",
+        "probability_order": "empty, alpha, beta, double",
+        "pair_probabilities": p.tolist(),
+        "pair_entropy_nats": entropy.tolist(),
+        "max_pair_entropy_nats": float(entropy.max()),
+        "most_entangled_pair_1based": int(entropy.argmax()) + 1,
+    }
+
+
 def validate_state(a, inp, log):
     """Cross-check a saved solution against the CP2K final energy and density sum rules."""
     d, g, h, v, spins = (a[k] for k in ("rdm1", "rdm2", "h1", "eri", "rdm1s"))
@@ -120,6 +140,7 @@ def validate_state(a, inp, log):
         "rdm_energy_error_Ha": energy_error,
         "cp2k_energy_error_Ha": difference,
         **extra,
+        **pair_statistics(spins, g),
     }
 
 

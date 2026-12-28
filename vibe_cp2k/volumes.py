@@ -303,7 +303,7 @@ def pack(
             from . import wavefunction
 
             text = log.read_text(errors="replace")
-            added.extend(attach(builder, base, text))
+            added.extend(attach(builder, base, text, folder))
             from .observables import single
 
             if single(builder, base, body, folder, text, project):

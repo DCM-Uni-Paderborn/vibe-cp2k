@@ -180,6 +180,13 @@ def block(o, total, axes, mult, natoms=None):
     )
 
 
+def worker_python(name):
+    """Allow a dedicated vibe-qc installation beside PySCF/Qiskit workers."""
+    if name == SOLVERS[0] or (name.startswith("vibe-qc ") and os.environ.get("VIBE_QC_PYTHON")):
+        return QC
+    return WORKER
+
+
 def selected(text):
     matches = re.findall(r"(?m)^[ \t]*# vibe-cp2k solver = (.+?)\s*$", text)
     if not matches:
@@ -193,10 +200,7 @@ def selected(text):
     ):
         raise ValueError("The local client requires the CP2K Unix embedding_socket")
     name = matches[0]
-    if (
-        not (CLIENTS / "embedding.py").is_file()
-        or not (QC if name == SOLVERS[0] else WORKER).is_file()
-    ):
+    if not (CLIENTS / "embedding.py").is_file() or not worker_python(name).is_file():
         raise ValueError("Configure CP2K_ACTIVE_SPACE_TOOLS and the solver Python environment")
     if (
         name != SOLVERS[0]
@@ -213,7 +217,7 @@ def worker_command(name, text):
         return [QC, "-I", Path(__file__).with_name("casci_client.py"), CLIENTS, *suffix]
     client = CLIENTS / ("client-" + name.split()[-1].lower() + ".py")
     args = [
-        WORKER,
+        worker_python(name),
         "-I",
         "-c",
         "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name='__main__')",

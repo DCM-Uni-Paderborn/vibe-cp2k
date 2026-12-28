@@ -30,6 +30,23 @@ class Regions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "boundary|charge"):
                 check_boundary([1, 2], link, bonds, sites, 0, 0)
 
+    def test_automatic_boundaries(self):
+        from types import SimpleNamespace
+
+        from vibe_cp2k.forcefield import resolve_boundary
+
+        def resolve(mode, symbols, charges):
+            o = SimpleNamespace(qm_boundary="Auto links and " + mode, qm_links="", qm_charge=0)
+            resolve_boundary(o, symbols, [1], [(0, 1), (1, 2)], charges, 0)
+            return o
+
+        o = resolve("balance charges", "CCC", [-0.1, 0.3, -0.2])
+        self.assertAlmostEqual(float(o.qm_links.split()[4]), 2 / 3)
+        self.assertEqual(resolve("integer charge", "CCC", [1, -1, 0]).qm_charge, 1)
+        for symbols, charges in [("COC", [0, 0, 0]), ("CCC", [0.1, 0.3, -0.4])]:
+            with self.assertRaises(ValueError):
+                resolve("balance charges", symbols, charges)
+
     def test_three_components(self):
         ar = system(["Ar"] * 3, [[0, 0, 0], [3.75, 0, 0], [7.5, 0, 0]])
         c = {"method": "FIST", "potential": "Lennard-Jones", "lj": "Ar 119.8 3.405 0"}
@@ -42,6 +59,14 @@ class Regions(unittest.TestCase):
         }
         text = build(ar, opts)
         self.assertIn("FORCE_EVAL_ORDER 2 3 4", text)
+        md = build(
+            ar, opts | {"run": "MD", "ensemble": "NVE", "steps": 4, "md_stride": 2, "frozen": "1"}
+        )
+        self.assertIn("ENSEMBLE NVE", md)
+        self.assertIn("MD 2", md)
+        self.assertIn("FIXED_ATOMS", md)
+        with self.assertRaisesRegex(ValueError, "fixed cell"):
+            build(ar, opts | {"run": "MD", "ensemble": "NPT_I"})
         self.assertIn("MIXING_FUNCTION w1*x1+w2*x2+w3*x3", text)
         for invalid in ("0.1 0.2 0.3", "1 0", "-1 1 1", "NaN 0 1"):
             with self.assertRaisesRegex(ValueError, "weight"):
@@ -63,6 +88,25 @@ class Regions(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 build(st, values | extra)
+
+    def test_open_embedding(self):
+        st = system("HHHH", [[0, 0, 0], [0, 0, 1], [0, 2, 0], [0, 2, 1]])
+        opts = {
+            "method": "EMBED",
+            "embed_indices": "[[1],[3,4],[2]]",
+            "embed_multiplicities": "[2,1,2]",
+            "embed_cluster": "1 3",
+        }
+        body = build(st, opts, 0, 3)
+        self.assertEqual(body.count("UKS T"), 4)
+        self.assertIn("MULTIPLICITY 3", body)
+        for change in (
+            {"embed_cluster": "1-3"},
+            {"embed_multiplicities": "[1,2,1]"},
+            {"run": "MD"},
+        ):
+            with self.assertRaises(ValueError):
+                build(st, opts | change, 0, 3)
 
     def test_atom_selection_and_revision(self):
         eth = system(

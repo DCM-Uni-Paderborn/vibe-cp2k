@@ -14,7 +14,15 @@ def correlation(o, axes):
         raise ValueError(
             "The molecular correlation setup requires isolated boundaries and diagonalization."
         )
+    scale = ""
     if o.correlation == "RI-MP2":
+        if o.mp2_scale:
+            w = np.array(o.mp2_scale.split(), float)
+            if w.shape != (2,) or not np.isfinite(w).all() or np.min(w) < 0 or not w.any():
+                raise ValueError(
+                    "Specify finite, nonnegative OS and SS components, at least one nonzero"
+                )
+            scale = f"SCALE_S {w[0]:.15g}\nSCALE_T {w[1]:.15g}"
         if o.dispersion != "None" or o.admm == "On" or o.xc != "PBE":
             raise ValueError(
                 "RI-MP2 uses a Hartree–Fock reference. Reset the functional to its default and disable dispersion and ADMM."
@@ -23,6 +31,22 @@ def correlation(o, axes):
     else:
         gw = ""
         if o.correlation == "G0W0":
+            bse = ""
+            if o.bse != "Off":
+                window = ""
+                if o.bse_window:
+                    cuts = np.array(o.bse_window.split(), float)
+                    if cuts.shape != (2,) or not np.isfinite(cuts).all() or np.min(cuts) <= 0:
+                        raise ValueError("Specify two positive BSE window sizes in eV")
+                    window = f"ENERGY_CUTOFF_OCC [eV] {cuts[0]:.15g}\nENERGY_CUTOFF_EMPTY [eV] {cuts[1]:.15g}"
+                bse = section(
+                    "BSE",
+                    "BSE_DIAG_METHOD FULLDIAG",
+                    "SPIN_CONFIG " + o.bse.upper(),
+                    "TDA " + ("ON" if o.bse_solver == "TDA" else "OFF"),
+                    f"NUM_PRINT_EXC {o.bse_count}",
+                    window,
+                )
             gw = section(
                 "GW",
                 "ANALYTIC_CONTINUATION PADE",
@@ -32,6 +56,7 @@ def correlation(o, axes):
                 "CROSSING_SEARCH NEWTON",
                 "RI_SIGMA_X FALSE",
                 "NPARAM_PADE 16",
+                bse,
             )
         scheme = section(
             "RI_RPA",
@@ -46,6 +71,7 @@ def correlation(o, axes):
     return section(
         "WF_CORRELATION",
         f"MEMORY {o.wfc_memory}",
+        scale,
         "NUMBER_PROC 1",
         section(
             "INTEGRALS", section("WFC_GPW", f"CUTOFF {o.cutoff:g}", f"REL_CUTOFF {o.rel_cutoff:g}")
@@ -112,6 +138,15 @@ def sirius(o, symbols, axes):
     by_element = overrides(o.sirius_potentials, symbols)
     from .inputs import DATA
 
+    analysis = o.sirius_results != "Energy"
+    if analysis and (not 0.001 <= o.sirius_bin <= 1 or max(grid) > 4096):
+        raise ValueError("Choose a DOS bin of 0.001–1 eV and NGRIDK components ≤4096")
+    path = ""
+    if o.sirius_path:
+        from .pw_spectra import PREFIX, path_indices
+
+        path_indices(o.sirius_path, grid)
+        path = "\n".join(PREFIX + row.strip() for row in o.sirius_path.splitlines() if row.strip())
     magnetic = o.sirius_spin != "Paired"
     soc = o.sirius_spin == "Noncollinear + SOC"
     pot = "GTH_SOC_POTENTIALS" if soc else "GTH_POTENTIALS"
@@ -139,12 +174,17 @@ def sirius(o, symbols, axes):
         "GEN_EVP_SOLVER_NAME LAPACK",
         "STD_EVP_SOLVER_NAME LAPACK",
         "PROCESSING_UNIT " + o.pw_device,
-        "VERBOSITY 1",
+        "VERBOSITY 3" if analysis else "VERBOSITY 1",
+        'OUTPUT "file:sirius.txt"' if analysis else "",
     )
     pw = section(
         "PW_DFT",
         control,
         *moments,
+        path,
+        section("PRINT", section("DOS ON", f"DELTA_E [eV] {o.sirius_bin:.12g}"))
+        if analysis
+        else "",
         section(
             "PARAMETERS",
             "ELECTRONIC_STRUCTURE_METHOD pseudopotential",
@@ -153,7 +193,9 @@ def sirius(o, symbols, axes):
             "NGRIDK " + " ".join(map(str, grid)),
             "NUM_MAG_DIMS 3" if magnetic else "",
             "SO_CORRECTION T" if soc else "",
-            "USE_SYMMETRY " + ("T" if o.pw_symmetry == "Magnetic symmetry" else "F")
+            "USE_SYMMETRY F"
+            if path
+            else "USE_SYMMETRY " + ("T" if o.pw_symmetry == "Magnetic symmetry" else "F")
             if magnetic
             else "",
             "NUM_DFT_ITER 100",

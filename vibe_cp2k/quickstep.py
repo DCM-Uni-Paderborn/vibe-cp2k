@@ -62,6 +62,14 @@ def overrides(text, symbols):
     return {k: token(v) for k, v in obj.items()}
 
 
+def reference_xc(o):
+    if o.pseudo_xc != "Auto":
+        return o.pseudo_xc
+    return {"PBE0": "PBE", "B3LYP": "BLYP", "TPSS": "PBE", "BEEFVDW": "PBE", "LDA": "PADE"}.get(
+        o.xc, o.xc
+    )
+
+
 def basis_sections(o, symbols, extras=None):
     ae = o.electronic == "GAPW"
     basis_file = library(o.ae_file if ae else o.basis_file)
@@ -90,11 +98,7 @@ def basis_sections(o, symbols, extras=None):
                 raise ValueError(f"{el} needs an all-electron basis for GAPW with POTENTIAL ALL")
             pot = "ALL"
         else:
-            reference = o.pseudo_xc
-            if reference == "Auto":
-                reference = {"PBE0": "PBE", "B3LYP": "BLYP", "TPSS": "PBE", "BEEFVDW": "PBE"}.get(
-                    o.xc, o.xc
-                )
+            reference = reference_xc(o)
             if reference in {"Explicit", "Custom XC"} and el not in potential:
                 raise ValueError(
                     f"Specify a matching pseudopotential for {el} in the potential mapping"
@@ -241,15 +245,27 @@ def tight_binding(o, symbols, axes, common):
             )
             guess = "MOPAC"
     scf = scf_section(o, guess)
-    if o.minimal_orbitals == "On":
+    if o.minimal_orbitals != "Off":
         if periodic or "UKS T" in common or o.scf not in ("Auto", "Diagonalization") or o.extra_dft:
             raise ValueError(
                 "Select an isolated closed shell with diagonalization and no extra DFT block"
             )
         scf = scf.replace("&END SCF", "  ADDED_MOS -1\n&END SCF")
+        spatial = o.minimal_orbitals == "Spatial fields"
+        if spatial:
+            if o.printing not in ("MEDIUM", "HIGH", "DEBUG"):
+                raise ValueError("Spatial fields need MEDIUM or higher print level")
+            common.append("# VIBE_CP2K SPATIAL " + mode)
+            if mode == "DFTB":
+                from .minimal import dftb_input
+
+                common.append(dftb_input(o, symbols))
         common.append(
             section(
                 "PRINT",
+                section("BASIS_SET_FILE ON", "FILENAME minimal.basis")
+                if spatial and mode != "DFTB"
+                else "",
                 section("MULLIKEN ON"),
                 section(
                     "MO ON",

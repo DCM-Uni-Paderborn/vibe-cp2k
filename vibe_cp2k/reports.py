@@ -122,7 +122,7 @@ def bands(text):
     }, data
 
 
-def attach(builder, base, log):
+def attach(builder, base, log, folder=None):
     import sys
 
     added = []
@@ -176,6 +176,28 @@ def attach(builder, base, log):
 
     @attempt
     def ultraviolet():
+        from .excitations import bse_lines
+
+        bse = bse_lines(log)
+        if bse:
+            rows = bse["bse_states"]
+            if "oscillator_strength" in rows[0]:
+                builder.add_json(
+                    "uvvis",
+                    "spectra.uvvis",
+                    "spectrum",
+                    {
+                        "frequencies": [s["energy_eV"] for s in rows],
+                        "intensities": [s["oscillator_strength"] for s in rows],
+                        "x_units": "ev",
+                        "y_units": "dimensionless",
+                        "sampling": "lines",
+                    },
+                    section_extra=props
+                    | {"label": "BSE · " + bse["bse_diagonalization"] + " · " + bse["bse_spin"]},
+                )
+                added.append("uvvis")
+            return
         if "TDDFPT run converged" not in log:
             return
         tail = log.rsplit("Transition dipole (a.u.)", 1)[-1]
@@ -209,7 +231,9 @@ def attach(builder, base, log):
 
     @attempt
     def dispersion():
-        paths = [p for p in Path.cwd().glob("*.bs") if p.is_file() and not p.is_symlink()]
+        paths = [
+            p for p in (folder or Path.cwd()).glob("*.bs") if p.is_file() and not p.is_symlink()
+        ]
         if len(paths) != 1:
             return
         path, values = bands(paths[0].read_text())

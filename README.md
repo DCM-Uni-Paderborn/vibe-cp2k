@@ -9,7 +9,24 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.28.0
+## New in 0.29.0
+
+* Match basis sets, valence charges, pseudopotentials and boundary conditions
+  against the installed CP2K libraries. Automatic model selection is opt-in.
+* Plot spatial fields for molecular xTB, NDDO and DFTB. DFTB requires a
+  separate radial model. The Viewer identifies reconstructed fields.
+* Generate QM/MM links from PSF or AMBER bonds and check the classical
+  and embedding charge sums independently.
+* Follow MIXED dynamics and restart trajectories. Select multiple EMBED
+  fragments and rescore snapshots with EMBED energies.
+* Inspect sampled SIRIUS bands, DOS and projected atomic moments.
+* Analyze spin-scaled RI-MP2, G0W0/BSE, polarized absorption spectra and
+  active-space occupation probabilities and entropies.
+* Prepare BSSE, MC, TAMC, TMC, Ehrenfest, NEGF and MiMiC calculations.
+  The [workflow guide](PLUGIN.md#guided-calculations) lists supported
+  systems, optional executables and output limits.
+
+## Changes in 0.28.0
 
 * Select flexible CHARMM TIP3P with or without NaCl. For PM6/MM point
   charges the generator flags water presets without hydrogen repulsion.
@@ -115,7 +132,7 @@ vibe-cp2k-sketcher studio
   Install the optional `ligand` extra in the application environment.
 * [Streaming MD analysis](PLUGIN.md#streaming-md-analysis) reads compressed
   QVF and CP2K position histories in blocks. Use `--stream-md` or the
-  external file control under **Trajectory and convergence** in Viewer.
+  external file control under **Trajectory, spectra, spin and convergence** in Viewer.
 
 ## Other workflows
 
@@ -132,13 +149,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.28.0
+## Install 0.29.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.28.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.29.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.28.0/vibe_cp2k-0.28.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.29.0/vibe_cp2k-0.29.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -146,8 +163,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.28.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.28.0/vibe_cp2k-0.28.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.29.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.29.0/vibe_cp2k-0.29.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -156,7 +173,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.28.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-0.29.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 0.8.15 and Viewer 4.1.10 support input generation. Use
