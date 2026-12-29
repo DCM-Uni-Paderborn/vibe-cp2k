@@ -1,4 +1,4 @@
-"""Molecular PBE single points and cross-engine QVF state matching."""
+"""Molecular HF and DFT single points and cross-engine QVF state matching."""
 
 import json
 import os
@@ -27,10 +27,17 @@ def compare(first, second, folder, n):
         proj = abs(x.conj() @ metric @ y.T) ** 2
         if not np.isfinite(proj).all() or proj.max() > 1.002:
             raise ValueError("Check QVF orbital normalisation")
+        if abs(sum(o) - sum(p)) > 1.0e-4:
+            raise ValueError("Compare the same electrons and spin channels")
         idx, jdx = linear_sum_assignment(-proj)
         result.append(
             {
                 "spin": spin,
+                "energy_delta_eV": (
+                    (np.asarray(f)[jdx] - np.asarray(e)[idx]) * 27.211386245981
+                ).tolist()
+                if e is not None and f is not None
+                else None,
                 "first": (idx + 1).tolist(),
                 "second": (jdx + 1).tolist(),
                 "overlap_squared": proj[idx, jdx].tolist(),
@@ -41,15 +48,26 @@ def compare(first, second, folder, n):
     return {"orbitals": result, "density": fields(a, folder, n, other=b)}
 
 
-def orca_input(symbols, pos, basis, charge, mult):
+FUNCTIONALS = ("PBE", "BLYP", "PBE0", "B3LYP", "HF")
+
+
+def cp_basis(basis, requested):
+    if requested != "Match":
+        return requested
+    return "Ahlrichs-" + basis if basis.lower().startswith("def2-") else basis
+
+
+def orca_input(symbols, pos, basis, charge, mult, functional="PBE"):
+    if functional not in FUNCTIONALS:
+        raise ValueError("Unsupported comparison model")
     if not re.fullmatch(r"[a-zA-Z0-9+()*.-]+", basis):
         raise ValueError("Choose a single basis name")
-    lines = [f"! PBE {basis} TightSCF EnGrad", f"* xyz {int(charge)} {int(mult)}"]
+    lines = [f"! {functional} {basis} TightSCF EnGrad", f"* xyz {int(charge)} {int(mult)}"]
     lines.extend(s + " " + " ".join(map(str, x)) for s, x in zip(symbols, pos, strict=True))
     return "\n".join([*lines, "*", ""])
 
 
-def orca(folder, existing, symbols, positions, basis, charge):
+def orca(folder, existing, symbols, positions, basis, charge, mult=1, functional="PBE"):
     n = len(symbols)
     from vibeviewer.converters import convert_to_qvf
 
@@ -69,14 +87,24 @@ def orca(folder, existing, symbols, positions, basis, charge):
     text = out.read_text(errors="replace")
     if "ORCA TERMINATED NORMALLY" not in text or "SCF NOT CONVERGED" in text:
         raise ValueError("Incomplete ORCA job")
-    if existing and not (
-        re.search(r"Exchange Functional\s+Exchange\s+\.+\s+PBE\b", text)
-        and re.search(r"Correlation Functional\s+Correlation\s+\.+\s+PBE\b", text)
-        and re.search(r"Total Charge\s+Charge\s+\.+\s+" + str(int(charge)) + r"\b", text)
-        and re.search(r"Multiplicity\s+Mult\s+\.+\s+1\b", text)
-        and re.search("basis: " + re.escape(basis) + r"\s", text, re.IGNORECASE)
+    if not (
+        re.search(r"Total Charge\s+Charge\s+\.+\s+" + str(int(charge)) + r"\b", text)
+        and re.search(r"Multiplicity\s+Mult\s+\.+\s+" + str(int(mult)) + r"\b", text)
     ):
-        raise ValueError("Check existing ORCA functional, basis, charge and singlet multiplicity")
+        raise ValueError("Check ORCA charge and multiplicity")
+    if existing:
+        # Match the echoed single-point command, including hybrid versus pure PBE.
+        lines = re.findall(r"(?m)^\s*\|\s*\d+>\s*!\s*([^\n]*)", text)
+        labels = " ".join(lines).upper().split()
+        if (
+            functional not in labels
+            or basis.upper() not in labels
+            or len(set(labels).intersection(FUNCTIONALS)) != 1
+            or re.search(r"(?im)^\s*\|\s*\d+>\s*%(method|basis|cpcm)\b", text)
+        ):
+            raise ValueError(
+                "Check existing ORCA functional and basis. Use unmodified explicit method and basis keywords"
+            )
     coords = np.array(
         [
             line.split()
@@ -133,16 +161,20 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
     from vibeviewer.input_generator import generate_input
 
     from .active import QC
-    from .core import Structure
+    from .core import SYMBOL_TO_Z, Structure
     from .generator import build
     from .learning import point
 
-    if mult != 1:
-        raise ValueError("Choose a restricted singlet for the common PBE calculation")
+    functional = cfg["functional"]
+    ne = sum(SYMBOL_TO_Z[a.symbol] for a in xyz.atoms) - charge
+    if mult < 1 or ne < mult - 1 or ne < 1 or (ne - mult + 1) % 2:
+        raise ValueError("Check charge and multiplicity")
+    hf = functional == "HF"
+    method = ("r" if mult == 1 else "u") + ("hf" if hf else "ks")
     symbols = [a.symbol for a in xyz.atoms]
     r = np.array([a.position for a in xyz.atoms])
     basis = cfg["basis"]
-    text = orca_input(symbols, r, basis, charge, mult)
+    text = orca_input(symbols, r, basis, charge, mult, functional)
     atoms = [{"symbol": s, "position": x.tolist()} for s, x in zip(symbols, r, strict=True)]
     q = folder / "vibe-qc"
     o = folder / "orca"
@@ -153,8 +185,8 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
         generate_input(
             atoms,
             basis=basis,
-            method="rks",
-            functional="PBE",
+            method=method,
+            functional="" if hf else functional,
             charge=charge,
             multiplicity=mult,
             output="calculation",
@@ -162,7 +194,7 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
     )
     config = {
         "basis": basis,
-        "functional": "PBE",
+        "functional": None if hf else functional,
         "charge": charge,
         "multiplicity": mult,
         "symbols": symbols,
@@ -173,8 +205,17 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
         "boundary": "NONE",
         "run": "ENERGY_FORCE",
         "electronic": "GAPW",
-        "ae_basis": cfg["cp_basis"],
-        "xc": "PBE",
+        "ae_basis": cp_basis(basis, cfg["cp_basis"]),
+        "ae_file": (opts.get("ae_file") if cfg["cp_basis"] != "Match" else None)
+        or (
+            "EMSL_BASIS_SETS"
+            if cp_basis(basis, cfg["cp_basis"]).lower().startswith("ahlrichs-")
+            else "BASIS_SET"
+        ),
+        "xc": "Custom XC" if hf else functional,
+        "xc_block": "&XC_FUNCTIONAL NONE\n&END XC_FUNCTIONAL\n&HF\n FRACTION 1\n&END HF"
+        if hf
+        else "",
         "cutoff": opts.get("cutoff", 400),
         "wavefunction": "All available",
     }
@@ -190,6 +231,10 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
             "energy_Ha": energy,
             "forces_Ha_bohr": force.tolist(),
             "basis": settings["ae_basis"],
+            "functional": functional,
+            "multiplicity": mult,
+            "charge": charge,
+            "basis_names_match": settings["ae_basis"].lower() == cp_basis(basis, "Match").lower(),
         }
     }
 
@@ -202,8 +247,13 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
         data = compare(ref / "calculation.qvf", paths[0], wd, int(cfg["grid"]))
         result[label] = data | {
             "basis": basis,
+            "functional": functional,
+            "multiplicity": mult,
+            "charge": charge,
             "energy_Ha": e,
+            "delta_forces_Ha_bohr": (f - force).tolist(),
             "delta_Ha": e - energy,
+            "delta_mHa": (e - energy) * 1000,
             "forces_Ha_bohr": f.tolist(),
             "force_rms_Ha_bohr": float(np.sqrt(np.mean((f - force) ** 2))),
         }
@@ -222,7 +272,7 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
         with np.load(q / "forces.npz", allow_pickle=False) as data:
             record("vibe-qc", q, float(data["energy"]), data["forces"])
     if cfg["engines"] != "CP2K and vibe-qc":
-        record("ORCA", o, *orca(o, cfg["orca"], symbols, r, basis, charge))
+        record("ORCA", o, *orca(o, cfg["orca"], symbols, r, basis, charge, mult, functional))
     return result
 
 

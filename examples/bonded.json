@@ -1,0 +1,14 @@
+{
+  "protocol": "Ligand force field",
+  "values": {
+    "xyz": "water.xyz",
+    "sites": "OT -0.834 0.1521 1.7682\nHT 0.417 0 0.22\nHT 0.417 0 0.22",
+    "connect": "1 2\n1 3",
+    "stretch": "OT HT 450 0.9572",
+    "bend": "HT OT HT 55 104.52",
+    "check": "Quickstep"
+  },
+  "settings": {
+    "cutoff": 160
+  }
+}

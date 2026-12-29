@@ -11,21 +11,21 @@ from pathlib import Path
 import numpy as np
 
 
-def dmrg(h, eri, ne):
+def dmrg(h, eri, ne, *, bond=None, sweeps=None):
     from pyblock2.driver.core import DMRGDriver
 
     if len(h) < 3:
         raise ValueError(
             "block2 requires at least three orbitals for RDM evaluation. Use FCI for a two-orbital space."
         )
-    bond = int(os.environ.get("CP2K_DMRG_BOND", "128"))
-    sweeps = int(os.environ.get("CP2K_DMRG_SWEEPS", "16"))
+    bond = bond if bond is not None else int(os.environ.get("CP2K_DMRG_BOND", "128"))
+    sweeps = sweeps if sweeps is not None else int(os.environ.get("CP2K_DMRG_SWEEPS", "16"))
     if bond < 2 or sweeps < 4:
         raise ValueError("Use bond dimension >=2 and at least four sweeps")
     with tempfile.TemporaryDirectory(dir=".") as scratch:
         driver = DMRGDriver(scratch=scratch, n_threads=1)
         try:
-            driver.initialize_system(n_sites=len(h), n_elec=sum(ne), spin=0)
+            driver.initialize_system(n_sites=len(h), n_elec=sum(ne), spin=ne[0] - ne[1])
             mpo = driver.get_qc_mpo(h.copy(), eri.copy(), iprint=0)
             ket = driver.get_random_mps(tag="GROUND", bond_dim=bond)
             energy = driver.dmrg(

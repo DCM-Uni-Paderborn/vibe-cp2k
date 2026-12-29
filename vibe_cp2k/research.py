@@ -7,6 +7,7 @@ from .fields import SOLVERS
 XYZ = ("xyz", "Structure · XYZ", "file", "@job/structure.xyz")
 BOX = ("box", "Cell · 3 lengths or 9 entries in Å", "text", "")
 QVF = ("qvf", "Wavefunction · QVF", "file", "")
+AO = ("ao", "CP2K ao.dat or AO matrix NPZ · optional", "file", "")
 GRID = ("grid", "Grid points per axis", "number", 48)
 
 ACTIVE = [
@@ -31,6 +32,54 @@ PROTOCOLS = {
                 ["NONE", "XYZ", "XY", "X", "YZ", "XZ", "Y", "Z"],
                 "NONE",
             ),
+            (
+                "intent",
+                "Physics",
+                [
+                    "Valence",
+                    "All electron",
+                    "Screening",
+                    "Classical",
+                    "Local reaction",
+                    "Trained potential",
+                    "Plane waves",
+                    "Silicon dynamics",
+                ],
+                "Valence",
+            ),
+            (
+                "model_choice",
+                "Model override",
+                [
+                    "Automatic",
+                    "GPW",
+                    "GAPW",
+                    "DFTB",
+                    "PM6",
+                    "GFN1-xTB · native",
+                    "GFN2-xTB",
+                    "FIST",
+                    "QMMM",
+                    "SIRIUS",
+                    "EIP",
+                    "MACE",
+                    "DeepMD",
+                    "NequIP",
+                    "Allegro",
+                ],
+                "Automatic",
+            ),
+            (
+                "task",
+                "Task",
+                ["ENERGY_FORCE", "ENERGY", "GEO_OPT", "CELL_OPT", "MD"],
+                "ENERGY_FORCE",
+            ),
+            ("qm_atoms", "Reviewed one-based QM atoms", "text", ""),
+            ("psf_path", "CHARMM topology", "file", ""),
+            ("prm_path", "CHARMM parameters", "file", ""),
+            ("amber_path", "AMBER topology", "file", ""),
+            ("trained_model", "Trusted model", "file", ""),
             ("quality", "Starting point", ["Fast", "Balanced", "Tight"], "Balanced"),
             ("system", "Electronic character", ["Insulator", "Metal"], "Insulator"),
             ("spacing", "Maximum reciprocal spacing · Å⁻¹", "number", 0.30),
@@ -46,12 +95,26 @@ PROTOCOLS = {
                 ["CP2K and vibe-qc", "CP2K and ORCA", "All three", "Prepare inputs"],
                 "CP2K and vibe-qc",
             ),
+            ("functional", "Common molecular model", ["PBE", "BLYP", "PBE0", "B3LYP", "HF"], "PBE"),
             ("basis", "vibe-qc and ORCA basis", "text", "def2-SVP"),
-            ("cp_basis", "CP2K all-electron basis", "text", "6-31G*"),
+            ("cp_basis", "CP2K basis · Match or explicit basis", "text", "Match"),
             ("orca", "Existing ORCA output with JSON and engrad · optional", "file", ""),
             GRID,
         ],
         "Compare orbitals": [QVF, ("other", "Reference wavefunction · QVF", "file", ""), GRID],
+    },
+    "wannier": {
+        "Wannier interpolation": [
+            QVF,
+            ("spin", "Spin channel · one-based", "number", 1),
+            ("bands", "Lowest bands in outer space", "number", 3),
+            ("wann", "Wannier functions", "number", 1),
+            ("frozen", "Inner window in eV · optional min max", "text", ""),
+            ("trial", "Trial AO indices · blank for pivoted QR", "text", ""),
+            ("iterations", "Iterations", "number", 150),
+            ("path_k", "Fractional k path", "area", "0 0 0\n0.5 0 0"),
+            ("points", "Intervals per segment", "number", 20),
+        ]
     },
     "solid": {
         "Phonons": [
@@ -64,8 +127,8 @@ PROTOCOLS = {
             ("dos", "DOS mesh per axis", "number", 6),
             (
                 "coupling",
-                "Γ deformation potentials",
-                ["Off", "Band derivatives", "Projected matrices"],
+                "Electron–phonon coupling",
+                ["Off", "Band derivatives", "Projected matrices", "Commensurate k + q"],
                 "Off",
             ),
         ],
@@ -78,7 +141,9 @@ PROTOCOLS = {
             QVF,
             ("bands", "Isolated lowest bands", "number", 1),
             ("spin", "Spin channel · one-based", "number", 1),
-            ("plane", "Fixed k_z plane · one-based", "number", 1),
+            ("axes", "Reciprocal plane", ["xy", "yz", "zx"], "xy"),
+            ("plane", "Plane index · one-based", "number", 1),
+            ("time_reversal", "Wilson loops", ["Spectrum", "Z2"], "Spectrum"),
         ],
         "Defects and slabs": [
             XYZ,
@@ -97,6 +162,25 @@ PROTOCOLS = {
             ("layers", "Layers", "number", 4),
             ("vacuum", "Vacuum per side · Å", "number", 10),
         ],
+    },
+    "learning_md": {
+        "Learning dynamics": [
+            XYZ,
+            BOX,
+            ("model_a", "Trusted first MACE model · optional", "file", ""),
+            ("model_b", "Trusted second MACE model · optional", "file", ""),
+            ("base", "Initial training data · extxyz", "file", ""),
+            ("validation", "Independent validation · extxyz", "file", ""),
+            ("steps", "MD steps", "number", 10),
+            ("dt", "Time step · fs", "number", 0.1),
+            ("temperature", "Initial temperature · K", "number", 300),
+            ("seed", "Seed", "number", 17),
+            ("batch", "DFT labels per update", "number", 5),
+            ("threshold", "Maximum force disagreement · eV/Å", "number", 0.15),
+            ("max_e", "Validation energy RMSE · eV/atom", "number", 0.01),
+            ("max_f", "Validation force RMSE · eV/Å", "number", 0.10),
+            *TRAIN[:-1],
+        ]
     },
     "learning": {
         "CP2K training data": [
@@ -177,11 +261,23 @@ PROTOCOLS = {
         "Löwdin": [QVF],
         "Bond populations": [
             QVF,
+            AO,
             ("pair", "Atom indices · one-based", "text", "1 2"),
             ("sigma", "Gaussian standard deviation · eV", "number", 0.15),
         ],
-        "Bader": [QVF, GRID, ("radius", "Maximum nuclear assignment distance · Å", "number", 0.6)],
-        "Electronic currents": [QVF, GRID],
+        "Bader": [
+            QVF,
+            GRID,
+            ("radius", "Maximum nuclear assignment distance · Å", "number", 0.6),
+            ("refine", "Grid doublings", "number", 0),
+            ("tol", "Target change · electrons", "number", 0.005),
+        ],
+        "Electronic currents": [
+            QVF,
+            GRID,
+            AO,
+            ("vector", "Uniform A/c in atomic units · optional", "text", ""),
+        ],
         "Density difference": [QVF, ("other", "Reference wavefunction · QVF", "file", ""), GRID],
     },
 }

@@ -3,6 +3,7 @@
 import os
 from collections import Counter
 from contextlib import chdir
+from pathlib import Path
 
 import numpy as np
 
@@ -190,8 +191,29 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
                 raise ValueError(
                     "Review PLUMED actions and enable CP2K_TRUST_PLUMED=1 for trusted scripts only"
                 )
-            with chdir(folder):
-                calculate(text, plan)
+            if launcher := os.environ.get("CP2K_PLUMED_LAUNCHER"):
+                import subprocess
+
+                plan.validate()
+                runner = Path(launcher)
+                if not runner.is_absolute() or not runner.is_file():
+                    raise ValueError("Use an absolute trusted CP2K_PLUMED_LAUNCHER")
+                subprocess.run(
+                    [runner, "-i", "calculation.inp", "-o", "calculation.out"],
+                    cwd=folder,
+                    env=dict(
+                        os.environ,
+                        OMP_NUM_THREADS=str(plan.threads),
+                        CP2K_PLUMED_RANKS=str(plan.ranks),
+                    ),
+                    check=True,
+                )
+                log = (folder / "calculation.out").read_text(errors="replace")
+                if "PROGRAM ENDED" not in log or "SCF run NOT converged" in log or "[ABORT]" in log:
+                    raise ValueError("Check PLUMED run in calculation.out")
+            else:
+                with chdir(folder):
+                    calculate(text, plan)
         return {
             "input": "calculation.inp",
             "actions": "plumed.dat",

@@ -1,0 +1,14 @@
+{
+  "protocol": "Phonons",
+  "values": {
+    "xyz": "active-h2.xyz",
+    "box": "6 6 6",
+    "repeat": "2 1 1",
+    "coupling": "Commensurate k + q",
+    "dos": 2,
+    "path_q": "0 0 0\n0.5 0 0"
+  },
+  "settings": {
+    "cutoff": 140
+  }
+}

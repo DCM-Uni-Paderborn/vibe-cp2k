@@ -85,6 +85,38 @@ class Archive(unittest.TestCase):
                 qvf_output.native("unused", self.log, self.log, self.dest)
             self.assertEqual(run.call_count, 1)
 
+    def test_returned_outputs(self):
+        names = ["results.json", "results.qvf", *pipeline.SECONDARY]
+        done = {}
+        for name in names:
+            f = self.root / name
+            f.write_bytes(name.encode())
+            done[name] = qvf_output.digest(f)
+        pipeline.verify_outputs(self.root, done, "Input advisor")
+        for changed in [dict(done, **{"../escape": ""}), {"results.json": ""}]:
+            with self.assertRaises(ValueError):
+                pipeline.verify_outputs(self.root, changed, "Input advisor")
+        with self.assertRaises(ValueError):
+            pipeline.verify_outputs(self.root, done, "Coupled dynamics")
+        (self.root / "fields.qvf").write_bytes(b"edited")
+        with self.assertRaisesRegex(ValueError, "fields.qvf"):
+            pipeline.verify_outputs(self.root, done, "Input advisor")
+
+    def test_companions(self):
+        out = self.root / "water.out"
+        out.write_bytes(b"log")
+        for ext in (".json", ".engrad", ".gbw"):
+            out.with_suffix(ext).write_text("data")
+        self.assertEqual(len(list(pipeline.orca_companions(out))), 3)
+        out.with_suffix(".gbw").unlink()
+        self.assertEqual(len(list(pipeline.orca_companions(out))), 2)
+        out.with_suffix(".engrad").unlink()
+        with self.assertRaises(ValueError):
+            list(pipeline.orca_companions(out))
+        out.with_suffix(".engrad").symlink_to(out)
+        with self.assertRaises(ValueError):
+            list(pipeline.orca_companions(out))
+
     def test_resume(self):
         values = self.root / "values"
         values.write_text("\n".join(map(str, range(40))))

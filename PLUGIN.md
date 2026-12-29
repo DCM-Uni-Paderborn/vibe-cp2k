@@ -6,7 +6,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-1.1.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-1.2.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -580,7 +580,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-1.1.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-1.2.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -1437,8 +1437,8 @@ An independent SCF replay cannot recover a lost time-dependent phase.
   prescribed cell matrices, one per step. A prescribed schedule imposes
   strain without barostat dynamics. Adaptive QM/MM needs consistent
   QM-minus-MM reference energies in hartree for every switching group.
-  The energy gradient includes derivatives of switching weights. Up to
-  six groups can switch at once. EMBED uses central differences. MiMiC
+  The energy gradient includes derivatives of switching weights. With m groups
+  in the switch region there are 2^m partitions per force evaluation. EMBED uses central differences. MiMiC
   requires orthorhombic cells and the [partner setup](PARTNERS.md).
 * **CDFT**, **ALMO**, **Wannier**, **SCCS** and **RESP** expose charge or
   magnetization constraints, ordered fragment sizes, orbital centres,

@@ -497,6 +497,19 @@ def electronic(o, symbols, axes, charge, mult, cell=None):
         )
         vdw = section("VDW_POTENTIAL", "POTENTIAL_TYPE PAIR_POTENTIAL", pair)
     results = []
+    if o.ao_export != "Off":
+        if o.kmesh or o.run not in ("ENERGY", "ENERGY_FORCE") or o.electronic not in GRID:
+            raise ValueError("For AO matrix export select a Gaussian Γ single point")
+        results.append(
+            section(
+                "AO_MATRICES ON",
+                "FILENAME =ao.dat",
+                "NDIGITS 14",
+                "OVERLAP T",
+                "KOHN_SHAM_MATRIX T",
+                "COMMUTATOR_HR T" if o.ao_export == "Overlap, KS and velocity" else "",
+            )
+        )
     stride = o.md_stride if o.run == "MD" else 1
     if export != "Off" and native:
         results.append(

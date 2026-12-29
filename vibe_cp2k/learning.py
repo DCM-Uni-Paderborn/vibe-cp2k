@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 
-def point(folder, st, settings, plan, charge, mult, wf=False):
+def point(folder, st, settings, plan, charge, mult, wf=False, *, method="Quickstep"):
     from vibeviewer.qvf import QVFReader
 
     from .generator import build
@@ -18,7 +18,7 @@ def point(folder, st, settings, plan, charge, mult, wf=False):
     folder.mkdir()
     with chdir(folder):
         opts = settings | {
-            "method": "Quickstep",
+            "method": method,
             "run": "ENERGY_FORCE",
             "wavefunction": "All available" if wf else "Off",
         }
@@ -81,7 +81,7 @@ def train(folder, path, cfg):
         "--valid_batch_size=1",
         "--max_num_epochs=" + str(int(cfg["epochs"])),
         "--device=" + cfg["device"],
-        "--seed=17",
+        "--seed=" + str(int(cfg.get("seed", 17))),
         "--plot=False",
     ]
     if cfg["foundation"]:

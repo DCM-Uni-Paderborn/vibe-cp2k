@@ -963,6 +963,15 @@ FIELDS = [
     ),
     field("sirius_potentials", "GTH-PBE overrides · JSON by element", method="SIRIUS"),
     field(
+        "ao_export",
+        "AO matrices · Γ single point",
+        "Off",
+        ("Off", "Overlap and KS", "Overlap, KS and velocity"),
+        method="Quickstep",
+        run="ENERGY|ENERGY_FORCE",
+        electronic=GRIDS,
+    ),
+    field(
         "properties",
         "Extra QVF results",
         "None",

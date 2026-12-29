@@ -125,8 +125,11 @@ def project(c, s):
     return (u * np.sqrt(np.maximum(0, d))) @ (u.conj().T @ c.T), cs
 
 
-def analyze(st, pair=None, sigma=0.15):
+def analyze(st, pair=None, sigma=0.15, matrices=None):
     centers = np.concatenate([np.repeat(sh.center, 2 * sh.l + 1) for sh in st.wf.shells])
+    spinors = st.blocks[0][3].ndim == 3
+    if spinors:
+        centers = np.tile(centers, 2)
     pop = np.zeros(len(st.xyz))
     if pair:
         i, j = map(int, pair.split())
@@ -135,9 +138,13 @@ def analyze(st, pair=None, sigma=0.15):
         a, b = centers == i - 1, centers == j - 1
     rows = []
     full = True
-    for k, w, spin, c, o, e in st.blocks:
+    for idx, (k, w, spin, c, o, e) in enumerate(st.blocks):
         basis = st.basis(k)
-        s = cross_overlap(basis, basis)
+        s = matrices[idx][0] if matrices else cross_overlap(basis, basis)
+        if spinors:
+            c = c.reshape(len(c), -1)
+            if not matrices:
+                s = np.kron(np.eye(2), s)
         v, cs = project(c, s)
         pop += np.bincount(centers, np.abs(v) ** 2 @ (np.asarray(o) * w), minlength=len(pop))
         if pair:
@@ -148,7 +155,7 @@ def analyze(st, pair=None, sigma=0.15):
             ):
                 raise ValueError("COHP requires canonical eigenstates with eigenvalues")
             full &= len(c) == len(s)
-            h = (cs * (np.asarray(e) * EV)) @ cs.conj().T
+            h = matrices[idx][1] * EV if matrices else (cs * (np.asarray(e) * EV)) @ cs.conj().T
 
             def contribution(m, c=c):
                 return 2 * ((c[:, a].conj() @ m[a][:, b]) * c[:, b]).sum(axis=1).real
@@ -159,7 +166,7 @@ def analyze(st, pair=None, sigma=0.15):
                     contribution(s),
                     contribution(h),
                     np.asarray(o) * w,
-                    np.full(len(c), w * (2 if spin == 0 else 1)),
+                    np.full(len(c), w * (2 if spin == 0 and not spinors else 1)),
                     strict=True,
                 )
             )
@@ -182,7 +189,11 @@ def analyze(st, pair=None, sigma=0.15):
         out.update(
             method="Bond populations",
             pair=[i, j],
-            hamiltonian="complete" if full else "projected onto exported states",
+            hamiltonian="supplied AO matrices"
+            if matrices
+            else "complete"
+            if full
+            else "projected onto exported states",
             energy_eV=x.tolist(),
             COOP_per_eV=spectra[0].tolist(),
             COHP=spectra[1].tolist(),
@@ -234,12 +245,12 @@ def currents(values, occ, spin):
     return np.vstack([rho, j, js.reshape(9, -1)])
 
 
-def sample(st, pts, flux=False):
+def sample(st, pts, flux=False, matrices=None, vector=None):
     from .partial import _basis
 
     total = np.zeros((13 if flux else 1, len(pts)))
     cell = st.cell if st.cell is not None else np.eye(3)
-    for k, w, spin, c, o, _ in st.blocks:
+    for index, (k, w, spin, c, o, _) in enumerate(st.blocks):
         o = np.asarray(o)
         keep = o > 0
         if not keep.any():
@@ -248,13 +259,36 @@ def sample(st, pts, flux=False):
         coef = c[keep].reshape(keep.sum(), -1, c.shape[-1])
         values = np.einsum("ipa,nsa->ipns", b[:4], coef, optimize=True)
         if flux:
+            if matrices or vector is not None:
+                values = values.astype(complex, copy=False)
+                if matrices:
+                    # currents() takes the imaginary part, hence i v in place of grad.
+                    vcoef = (
+                        (matrices[index][2] @ coef.reshape(len(coef), -1).T)
+                        .transpose(0, 2, 1)
+                        .reshape(3, *coef.shape)
+                    )
+                    values[1:4] = 1j * np.einsum("pa,insa->ipns", b[0], vcoef, optimize=True)
+                if vector is not None:
+                    values[1:4] += 1j * vector[:, None, None, None] * values[0]
             total += currents(values, w * o[keep], spin)
         else:
             total[0] += np.square(np.abs(values[0])).sum(axis=2) @ (w * o[keep])
     return total
 
 
-def fields(st, folder, n, other=None, flux=False, radius=0.6):
+def fields(
+    st,
+    folder,
+    n,
+    other=None,
+    flux=False,
+    radius=0.6,
+    *,
+    fractional=False,
+    matrices=None,
+    vector=None,
+):
     from vibeviewer.qvf_writer import QVFArchiveBuilder, structure_payload
 
     from .real_space import field
@@ -272,7 +306,7 @@ def fields(st, folder, n, other=None, flux=False, radius=0.6):
     for start in range(0, n**3, 2048):
         end = min(start + 2048, n**3)
         pts = origin + np.stack(np.unravel_index(np.arange(start, end), shape), axis=-1) @ step
-        data[:, start:end] = sample(st, pts, flux)
+        data[:, start:end] = sample(st, pts, flux, matrices, vector)
         if other:
             data[:, start:end] -= sample(other, pts + shift)
     rho = data[0].reshape(shape)
@@ -302,6 +336,9 @@ def fields(st, folder, n, other=None, flux=False, radius=0.6):
         "volume.difference" if other else "volume.density",
     )
     if flux:
+        result["velocity"] = "AO projection of i[H,r]" if matrices else "paramagnetic"
+        if vector is not None:
+            result["uniform_A_au"] = vector.tolist()
         names = ["j_" + i for i in "xyz"] + ["spin_" + a + "_" + i for a in "xyz" for i in "xyz"]
         for name, val in zip(names, data[1:], strict=True):
             field(b, name, name + " · a.u.", grid, val.reshape(shape), "volume.generic")
@@ -309,7 +346,12 @@ def fields(st, folder, n, other=None, flux=False, radius=0.6):
     elif not other:
         roots, labels = basins(rho, step, pbc)
         centers = origin + roots @ step
-        charge = np.bincount(labels.ravel(), rho.ravel()) * dv
+        if fractional:
+            from .partition import fractional as distribute
+
+            charge = distribute(rho, step, pbc, roots) * dv
+        else:
+            charge = np.bincount(labels.ravel(), rho.ravel()) * dv
         pop = np.zeros(len(atoms))
         owners = []
         for pt, q in zip(centers, charge, strict=True):
@@ -343,7 +385,14 @@ def fields(st, folder, n, other=None, flux=False, radius=0.6):
             attractors_A=(centers * ANG).tolist(),
             atom=owners,
             unassigned_e=float(charge.sum() - pop.sum()),
-            partition="26-neighbour on-grid Bader approximation",
+            non_nuclear=[
+                {"position_A": (pt * ANG).tolist(), "electrons": float(q)}
+                for pt, q, owner in zip(centers, charge, owners, strict=True)
+                if not owner and q > 1e-8
+            ],
+            partition="fractional uphill flux, 26 neighbours"
+            if fractional
+            else "26-neighbour on-grid Bader approximation",
         )
         field(b, "basin", "Basin index", grid, labels + 1, "volume.generic")
     b.write(folder / "fields.qvf")
@@ -352,8 +401,22 @@ def fields(st, folder, n, other=None, flux=False, radius=0.6):
 
 def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
     st = States(cfg["qvf"])
+    matrices = None
+    vector = None
+    if cfg.get("ao"):
+        from .ao_matrices import operators
+
+        matrices = operators(cfg["ao"], st, mode == "Electronic currents")
+    if mode == "Bader":
+        from .partition import refine
+
+        return refine(st, folder, int(cfg["grid"]), cfg["radius"], int(cfg["refine"]), cfg["tol"])
+    if cfg.get("vector"):
+        vector = np.asarray(cfg["vector"].split(), float)
+        if vector.shape != (3,) or not np.isfinite(vector).all():
+            raise ValueError("Supply three finite components of a uniform vector potential")
     if mode in ("Löwdin", "Bond populations"):
-        return analyze(st, cfg.get("pair"), cfg.get("sigma"))
+        return analyze(st, cfg.get("pair"), cfg.get("sigma"), matrices)
     return fields(
         st,
         folder,
@@ -361,4 +424,6 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
         States(cfg["other"]) if mode == "Density difference" else None,
         mode == "Electronic currents",
         cfg.get("radius", 0.6),
+        matrices=matrices,
+        vector=vector,
     )

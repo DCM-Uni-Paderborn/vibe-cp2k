@@ -58,6 +58,7 @@ def publish(folder, mode, data, source, xyz=None, settings=None, charge=0, mult=
             "Bader",
             "Compare orbitals",
             "Berry flux",
+            "Wannier interpolation",
             "Fermi surface",
             "Compare engines",
         ):

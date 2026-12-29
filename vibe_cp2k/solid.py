@@ -62,7 +62,10 @@ def phonons(cfg, opts, folder, plan, charge, mult, s, r, cell, rep):
         or not np.isfinite(vertices).all()
     ):
         raise ValueError("Check displacement, q vertices and sampling")
-    if eph and (np.prod(rep) > 1 or opts.get("kmesh") or mult != 1):
+    finite = cfg["coupling"] == "Commensurate k + q"
+    if finite and charge:
+        raise ValueError("Choose a neutral supercell")
+    if eph and ((np.prod(rep) > 1 and not finite) or opts.get("kmesh") or mult != 1):
         raise ValueError("Use a singlet Γ reference and 1×1×1 for band derivatives")
     cells = np.array(list(product(*(range(k) for k in rep))))
     coords = (r[None] + (cells @ cell)[:, None]).reshape(-1, 3)
@@ -70,8 +73,12 @@ def phonons(cfg, opts, folder, plan, charge, mult, s, r, cell, rep):
     fc = np.empty((len(cells), dof, dof))
     derivatives = []
     reference = None
-    if cfg["coupling"] == "Projected matrices":
-        base = Structure([Atom(a, b) for a, b in zip(s, r, strict=True)], (True,) * 3, cell)
+    if cfg["coupling"] == "Projected matrices" or finite:
+        base = Structure(
+            [Atom(a, b) for a, b in zip(s * len(cells), coords, strict=True)],
+            (True,) * 3,
+            rep[:, None] * cell,
+        )
         point(
             folder / "reference",
             base,
@@ -153,7 +160,11 @@ def phonons(cfg, opts, folder, plan, charge, mult, s, r, cell, rep):
         out["warnings"].append(
             "Large acoustic sum-rule residual. Refine cutoffs, displacements and electronic convergence before interpreting modes."
         )
-    if eph:
+    if finite:
+        from .elph import finite as coupling
+
+        out.update(coupling(reference, cells, rep, derivatives, spectrum, folder))
+    elif eph:
         freq, v = spectrum(np.zeros(3))
         modes = np.tensordot(v.real.T, derivatives, axes=1)
         if reference:
@@ -215,13 +226,28 @@ def mesh(st, spin):
 
 
 def topology(st, cfg, grid):
-    from .overlap import cross_overlap
+    from .wilson import parity, spectrum, tr_check
 
+    axes = ["xy", "yz", "zx"].index(cfg.get("axes", "xy"))
+    order = np.roll(np.arange(3), -axes)
+    grid = grid.transpose(order)
     n = int(cfg["bands"])
     plane = int(cfg["plane"]) - 1
     if not 0 <= plane < grid.shape[2] or min(grid.shape[:2]) < 2 or n < 1:
-        raise ValueError("Select an xy mesh, plane and band count")
+        raise ValueError("Select a resolved plane and band count")
     ids = grid[:, :, plane]
+    z2 = cfg.get("time_reversal") == "Z2"
+    if z2:
+        if min(ids.shape) < 4 or any(m % 2 for m in ids.shape):
+            raise ValueError("Use an even Gamma-centred mesh of at least 4 × 4")
+        origin = st.blocks[ids[0, 0]][0][order[:2]] * ids.shape
+        if not np.allclose(origin, np.rint(origin), atol=1.0e-6):
+            raise ValueError("Choose a Gamma-centred grid")
+        ids = np.roll(ids, np.rint(origin).astype(int), axis=(0, 1))
+        tr_check(st, ids, n)
+    strings = np.empty((*ids.shape, n, n), complex)
+    from .overlap import cross_overlap
+
     links = np.empty((2, *ids.shape), complex)
     gaps = []
     for i, j in np.ndindex(ids.shape):
@@ -230,16 +256,30 @@ def topology(st, cfg, grid):
             raise ValueError("Missing bands or closing direct gap")
         gaps.append(e[n] - e[n - 1])
         for a in range(2):
-            k1 = k + np.eye(3)[a] / ids.shape[a]
+            k1 = k + np.eye(3)[order[a]] / ids.shape[a]
             other = st.blocks[ids[(i + (a == 0)) % len(ids), (j + (a == 1)) % ids.shape[1]]][3]
             s = cross_overlap(st.basis(k), st.basis(k1))
             l = c[:n].reshape(n, -1, len(s))
             r = other[:n].reshape(n, -1, len(s))
-            links[a, i, j] = link(np.einsum("isa,ab,jsb->ij", l.conj(), s, r, optimize=True))
+            m = np.einsum("isa,ab,jsb->ij", l.conj(), s, r, optimize=True)
+            links[a, i, j] = link(m)
+            if a == 0:
+                strings[i, j] = m
     phase = curvature(links)
     reciprocal = 2 * np.pi * np.linalg.inv(st.cell * ANG).T
-    area = np.linalg.norm(np.cross(*reciprocal[:2])) / ids.size
+    area = np.linalg.norm(np.cross(*reciprocal[order[:2]])) / ids.size
+    centres = [spectrum(strings[:, j]).tolist() for j in range(ids.shape[1])]
+    extra = {
+        "wilson_centres": centres,
+        "axes": cfg.get("axes", "xy"),
+        "transverse_k": [float(st.blocks[i][0][order[1]]) for i in ids[0]],
+    }
+    if z2:
+        if abs(phase.sum()) > 1.0e-5:
+            raise ValueError("Nonzero Chern number on TR plane")
+        extra["z2"], extra["gap_centre"] = parity(centres[: ids.shape[1] // 2 + 1])
     return {
+        **extra,
         "chern": float(phase.sum() / (2 * np.pi)),
         "flux_rad": phase.tolist(),
         "berry_A2": (phase / area).tolist(),

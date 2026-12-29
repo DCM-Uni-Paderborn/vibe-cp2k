@@ -60,12 +60,8 @@ def sources(base, entry, fields, prior):
             if part.is_file():
                 hashes[f"{key}/{part.relative_to(path)}"] = digest(part)
         if key == "orca":
-            for ext in (".json", ".engrad", ".gbw"):
-                extra = path.with_suffix(ext)
-                if extra.is_symlink():
-                    raise ValueError("Use regular ORCA companion files")
-                if extra.is_file():
-                    hashes[key + ext] = digest(extra)
+            for extra in orca_companions(path):
+                hashes[key + extra.suffix] = digest(extra)
         entry["values"][key] = str(path)
     return hashes
 
@@ -80,7 +76,43 @@ SECONDARY = (
     "force-constants.npz",
     "gamma-coupling.npz",
     "COLVAR",
+    "ao.dat",
+    "elph.npz",
+    "casscf.npz",
+    "natural.molden",
+    "exchange.json",
+    "ligand.psf",
+    "ligand.prm",
+    "bands_hr.dat",
+    "committee-a.model",
+    "committee-b.model",
 )
+
+
+def orca_companions(output):
+    """Files used by the ORCA output reader, in the same folder and with the same stem."""
+    for ext in (".json", ".engrad", ".gbw"):
+        path = output.with_suffix(ext)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Use regular ORCA companion files")
+        if path.is_file():
+            yield path
+        elif ext != ".gbw":
+            raise ValueError(f"Missing ORCA companion file {path.name}")
+
+
+def verify_outputs(folder, done, protocol):
+    """Validate a local or retrieved completed workflow before it can be reused."""
+    archive = (
+        "trajectory.qvf" if protocol in ("Coupled dynamics", "Learning dynamics") else "results.qvf"
+    )
+    required = {"results.json", archive}
+    if not isinstance(done, dict) or not required <= done.keys() <= required.union(SECONDARY):
+        raise ValueError("Missing or unexpected workflow result files")
+    for leaf, sha in done.items():
+        p = folder / leaf
+        if p.is_symlink() or not p.is_file() or digest(p) != sha:
+            raise ValueError(f"Changed output in {folder.name}: {leaf}")
 
 
 def checkpoint(path, data):
@@ -146,17 +178,11 @@ def execute(spec, dest, plan, charge, mult, target="Local", resume=False):
             if previous["key"] != key:
                 raise ValueError(f"Workflow inputs changed at {name}")
             if previous.get("done"):
-                for leaf, sha in previous["done"].items():
-                    if (
-                        leaf not in ("results.json", "results.qvf", "trajectory.qvf", *SECONDARY)
-                        or (folder / leaf).is_symlink()
-                        or digest(folder / leaf) != sha
-                    ):
-                        raise ValueError(f"Changed output in {name}")
+                verify_outputs(folder, previous["done"], item["protocol"])
                 results[name] = json.loads((folder / "results.json").read_text())
                 prior[name] = folder
                 continue
-            if item["protocol"] != "Coupled dynamics":
+            if item["protocol"] not in ("Coupled dynamics", "Learning dynamics"):
                 old = Path(tempfile.mkdtemp(dir=folder.parent, prefix=f".{name}-partial-"))
                 folder.rename(old / "attempt")
         folder.mkdir(exist_ok=True)
@@ -166,7 +192,9 @@ def execute(spec, dest, plan, charge, mult, target="Local", resume=False):
         results[name] = run(specfile, folder, plan, charge, mult, prepared=True)
         outputs = [
             "results.json",
-            "trajectory.qvf" if item["protocol"] == "Coupled dynamics" else "results.qvf",
+            "trajectory.qvf"
+            if item["protocol"] in ("Coupled dynamics", "Learning dynamics")
+            else "results.qvf",
         ]
         outputs.extend(
             k for k in SECONDARY if (folder / k).is_file() and not (folder / k).is_symlink()

@@ -7,7 +7,14 @@ from . import research
 
 XYZ = ("xyz", "Structure · XYZ", "file", "@job/structure.xyz")
 BOX = ("box", "Cell · 3 lengths or 9 entries in Å", "text", "")
+VARIATIONAL = [
+    ("cas_solver", "Variational solver", ["FCI", "block2 DMRG"], "FCI"),
+    ("cas_basis", "PySCF molecular basis", "text", "cc-pVDZ"),
+    ("bond_dimension", "DMRG bond dimension", "number", 128),
+    ("sweeps", "DMRG sweeps", "number", 16),
+]
 FORMS = {
+    "Molecular CASSCF": [XYZ, *research.ACTIVE[1:], *VARIATIONAL],
     "Automatic convergence": [
         XYZ,
         BOX,
@@ -175,13 +182,31 @@ FORMS = {
         ("cycles", "Maximum density updates", "number", 6),
         ("mixing", "Subsystem mixing", "number", 1),
     ],
+    "Ligand force field": [
+        XYZ,
+        ("sites", "Type charge ε Rmin/2 per atom · kcal/mol and Å", "area", ""),
+        ("connect", "Bonds · i j, including metal and host links", "area", ""),
+        ("stretch", "Two types K r₀ · CHARMM", "area", ""),
+        ("bend", "Three types K θ₀ · CHARMM", "area", ""),
+        ("torsion", "Four types K n δ · CHARMM", "area", ""),
+        ("out_of_plane", "Improper indices · central site first", "area", ""),
+        ("improper", "Four types K 0 ψ₀ · CHARMM", "area", ""),
+        ("check", "Compare reference forces", ["FIST only", "Quickstep"], "FIST only"),
+    ],
     "Coupled dynamics": [
         XYZ,
         BOX,
         (
             "driver",
             "Interaction",
-            ["Adaptive QM/MM", "Active space", "EMBED", "MiMiC", "CP2K energy and forces"],
+            [
+                "Adaptive QM/MM",
+                "Active space",
+                "Molecular CASSCF",
+                "EMBED",
+                "MiMiC",
+                "CP2K energy and forces",
+            ],
             "Adaptive QM/MM",
         ),
         ("steps", "Integration steps", "number", 1),
@@ -192,10 +217,16 @@ FORMS = {
         ("qm_atoms", "Permanent QM atoms / MiMiC QM selection", "text", ""),
         (
             "water",
-            "Exchange intact O H H triplets outside core",
-            ["Manual groups", "Automatic water groups"],
+            "Exchange groups",
+            ["Manual groups", "Automatic water groups", "Automatic molecules"],
             "Manual groups",
         ),
+        ("fixed_mm", "Permanent MM atoms · freeze containing molecules", "text", ""),
+        ("psf_path", "CHARMM PSF", "file", ""),
+        ("prm_path", "CHARMM parameters", "file", ""),
+        ("amber_path", "AMBER topology, PDB or SDF", "file", ""),
+        ("ligand_path", "Additional ligand · SDF", "file", ""),
+        ("alignment", "QM/MM reference energy", ["Manual", "Initial geometry"], "Manual"),
         ("qm_groups", "Adaptive groups · charge and atoms per row", "area", ""),
         ("offsets", "QM minus MM reference · Ha per adaptive group", "text", ""),
         ("qm_enter", "Inner radius · Å", "number", 3),
@@ -205,6 +236,7 @@ FORMS = {
         ("mimic", "MiMiC partner directory", "file", ""),
         ("qm_box", "MiMiC QM box · Å", "text", ""),
         *research.ACTIVE,
+        *VARIATIONAL,
         ("delta", "EMBED or active-space central displacement · Å", "number", 0.005),
     ],
 }
@@ -226,6 +258,12 @@ def run(spec, dest, plan, charge, mult, *, prepared=False):
         if k not in values:
             raise ValueError(f"Unknown option {k}")
         values[k] = v
+    optional_files = {
+        "Input advisor": {"psf_path", "prm_path", "amber_path", "trained_model"},
+        "Learning dynamics": {"model_a", "model_b"},
+        "Bond populations": {"ao"},
+        "Electronic currents": {"ao"},
+    }
     for k, _, kind, _ in FORMS[mode]:
         if mode in research.FORMS and isinstance(kind, list) and values[k] not in kind:
             raise ValueError(f"Unknown option for {k}")
@@ -233,6 +271,7 @@ def run(spec, dest, plan, charge, mult, *, prepared=False):
             mode in research.FORMS
             and kind == "file"
             and not values[k]
+            and k not in optional_files.get(mode, ())
             and k not in ("foundation", "base", "orca")
         ):
             raise ValueError(f"Choose an input file for {k}")
@@ -246,6 +285,23 @@ def run(spec, dest, plan, charge, mult, *, prepared=False):
     target.mkdir(exist_ok=prepared)
     if mode in research.FORMS:
         result = research.run(mode, xyz, values, opts, target, plan, charge, mult)
+    elif mode == "Molecular CASSCF":
+        from .orbital_relaxation import run as calculate
+
+        opts = opts | {"boundary": "NONE"}
+        result = calculate(
+            [a.symbol for a in xyz.atoms],
+            [a.position for a in xyz.atoms],
+            values,
+            target,
+            charge,
+            mult,
+        )
+    elif mode == "Ligand force field":
+        from .complexes import run as calculate
+
+        opts = opts | {"boundary": "NONE"}
+        result = calculate(xyz, values, opts, target, plan, charge, mult)
     elif mode == "Coupled dynamics":
         from .coupled import simulate
 
@@ -282,7 +338,7 @@ def run(spec, dest, plan, charge, mult, *, prepared=False):
     else:
         raise ValueError("Missing implementation")
     (target / "results.json").write_text(json.dumps(result, allow_nan=False, indent=2))
-    if mode != "Coupled dynamics":
+    if mode not in ("Coupled dynamics", "Learning dynamics"):
         from .workflow_results import publish
 
         if mode == "Compare engines":

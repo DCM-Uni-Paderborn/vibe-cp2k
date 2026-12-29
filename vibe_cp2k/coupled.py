@@ -46,8 +46,6 @@ def partitions(x, cell, pbc, core, groups, inner, outer, charge):
             grad[a[i]] = -30 * t * t * (1 - t) ** 2 / (outer - inner) * d[i, j] / r
             grad[b[j]] = -grad[a[i]]
             transitions.append(((group, int(q), w, grad), ([], 0, 1 - w, -grad)))
-    if len(transitions) > 6:
-        raise ValueError("More than 64 simultaneous QM regions. Narrow the shell")
     for combination in product(*transitions):
         atoms = active.copy()
         q = charge
@@ -196,6 +194,9 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
         for key in ("embed_indices", "embed_multiplicities"):
             if cfg[key]:
                 opts[key] = cfg[key]
+    for key in ("psf_path", "prm_path", "amber_path", "ligand_path"):
+        if cfg.get(key):
+            opts[key] = str(cfg[key])
     records = []
     calls = 0
 
@@ -260,7 +261,24 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                     raise ValueError("Expected one energy and one force per atom")
                 return float(energies[0]), f
 
+    previous = None
+
     def evaluate(r):
+        nonlocal calls, previous
+        if mode == "Molecular CASSCF":
+            if any(pbc):
+                raise ValueError("Molecular CASSCF requires isolated boundaries")
+            from .orbital_relaxation import run
+
+            while (dest / f"call-{calls:06d}").exists():
+                calls += 1
+            wd = dest / f"call-{calls:06d}"
+            wd.mkdir()
+            calls += 1
+            data = run(symbols, r, cfg, wd, charge, mult, previous)
+            previous = wd / "casscf.npz"
+            records.append([data])
+            return data["energy_Ha"], -np.array(data["gradient_Ha_bohr"]) / BOHR
         if mode in ("EMBED", "Active space"):
             delta = cfg["delta"]
             if not 1e-5 <= delta <= 0.1:
@@ -273,22 +291,10 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             return point(r, opts)[0], f
         if mode == "Adaptive QM/MM":
             core = indices(cfg["qm_atoms"], len(r))
-            if cfg.get("water") == "Automatic water groups":
-                from .collective import water_groups
-
-                cfg["qm_groups"] = water_groups(symbols, core)
-                if len(cfg["offsets"].split()) == 1:
-                    cfg["offsets"] = " ".join(
-                        cfg["offsets"].split() * len(cfg["qm_groups"].splitlines())
-                    )
-            if not cfg["qm_groups"].strip():
-                raise ValueError("Set adaptive groups")
             entries = [
-                line.split(maxsplit=1) for line in cfg["qm_groups"].splitlines() if line.strip()
+                line.split(maxsplit=1) for line in exchange["groups"].splitlines() if line.strip()
             ]
-            offsets = list(map(float, cfg["offsets"].split()))
-            if len(offsets) != len(entries) or not np.isfinite(offsets).all():
-                raise ValueError("Supply the QM minus MM reference energy of each group in hartree")
+            offsets = exchange["offsets_Ha"]
             reference = [
                 (indices(a, len(r))[0], ref) for (_, a), ref in zip(entries, offsets, strict=True)
             ]
@@ -300,7 +306,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                 cell,
                 pbc,
                 core,
-                cfg["qm_groups"],
+                exchange["groups"],
                 cfg["qm_enter"],
                 cfg["qm_leave"],
                 int(opts.get("qm_charge", 0)),
@@ -341,8 +347,18 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
         if last:
             previous, x, v, f, cell, calls = last
             start = previous + 1
+            previous = (
+                dest / f"call-{calls - 1:06d}" / "casscf.npz"
+                if mode == "Molecular CASSCF"
+                else None
+            )
         else:
             project(x, v, masses, bonds, cell, pbc)
+        exchange = {}
+        if mode == "Adaptive QM/MM":
+            from .exchange import prepare
+
+            exchange = prepare(cfg, opts, symbols, x, cell, axes, charge, dest, point, bool(last))
         for i in range(start, steps + 1):
             if i:
                 v += 0.5 * dt * f / mass
@@ -371,5 +387,11 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             dest / "trajectory.qvf",
             symbols,
             pbc,
-            {"method": mode, "run_type": "MD", "constraints": len(bonds), "evaluations": calls},
+            {
+                "method": mode,
+                "run_type": "MD",
+                "constraints": len(bonds),
+                "evaluations": calls,
+                **exchange,
+            },
         )

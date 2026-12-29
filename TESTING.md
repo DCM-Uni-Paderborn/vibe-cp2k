@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-1.1.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-1.2.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-1.1.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-1.2.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -327,3 +327,29 @@ and its data files available. This exercises twelve short workflows under
 Quickstep, including numerical checks and QVF validation. The tests in
 tests/test_research.py require only the core package. Optional external
 programs and physical limitations are listed in [the workflow guide](RESEARCH.md).
+
+## Short checks for 1.2
+
+The unit suite covers fractional density routing, AO operator validation,
+spin flux, independent acceptance limits for both committee members,
+molecular partitions and restart, reduced density matrix contractions,
+translation sectors and Wilson parity. The Wilson test randomises the
+occupied gauge of a time-reversed pair of two-band models and checks
+both phases.
+
+With a compatible desktop and the backends in [RESEARCH.md](RESEARCH.md)
+available, run these short examples in separate output directories.
+
+```sh
+vibe-cp2k --experiment examples/bonded.json -o water-force-check
+vibe-cp2k --experiment examples/casscf.json -o h2-cas
+vibe-cp2k --experiment examples/elph.json -o h2-ep
+```
+
+For H₂ in 6-31G at 0.8 Å, the analytic CASSCF(2,3) gradient of the
+second hydrogen along z was 0.031063 Ha/bohr. A central energy difference
+at ±0.0002 Å agreed within 10⁻⁷ Ha/bohr. Compare with block2 by selecting
+the DMRG solver. In the repeated H₂ cell verify that the q = (½,0,0)
+block connects the two distinct translation sectors. These small cells,
+coarse grids and illustrative bonded parameters test the interface.
+Production parameters need separate convergence and accuracy checks.
