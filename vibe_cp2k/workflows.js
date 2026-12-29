@@ -55,14 +55,15 @@
   function input(parent, title, val = "", kind = "text", options = null) {
     const label = add(parent, "label", title),
       line = row(label);
+    const multiline = kind === "area" || kind === "files";
     const item = add(
       line,
-      options ? "select" : kind === "area" ? "textarea" : "input",
+      options ? "select" : multiline ? "textarea" : "input",
     );
     item.setAttribute("aria-label", title);
     if (options)
       for (const o of options) item.add(new Option(o || "Automatic", o));
-    else if (kind !== "area") {
+    else if (!multiline) {
       item.type =
         kind === "number"
           ? "number"

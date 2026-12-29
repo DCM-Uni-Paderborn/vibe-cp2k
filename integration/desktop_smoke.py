@@ -109,6 +109,52 @@ def exercise(browser, folder, bin_path, sketch, plugin):
                     proc.wait(10)
 
 
+def workflow_series(browser, folder, bin_path):
+    """Preserve newlines and spaces when selecting multiple input folders."""
+    inputs = []
+    for i in range(2):
+        deck = folder / f"case {i}"
+        deck.mkdir()
+        (deck / "calculation.inp").write_text(f"&GLOBAL\n  PROJECT case{i}\n&END GLOBAL\n")
+        inputs.append(str(deck))
+    jobs = folder / "workflows"
+    page = browser.new_page()
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
+    env.pop("PYTHONPATH", None)
+    with subprocess.Popen(
+        [bin_path / "vibe-cp2k-workflows", "--no-browser", "--jobs", jobs],
+        env=env,
+        cwd=folder,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        try:
+            # Keep the private loopback session URL out of the test output.
+            url = proc.stdout.readline().strip()
+            assert urlsplit(url).hostname == "127.0.0.1"
+            page.goto(url)
+            page.locator('nav [data-key="series"]').click()
+            page.get_by_label("Source", exact=True).select_option(label="Input directories")
+            paths = page.get_by_label("Input directories · one per line", exact=True)
+            paths.fill("\n".join(inputs))
+            assert paths.input_value().splitlines() == inputs
+            page.get_by_label("Prepare only", exact=True).check()
+            page.get_by_role("button", name="Run workflow", exact=True).click()
+            page.wait_for_function(
+                "() => document.querySelector('#status').textContent.startsWith('Completed')"
+            )
+            output = next(jobs.glob("series-*/cases"))
+            for i, original in enumerate(inputs, 1):
+                copy = output / f"case-{i:04d}" / "calculation.inp"
+                assert copy.read_bytes() == (Path(original) / "calculation.inp").read_bytes()
+            print("Workflows input directories OK", flush=True)
+        finally:
+            page.close()
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(10)
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -159,6 +205,8 @@ Path("water.vsk").write_text(doc.model_dump_json(by_alias=True))
         )
         browser = pw.chromium.launch(headless=True, **options)
         try:
+            if not args.without_plugin:
+                workflow_series(browser, folder, args.bin)
             for sketch in (True, False):
                 exercise(browser, folder, args.bin, sketch, not args.without_plugin)
         finally:
