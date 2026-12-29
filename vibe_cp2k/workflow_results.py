@@ -10,6 +10,7 @@ import numpy as np
 from .qvf_output import write
 
 AXES = {
+    "Bond populations": "energy_eV",
     "XAS": "excitation_eV",
     "RIXS": "excitation_eV",
     "Raman": "frequency_cm1",
@@ -32,6 +33,7 @@ def publish(folder, mode, data, source, xyz=None, settings=None, charge=0, mult=
                 p
                 for p in (
                     folder / "calculation.inp",
+                    folder / "crystal.inp",
                     folder / "point-1/calculation.inp",
                     folder / "bias-0/calculation.inp",
                 )
@@ -44,8 +46,22 @@ def publish(folder, mode, data, source, xyz=None, settings=None, charge=0, mult=
 
             symbols, r, cell, pbc = from_deck(deck.read_text())
         else:
+            if mode in ("Phonons", "Periodic CASCI"):
+                settings = (settings or {}) | {"boundary": "XYZ"}
             symbols, r, cell, axes, _ = geometry(xyz, options(settings or {}))
             pbc = [k in axes for k in "XYZ"]
+        if mode in (
+            "Löwdin",
+            "Electronic currents",
+            "Density difference",
+            "Bond populations",
+            "Bader",
+            "Compare orbitals",
+            "Berry flux",
+            "Fermi surface",
+            "Compare engines",
+        ):
+            r = [a.position for a in xyz.atoms]
         if mode == "Transition state":
             final = Structure.from_xyz(folder / "candidate.xyz")
             if symbols != [a.symbol for a in final.atoms]:

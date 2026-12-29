@@ -1,0 +1,5 @@
+{
+  "protocol": "Dynamic active space",
+  "values": {"path": "active-h2.xyz", "indices": "1 2 3", "electrons": 2},
+  "settings": {"electronic": "GAPW", "ae_basis": "6-31G*", "box": "8 8 8", "cutoff": 300}
+}

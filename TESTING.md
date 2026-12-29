@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-1.0.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-1.1.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-1.0.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-1.1.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -318,3 +318,12 @@ with native QVF and run `python integration/native_reference.py`. Add
 `--soc` if MO_KP SPINORS and the corresponding potentials are available.
 Both routes use the same binary and run in separate temporary directories.
 The ordinary test suite uses unmodified released CP2K.
+
+## Short checks for 1.1
+
+From the source distribution with the matching desktop wheel installed,
+run `python -I integration/scientific_smoke.py new-directory` with CP2K
+and its data files available. This exercises twelve short workflows under
+Quickstep, including numerical checks and QVF validation. The tests in
+tests/test_research.py require only the core package. Optional external
+programs and physical limitations are listed in [the workflow guide](RESEARCH.md).

@@ -270,6 +270,7 @@
           ];
           let value = shared.includes(k) ? (ctx.settings?.[k] ?? init) : init;
           if (k === "xyz") value = ctx.xyz ? init : "";
+          if (k === "qvf" && ctx.qvf) value = ctx.qvf;
           if (Array.isArray(kind) && !kind.includes(value)) value = init;
           const control = input(
             body,
@@ -278,6 +279,37 @@
             kind,
             Array.isArray(kind) ? kind : null,
           );
+          if (k === "script" && mode.value.startsWith("PLUMED")) {
+            const pane = add(body, "div", "", "block");
+            const cv = input(pane, "Collective variable", "DISTANCE", "", [
+              "DISTANCE",
+              "ANGLE",
+              "TORSION",
+              "GYRATION",
+              "COM",
+              "COORDINATION",
+              "CUSTOM",
+            ]);
+            const name = input(pane, "Label", "cv1", "text");
+            const args = input(pane, "Parameters", "ATOMS=1,2", "text");
+            const presets = {
+              DISTANCE: "ATOMS=1,2",
+              ANGLE: "ATOMS=2,1,3",
+              TORSION: "ATOMS=1,2,3,4",
+              GYRATION: "ATOMS=1-3",
+              COM: "ATOMS=1-3",
+              COORDINATION: "GROUPA=1 GROUPB=2,3 R_0=0.15",
+              CUSTOM: "ARG=d FUNC=x*x PERIODIC=NO",
+            };
+            cv.onchange = () => {
+              args.value = presets[cv.value];
+            };
+            button(pane, "Append action", () => {
+              control.value +=
+                "\n" + name.value + ": " + cv.value + " " + args.value;
+              name.value = "cv" + (1 + control.value.split("\n").length);
+            });
+          }
           return [k, control, kind];
         });
       };
@@ -725,7 +757,59 @@
     draw();
   }
   function display(data) {
-    if (
+    if (data?.dos_cm1 && data.frequency_cm1) {
+      graph(plots, "Phonon DOS · cm⁻¹", data.dos, [data.dos_cm1]);
+      const branch = input(
+        plots,
+        "Branch",
+        1,
+        "",
+        data.frequency_cm1[0].map((_, i) => i + 1),
+      );
+      const trace = add(plots, "div");
+      branch.onchange = () => {
+        trace.replaceChildren();
+        graph(
+          trace,
+          "Signed frequency · cm⁻¹",
+          data.frequency_cm1.map((row) => row[branch.selectedIndex]),
+        );
+      };
+      branch.onchange();
+    } else if (data?.berry_A2) {
+      graph(plots, "Berry curvature · Å²", data.berry_A2, [
+        data.berry_A2.map((_, i) => i),
+        data.berry_A2[0].map((_, i) => i),
+      ]);
+    } else if (data?.energy_eV && data.COHP) {
+      for (const k of ["COHP", "COOP_per_eV"])
+        graph(plots, k + " vs eV", data[k], [data.energy_eV]);
+    } else if (data?.surface_kJ_mol) {
+      graph(
+        plots,
+        "Relative free energy · kJ/mol",
+        data.surface_kJ_mol,
+        data.axes,
+      );
+      const slice = input(
+        plots,
+        "Slice at first CV",
+        data.axes[0][0],
+        "",
+        data.axes[0],
+      );
+      const row = add(plots, "div");
+      slice.onchange = () => {
+        row.replaceChildren();
+        graph(
+          row,
+          "Second CV · kJ/mol",
+          data.surface_kJ_mol[slice.selectedIndex],
+          [data.axes[1]],
+        );
+      };
+      slice.onchange();
+    } else if (
       data?.axes_au &&
       (data.free_energy_Ha || data.free_energy_estimate_Ha)
     ) {

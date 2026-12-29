@@ -59,8 +59,28 @@ def sources(base, entry, fields, prior):
                 raise ValueError("Use regular input files")
             if part.is_file():
                 hashes[f"{key}/{part.relative_to(path)}"] = digest(part)
+        if key == "orca":
+            for ext in (".json", ".engrad", ".gbw"):
+                extra = path.with_suffix(ext)
+                if extra.is_symlink():
+                    raise ValueError("Use regular ORCA companion files")
+                if extra.is_file():
+                    hashes[key + ext] = digest(extra)
         entry["values"][key] = str(path)
     return hashes
+
+
+SECONDARY = (
+    "fields.qvf",
+    "training.extxyz",
+    "potential.model",
+    "crystal.xyz",
+    "crystal.inp",
+    "settings.json",
+    "force-constants.npz",
+    "gamma-coupling.npz",
+    "COLVAR",
+)
 
 
 def checkpoint(path, data):
@@ -128,7 +148,8 @@ def execute(spec, dest, plan, charge, mult, target="Local", resume=False):
             if previous.get("done"):
                 for leaf, sha in previous["done"].items():
                     if (
-                        leaf not in ("results.json", "results.qvf", "trajectory.qvf")
+                        leaf not in ("results.json", "results.qvf", "trajectory.qvf", *SECONDARY)
+                        or (folder / leaf).is_symlink()
                         or digest(folder / leaf) != sha
                     ):
                         raise ValueError(f"Changed output in {name}")
@@ -147,6 +168,9 @@ def execute(spec, dest, plan, charge, mult, target="Local", resume=False):
             "results.json",
             "trajectory.qvf" if item["protocol"] == "Coupled dynamics" else "results.qvf",
         ]
+        outputs.extend(
+            k for k in SECONDARY if (folder / k).is_file() and not (folder / k).is_symlink()
+        )
         checkpoint(receipt, {"key": key, "done": {k: digest(folder / k) for k in outputs}})
         prior[name] = folder
     if not multi:

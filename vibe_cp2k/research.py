@@ -1,0 +1,193 @@
+"""Additional experiment forms. Keep host and engine imports lazy."""
+
+from importlib import import_module
+
+from .fields import SOLVERS
+
+XYZ = ("xyz", "Structure · XYZ", "file", "@job/structure.xyz")
+BOX = ("box", "Cell · 3 lengths or 9 entries in Å", "text", "")
+QVF = ("qvf", "Wavefunction · QVF", "file", "")
+GRID = ("grid", "Grid points per axis", "number", 48)
+
+ACTIVE = [
+    ("solver", "Socket client", list(SOLVERS), "PySCF FCI"),
+    ("indices", "Candidate orbitals", "text", "1 2"),
+    ("electrons", "Active electrons", "number", 2),
+]
+TRAIN = [
+    ("epochs", "Epochs", "number", 10),
+    ("channels", "Hidden channels", "number", 32),
+    ("device", "Device", ["cpu", "cuda"], "cpu"),
+    ("foundation", "Trusted MACE foundation model · optional", "file", ""),
+]
+PROTOCOLS = {
+    "advice": {
+        "Input advisor": [
+            XYZ,
+            BOX,
+            (
+                "periodic",
+                "Boundary conditions",
+                ["NONE", "XYZ", "XY", "X", "YZ", "XZ", "Y", "Z"],
+                "NONE",
+            ),
+            ("quality", "Starting point", ["Fast", "Balanced", "Tight"], "Balanced"),
+            ("system", "Electronic character", ["Insulator", "Metal"], "Insulator"),
+            ("spacing", "Maximum reciprocal spacing · Å⁻¹", "number", 0.30),
+            ("cores", "Available CPU cores", "number", 4),
+        ],
+    },
+    "comparison": {
+        "Compare engines": [
+            XYZ,
+            (
+                "engines",
+                "Single points",
+                ["CP2K and vibe-qc", "CP2K and ORCA", "All three", "Prepare inputs"],
+                "CP2K and vibe-qc",
+            ),
+            ("basis", "vibe-qc and ORCA basis", "text", "def2-SVP"),
+            ("cp_basis", "CP2K all-electron basis", "text", "6-31G*"),
+            ("orca", "Existing ORCA output with JSON and engrad · optional", "file", ""),
+            GRID,
+        ],
+        "Compare orbitals": [QVF, ("other", "Reference wavefunction · QVF", "file", ""), GRID],
+    },
+    "solid": {
+        "Phonons": [
+            XYZ,
+            BOX,
+            ("repeat", "Supercell repeats", "text", "1 1 1"),
+            ("displacement", "Displacement · Å", "number", 0.01),
+            ("path_q", "Fractional q vertices", "area", "0 0 0\n0.5 0 0\n0.5 0.5 0\n0 0 0"),
+            ("points", "Points per segment", "number", 10),
+            ("dos", "DOS mesh per axis", "number", 6),
+            (
+                "coupling",
+                "Γ deformation potentials",
+                ["Off", "Band derivatives", "Projected matrices"],
+                "Off",
+            ),
+        ],
+        "Fermi surface": [
+            QVF,
+            ("mu", "Fermi energy · eV", "number", 0),
+            ("spin", "Spin channel · one-based", "number", 1),
+        ],
+        "Berry flux": [
+            QVF,
+            ("bands", "Isolated lowest bands", "number", 1),
+            ("spin", "Spin channel · one-based", "number", 1),
+            ("plane", "Fixed k_z plane · one-based", "number", 1),
+        ],
+        "Defects and slabs": [
+            XYZ,
+            BOX,
+            (
+                "operation",
+                "Build",
+                ["Vacancy", "Substitution", "Interstitial", "Surface"],
+                "Vacancy",
+            ),
+            ("repeat", "Repeats", "text", "1 1 1"),
+            ("site", "Atom · one-based", "number", 1),
+            ("element", "Added species", "text", "H"),
+            ("position", "Fractional site", "text", "0.5 0.5 0.5"),
+            ("hkl", "Miller indices", "text", "1 0 0"),
+            ("layers", "Layers", "number", 4),
+            ("vacuum", "Vacuum per side · Å", "number", 10),
+        ],
+    },
+    "learning": {
+        "CP2K training data": [
+            ("path", "XYZ training frames", "file", ""),
+            BOX,
+            ("stride", "Frame stride", "number", 1),
+        ],
+        "MACE training": [("path", "Training data · extxyz", "file", ""), *TRAIN],
+        "Active learning": [
+            ("path", "Candidate XYZ frames", "file", ""),
+            BOX,
+            ("model_a", "Trusted MACE model 1", "file", ""),
+            ("model_b", "Trusted MACE model 2", "file", ""),
+            ("threshold", "Maximum force disagreement · eV/Å", "number", 0.15),
+            ("retrain", "Refit after DFT labelling", ["No", "Yes"], "No"),
+            ("base", "Existing labels for refit · extxyz", "file", ""),
+            *TRAIN,
+        ],
+    },
+    "collective": {
+        "PLUMED replay": [
+            BOX,
+            ("path", "XYZ trajectory in Å", "file", ""),
+            (
+                "script",
+                "PLUMED actions",
+                "area",
+                "d: DISTANCE ATOMS=1,2 NOPBC\nPRINT ARG=d STRIDE=1 FILE=COLVAR",
+            ),
+            ("dt", "Time step · fs", "number", 0.5),
+        ],
+        "PLUMED": [
+            XYZ,
+            BOX,
+            ("steps", "MD steps", "number", 10),
+            (
+                "script",
+                "PLUMED actions",
+                "area",
+                "d: DISTANCE ATOMS=1,2\nPRINT ARG=d STRIDE=1 FILE=COLVAR",
+            ),
+            ("action", "Launch", ["Prepare", "Run"], "Prepare"),
+        ],
+        "Reaction network": [
+            ("path", "XYZ frames", "file", ""),
+            BOX,
+            ("form", "Formation · covalent radii factor", "number", 1.15),
+            ("break", "Cleavage · covalent radii factor", "number", 1.35),
+            ("persistence", "Persistence · frames", "number", 2),
+        ],
+        "Free energy surface": [
+            ("path", "COLVAR or numerical table", "file", ""),
+            ("columns", "Two CV columns · one-based", "text", "2 3"),
+            ("weight", "Log weight column · zero for unbiased", "number", 0),
+            ("bins", "Bins per CV", "number", 40),
+            ("temperature", "Temperature · K", "number", 300),
+        ],
+    },
+    "correlated": {
+        "Dynamic active space": [
+            ("path", "XYZ frames", "file", ""),
+            BOX,
+            *ACTIVE,
+            ("threshold", "Natural occupation threshold", "number", 0.01),
+            ("retain", "Retention threshold", "number", 0.005),
+        ],
+        "Periodic CASCI": [
+            XYZ,
+            BOX,
+            ("basis", "PySCF crystal basis", "text", "gth-szv"),
+            ("potential", "Pseudopotential", "text", "gth-pade"),
+            ("orbitals", "Orbitals", "number", 2),
+            ("electrons", "Electrons", "number", 2),
+            ("mesh", "FFT points per direction", "number", 31),
+        ],
+    },
+    "populations": {
+        "Löwdin": [QVF],
+        "Bond populations": [
+            QVF,
+            ("pair", "Atom indices · one-based", "text", "1 2"),
+            ("sigma", "Gaussian standard deviation · eV", "number", 0.15),
+        ],
+        "Bader": [QVF, GRID, ("radius", "Maximum nuclear assignment distance · Å", "number", 0.6)],
+        "Electronic currents": [QVF, GRID],
+        "Density difference": [QVF, ("other", "Reference wavefunction · QVF", "file", ""), GRID],
+    },
+}
+FORMS = {k: v for group in PROTOCOLS.values() for k, v in group.items()}
+
+
+def run(mode, *args):
+    name = next(name for name, group in PROTOCOLS.items() if mode in group)
+    return import_module("." + name, __package__).run(mode, *args)

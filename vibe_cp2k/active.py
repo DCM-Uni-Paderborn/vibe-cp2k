@@ -203,7 +203,7 @@ def selected(text):
     if not (CLIENTS / "embedding.py").is_file() or not worker_python(name).is_file():
         raise ValueError("Configure CP2K_ACTIVE_SPACE_TOOLS and the solver Python environment")
     if (
-        name != SOLVERS[0]
+        name not in (SOLVERS[0], "block2 DMRG", "External RDM")
         and not (CLIENTS / ("client-" + name.split()[-1].lower() + ".py")).is_file()
     ):
         raise ValueError(f"{name} requires the corresponding CP2K active-space client")
@@ -215,6 +215,18 @@ def worker_command(name, text):
     suffix = ["--uhf"] if unrestricted else []
     if name == SOLVERS[0]:
         return [QC, "-I", Path(__file__).with_name("casci_client.py"), CLIENTS, *suffix]
+    if name in ("block2 DMRG", "External RDM"):
+        if unrestricted:
+            raise ValueError("Select restricted singlet orbitals")
+        return [
+            WORKER,
+            "-IB",
+            Path(__file__).with_name("rdm_client.py"),
+            CLIENTS,
+            name,
+            "--output",
+            "casci.npz",
+        ]
     client = CLIENTS / ("client-" + name.split()[-1].lower() + ".py")
     args = [
         worker_python(name),

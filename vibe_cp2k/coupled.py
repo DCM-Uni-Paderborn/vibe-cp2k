@@ -180,6 +180,17 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             raise ValueError("Invalid distance constraint")
         bonds.append((i, j, float(d)))
     opts = opts | {"boundary": "Structure", "box": "", "run": "ENERGY_FORCE"}
+    if mode == "Active space":
+        if any(pbc):
+            raise ValueError("Socket forces require molecular boundary conditions")
+        opts.update(
+            method="Quickstep",
+            run="ENERGY",
+            active=cfg["solver"],
+            as_selection="Manual",
+            as_electrons=int(cfg["electrons"]),
+            as_indices=cfg["indices"],
+        )
     if mode == "EMBED":
         opts.update(method="EMBED", run="ENERGY")
         for key in ("embed_indices", "embed_multiplicities"):
@@ -220,8 +231,15 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                 text = text.replace(MARKER + "1 ", MARKER + "0 ")
             Path("calculation.inp").write_text(text)
             plan.launch(
-                "calculation.inp", "calculation.out", convert=mode != "MiMiC", replace_process=False
+                "calculation.inp",
+                "calculation.out",
+                convert=mode not in ("MiMiC", "Active space"),
+                replace_process=False,
             )
+            if mode == "Active space":
+                from .embedding import result
+
+                return result(wd)["energy"], None
             if mode == "MiMiC":
                 ((box, _, energy, _, data),) = frames(
                     Path("mimic.frames"), (0, float(values.get("mimic_dt", 0.1)))
@@ -243,7 +261,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                 return float(energies[0]), f
 
     def evaluate(r):
-        if mode == "EMBED":
+        if mode in ("EMBED", "Active space"):
             delta = cfg["delta"]
             if not 1e-5 <= delta <= 0.1:
                 raise ValueError("Check finite displacement in Å")
@@ -255,6 +273,14 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             return point(r, opts)[0], f
         if mode == "Adaptive QM/MM":
             core = indices(cfg["qm_atoms"], len(r))
+            if cfg.get("water") == "Automatic water groups":
+                from .collective import water_groups
+
+                cfg["qm_groups"] = water_groups(symbols, core)
+                if len(cfg["offsets"].split()) == 1:
+                    cfg["offsets"] = " ".join(
+                        cfg["offsets"].split() * len(cfg["qm_groups"].splitlines())
+                    )
             if not cfg["qm_groups"].strip():
                 raise ValueError("Set adaptive groups")
             entries = [

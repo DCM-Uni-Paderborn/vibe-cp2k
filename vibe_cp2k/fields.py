@@ -67,6 +67,8 @@ SOLVERS = (
     "PySCF FCI",
     "PySCF SCI",
     "Native SCI",
+    "block2 DMRG",
+    "External RDM",
 )
 AUTO_CI = "Automatic exact CI"
 ACTIVE_CHOICES = (*SOLVERS, AUTO_CI)

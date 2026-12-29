@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from . import research
+
 XYZ = ("xyz", "Structure · XYZ", "file", "@job/structure.xyz")
 BOX = ("box", "Cell · 3 lengths or 9 entries in Å", "text", "")
 FORMS = {
@@ -141,7 +143,13 @@ FORMS = {
         ("delocalize", "Delocalization", ["XALMO_X", "XALMO_SCF", "XALMO_1DIAG"], "XALMO_X"),
         ("radius", "Cutoff factor", "number", 1.4),
     ],
-    "Wannier": [XYZ, BOX, ("algorithm", "Localization", ["CRAZY", "JACOBI"], "CRAZY")],
+    "Wannier": [
+        XYZ,
+        BOX,
+        ("algorithm", "Localization", ["CRAZY", "JACOBI"], "CRAZY"),
+        ("output", "Localized orbitals", ["Centers", "Spreads and cubes"], "Centers"),
+    ],
+    "Hirshfeld": [XYZ, BOX],
     "SCCS": [
         XYZ,
         BOX,
@@ -173,7 +181,7 @@ FORMS = {
         (
             "driver",
             "Interaction",
-            ["Adaptive QM/MM", "EMBED", "MiMiC", "CP2K energy and forces"],
+            ["Adaptive QM/MM", "Active space", "EMBED", "MiMiC", "CP2K energy and forces"],
             "Adaptive QM/MM",
         ),
         ("steps", "Integration steps", "number", 1),
@@ -182,6 +190,12 @@ FORMS = {
         ("cells", "Prescribed cells · 3 lengths or 9 entries per step in Å", "area", ""),
         ("velocities", "Initial velocities · Å/fs per atom, blank for zero", "area", ""),
         ("qm_atoms", "Permanent QM atoms / MiMiC QM selection", "text", ""),
+        (
+            "water",
+            "Exchange intact O H H triplets outside core",
+            ["Manual groups", "Automatic water groups"],
+            "Manual groups",
+        ),
         ("qm_groups", "Adaptive groups · charge and atoms per row", "area", ""),
         ("offsets", "QM minus MM reference · Ha per adaptive group", "text", ""),
         ("qm_enter", "Inner radius · Å", "number", 3),
@@ -190,9 +204,13 @@ FORMS = {
         ("embed_multiplicities", "EMBED fragment multiplicities", "text", ""),
         ("mimic", "MiMiC partner directory", "file", ""),
         ("qm_box", "MiMiC QM box · Å", "text", ""),
-        ("delta", "EMBED central displacement · Å", "number", 0.005),
+        *research.ACTIVE,
+        ("delta", "EMBED or active-space central displacement · Å", "number", 0.005),
     ],
 }
+
+
+FORMS.update(research.FORMS)
 
 
 def run(spec, dest, plan, charge, mult, *, prepared=False):
@@ -209,6 +227,15 @@ def run(spec, dest, plan, charge, mult, *, prepared=False):
             raise ValueError(f"Unknown option {k}")
         values[k] = v
     for k, _, kind, _ in FORMS[mode]:
+        if mode in research.FORMS and isinstance(kind, list) and values[k] not in kind:
+            raise ValueError(f"Unknown option for {k}")
+        if (
+            mode in research.FORMS
+            and kind == "file"
+            and not values[k]
+            and k not in ("foundation", "base", "orca")
+        ):
+            raise ValueError(f"Choose an input file for {k}")
         if kind == "file" and values[k]:
             values[k] = (source.parent / values[k]).expanduser().resolve(strict=True)
     opts = dict(config.get("settings", {}))
@@ -217,11 +244,21 @@ def run(spec, dest, plan, charge, mult, *, prepared=False):
     xyz = Structure.from_xyz(values["xyz"]) if "xyz" in values else None
     target = Path(dest).absolute()
     target.mkdir(exist_ok=prepared)
-    if mode == "Coupled dynamics":
+    if mode in research.FORMS:
+        result = research.run(mode, xyz, values, opts, target, plan, charge, mult)
+    elif mode == "Coupled dynamics":
         from .coupled import simulate
 
         result = simulate(xyz, values, opts, target, plan, charge, mult)
-    elif mode in ["CDFT", "ALMO", "Wannier", "SCCS", "RESP", "Frozen density embedding"]:
+    elif mode in [
+        "Hirshfeld",
+        "CDFT",
+        "ALMO",
+        "Wannier",
+        "SCCS",
+        "RESP",
+        "Frozen density embedding",
+    ]:
         from .electronic import run as execute
 
         result = execute(mode, xyz, values, opts, target, plan, charge, mult)
@@ -248,5 +285,18 @@ def run(spec, dest, plan, charge, mult, *, prepared=False):
     if mode != "Coupled dynamics":
         from .workflow_results import publish
 
+        if mode == "Compare engines":
+            opts = {"boundary": "NONE"}
+        if values.get("qvf"):
+            from .core import Atom
+            from .populations import States
+
+            origin = States(values["qvf"]).st
+            xyz = Structure(
+                [Atom(a.symbol, a.position) for a in origin.atoms],
+                tuple(origin.pbc),
+                origin.lattice_vectors,
+            )
+            opts = {"boundary": "Structure"}
         publish(target, mode, result, source.read_bytes(), xyz, opts, charge, mult)
     return result

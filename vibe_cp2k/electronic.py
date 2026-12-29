@@ -125,14 +125,22 @@ def decorate(mode, text, cfg, n):
                 section("ALMO_OPTIMIZER_DIIS", "EPS_ERROR 1e-5", "MAX_ITER 100", "N_DIIS 5"),
             ),
         )
+    elif mode == "Hirshfeld":
+        add(select(dft, "PRINT"), section("HIRSHFELD ON"))
     elif mode == "Wannier":
+        cubes = cfg.get("output") == "Spreads and cubes"
         add(
             dft,
             section(
                 "LOCALIZE",
                 "METHOD " + keyword(cfg["algorithm"]),
                 "MAX_ITER 500",
-                section("PRINT", section("WANNIER_CENTERS", "FILENAME =centers.xyz")),
+                section(
+                    "PRINT",
+                    section("WANNIER_CENTERS", "FILENAME =centers.xyz"),
+                    section("WANNIER_SPREADS ON", "FILENAME =spread.dat") if cubes else "",
+                    section("WANNIER_CUBES ON", "STRIDE 2 2 2") if cubes else "",
+                ),
             ),
         )
     elif mode == "SCCS":
@@ -216,7 +224,26 @@ def details(mode, log):
         result["solvation_Ha"] = float(
             re.findall(r"SCCS\|\s+Solvation free energy\s+\[Hartree\]\s+(\S+)", log)[-1]
         )
+    if mode == "Hirshfeld":
+        block = log.split("Hirshfeld Charges")[-1].split("Total Charge")[0]
+        rows = [r.split() for r in block.splitlines() if re.match(r"\s*\d+\s+\S+\s+\d+\s+", r)]
+        if not rows or "Hirshfeld Charges" not in log:
+            raise ValueError("Missing Hirshfeld populations")
+        result["charges_e"] = [float(r[-1]) for r in rows]
+        result["populations_e"] = [float(r[3]) - float(r[-1]) for r in rows]
     if mode == "Wannier":
+        result["iterations"] = [
+            int(x) for x in re.findall(r"Localization\s+for spin\s+\d+ converged in\s+(\d+)", log)
+        ]
+        result["converged"] = bool(result["iterations"]) and "NOT converged" not in log
+        if Path("spread.dat").exists():
+            spread = Path("spread.dat").read_text().splitlines()
+            result["spread_berry"] = [
+                list(map(float, row.split()[1:]))
+                for row in spread
+                if len(row.split()) == 3 and row.split()[0].isdigit()
+            ]
+            result["cubes"] = sorted(p.name for p in Path.cwd().glob("*loc*.cube"))
         lines = Path("centers.xyz").read_text().splitlines()
         n = int(lines[0])
         result["centers_A"] = [list(map(float, row.split()[1:4])) for row in lines[-n:]]

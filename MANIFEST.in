@@ -1,4 +1,5 @@
-include README.md PLUGIN.md TESTING.md API.md
+include README.md PLUGIN.md TESTING.md API.md RESEARCH.md
+include integration/scientific_smoke.py
 include integration/verify.py integration/reference.sha256 integration/solvated_reference.py integration/long_qmmm.py
 recursive-include examples *.xyz *.json *.inp
 recursive-include tests *.py
