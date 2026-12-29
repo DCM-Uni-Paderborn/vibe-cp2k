@@ -59,7 +59,12 @@ def save_settings(path, values):
 
 def read_results(path, name=None):
     """List result quantities or return one series. Requires the QVF reader."""
-    from vibeviewer.qvf import QVFReader
+    try:
+        from vibeviewer.qvf import QVFReader
+    except ImportError as exc:
+        raise RuntimeError(
+            "Install the Viewer and QVF dependencies in requirements-desktop.txt to read results"
+        ) from exc
 
     from .results import describe
 

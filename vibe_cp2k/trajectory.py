@@ -19,6 +19,7 @@ from vibe_cp2k.archive import validate_archive
 from vibe_cp2k.provenance import cell_axes as _cell_axes
 
 from .extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
+from .provenance import orbital_requests
 from .volumes import builder_for
 from .wavefunction import _numbers, add_orbitals, orbital_info
 from .xmol import _xyz_frames
@@ -52,15 +53,26 @@ def native_frame(frame, sid, ref, st, source, *, density=False, body=""):
     validate_archive(source)
     with QVFReader(source) as reader:
         sections = {s.id: s.kind for s in reader.sections}
-        key = re.search(r"(?ims)^[ \t]*&QVF\b(.*?)^[ \t]*&END\b", body)
+        key = next(
+            (
+                values
+                for tag, values in orbital_requests(body)
+                if tag == "QVF"
+                and (
+                    values.get("FILENAME") == "orbitals"
+                    if sid != "wf"
+                    else values.get("FILENAME") in (None, "orbitals", "=" + source.name)
+                )
+            ),
+            {},
+        )
         for keyword, name, required in (
             ("DENSITY_MATRIX", "wf_density", density),
             ("SPINORS", "wf_spinors", False),
         ):
             if (
                 required
-                or key
-                and re.search(r"(?im)^\s*" + keyword + r"[ \t]+(?:T|TRUE|ON|YES|1)\b", key[1])
+                or key.get(keyword, "").upper() in {"T", "TRUE", ".TRUE.", "ON", "YES", "1"}
             ) and name not in sections:
                 raise ValueError(f"Missing requested {keyword} in {source.name}")
         current = reader.read_structure()
@@ -397,12 +409,12 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body="", nati
                 )
 
             prefix = f"{project}-orbitals-{run}_{steps[0]}"
-            explicit = re.search(
-                r"(?im)^\s*&(QVF|MO_KP|MO_MOLDEN)\b(?![ \t]+(?:OFF|F|FALSE|NO)\b)[^\n]*\n[ \t]*FILENAME[ \t]+orbitals[ \t]*$",
-                body,
+            explicit = next(
+                (tag for tag, keys in orbital_requests(body) if keys.get("FILENAME") == "orbitals"),
+                None,
             )
             native = not positions_only and (
-                explicit[1].upper() == "QVF"
+                explicit == "QVF"
                 if explicit
                 else xyz.with_name(prefix + ".qvf").is_file()
                 and not any(

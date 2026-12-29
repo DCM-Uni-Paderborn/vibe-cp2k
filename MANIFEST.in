@@ -18,3 +18,5 @@ include packaging/pypi.yml.example
 include PARTNERS.md packaging/prepare_partners.py
 recursive-include examples/mimic *.gro *.top *.ndx *.mdp *.toml
 include integration/local_fields.py
+
+include integration/native_reference.py

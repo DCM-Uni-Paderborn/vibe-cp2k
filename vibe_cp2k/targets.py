@@ -79,7 +79,7 @@ def validate(target, plan, nodes=1):
 
 
 def check(folder, plan, target):
-    from .provenance import input_text
+    from .provenance import input_text, orbital_requests
 
     folder = Path(folder)
     site = adapter(target)
@@ -88,9 +88,9 @@ def check(folder, plan, target):
     if len(matches) > 1:
         raise ValueError("Specify a single node count")
     validate(target, plan, int(matches[0]) if matches else 1)
-    if re.search(r"(?im)^\s*&QVF\b(?![ \t]+(?:OFF|F|FALSE|NO)\b)", body) and not profile(
-        target
-    ).get("native_qvf"):
+    if any(tag == "QVF" for tag, _ in orbital_requests(body)) and not profile(target).get(
+        "native_qvf"
+    ):
         raise ValueError(f"{target} does not advertise native QVF. Select Portable or Automatic.")
     site.check(folder, plan, target)
     return site

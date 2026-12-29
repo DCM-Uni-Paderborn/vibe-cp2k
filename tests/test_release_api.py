@@ -94,6 +94,42 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     targets.profile("GPU")
 
+    def test_print_selection(self):
+        from vibe_cp2k.provenance import orbital_requests
+        from vibe_cp2k.queue_adapter import orbital_source
+
+        body = """&QVF .FALSE.
+ FILENAME =skip.qvf
+&END QVF
+&QVF ON ! output
+ ORBITALS ALL
+ &EACH
+ MD 3
+ &END EACH
+ FILENAME "=my-file.qvf"  # after the interval
+ SPINORS .TRUE.
+&END QVF"""
+        self.assertEqual(
+            list(orbital_requests(body)),
+            [("QVF", {"FILENAME": "=my-file.qvf", "SPINORS": ".TRUE."})],
+        )
+        folder = Path("input")
+        self.assertEqual(orbital_source(folder, "test", body, False), folder / "my-file.qvf")
+        self.assertIsNone(
+            orbital_source(folder, "test", body.replace("=my-file", "=../outside"), False)
+        )
+        self.assertIsNone(orbital_source(folder, "test", body.replace("QVF ON", "QVF OFF"), False))
+
+    def test_ambiguous_molden(self):
+        from vibe_cp2k.queue_adapter import orbital_source
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            for i in [1, 2]:
+                (folder / f"job-{i}.molden").touch()
+            with self.assertRaisesRegex(ValueError, "Ambiguous orbital"):
+                orbital_source(folder, "job", "&MO_MOLDEN ON\n&END MO_MOLDEN", True)
+
     def test_numeric_archive(self):
         class Reader:
             def manifest_json(self):

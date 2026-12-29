@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-1.0.0rc1-py3-none-any.whl
+python -m pip install ../vibe_cp2k-1.0.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-1.0.0rc1-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-1.0.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -312,3 +312,9 @@ each step. These checks cover data exchange and execution at small scale.
 The numerical tolerances above apply to agreement between exporters using
 the same input and build configuration. They are independent of the
 convergence requirements for production science.
+
+For the optional writer comparison, set `CP2K_EXECUTABLE` to a CP2K build
+with native QVF and run `python integration/native_reference.py`. Add
+`--soc` if MO_KP SPINORS and the corresponding potentials are available.
+Both routes use the same binary and run in separate temporary directories.
+The ordinary test suite uses unmodified released CP2K.

@@ -177,6 +177,25 @@ def _blocks(lines, section):
             stack[-1][2].setdefault(key, []).append(i)
 
 
+def orbital_requests(body):
+    """Read enabled print sections independently of keyword order and nested EACH blocks."""
+    upper = body.upper()
+    lines = body.splitlines()
+    for tag in ("QVF", "MO_KP", "MO_MOLDEN"):
+        if "&" + tag not in upper:
+            continue
+        for start, _, entries in _blocks(lines, "&" + tag):
+            header = _arguments(lines[start])
+            if len(header) > 1 and header[1].upper() in {"OFF", "FALSE", "F", ".FALSE.", "NO", "0"}:
+                continue
+            keys = {}
+            for name in ("FILENAME", "DENSITY_MATRIX", "SPINORS"):
+                if name in entries:
+                    words = _arguments(lines[entries[name][-1]])
+                    keys[name] = words[1] if len(words) > 1 else "T"
+            yield tag, keys
+
+
 def cell_axes(body):
     """Use the full system, never the isolated &QMMM/&CELL printed by some builds."""
     lines = body.splitlines()

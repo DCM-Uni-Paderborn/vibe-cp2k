@@ -6,7 +6,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-1.0.0rc1-py3-none-any.whl
+python -m pip install ./vibe_cp2k-1.0.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -580,7 +580,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-1.0.0rc1-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-1.0.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~

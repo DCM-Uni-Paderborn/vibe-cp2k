@@ -26,7 +26,7 @@ def exercise(browser, folder, bin_path, sketch, plugin):
             else ["vibe-sketcher", "serve", "water.vsk", "--preferences", "browser"]
         )
     else:
-        args = ["vibe-cp2k-viewer", "water.xyz"] if plugin else ["vibe-viewer", "open", "water.xyz"]
+        args = ["vibe-cp2k-viewer", "water.qvf"] if plugin else ["vibe-viewer", "open", "water.xyz"]
         args.append("--no-browser")
     args[0] = str(bin_path / args[0])
     args += ["--port", str(port)]
@@ -82,6 +82,17 @@ def exercise(browser, folder, bin_path, sketch, plugin):
             if plugin:
                 launch.click()
                 panel = page.locator("#cp-workbench")
+                if not sketch:
+                    summary = panel.get_by_text("Calculation results", exact=True)
+                    summary.click()
+                    quantity = panel.get_by_label("Quantity", exact=True)
+                    quantity.select_option(label="forces / force (Ha/bohr) · map")
+                    plot = panel.locator('img[alt*="rows down"]')
+                    plot.wait_for()
+                    page.wait_for_function(
+                        "(img) => img.complete && img.naturalWidth > 0", arg=plot.element_handle()
+                    )
+                    summary.click()
                 panel.locator('[data-key="wf_writer"]').select_option("Portable")
                 panel.locator('[data-key="wf_density"]').select_option("On")
                 panel.get_by_role("button", name="Preview", exact=True).click()
@@ -196,6 +207,13 @@ for group in ("vibeview.input_generators","vibesketcher.extensions"):
     assert bool(entry_points(group=group,name="vibe-cp2k"))==installed
 for group in ("vibeview.engines","vibeview.launchers","vibeview.fields","vibeview.trajectories"):
     assert bool(entry_points(group=group,name="CP2K"))==installed
+if installed:
+    from vibe_cp2k.qvf_output import write
+    atoms=[{"symbol":s, "atomic_number":8 if s=="O" else 1, "position":r}
+        for s,r in zip("OHH",[[0.,0.,0.],[.757,0,.586],[-.757,0,.586]],strict=True)]
+    write("water.qvf",{"method":"Quickstep","total_Ha":-17.0,
+        "forces_Ha_bohr":[[0,0,.02],[.01,0,-.01],[-.01,0,-.01]]},
+        {"atoms":atoms, "pbc":[False]*3, "dimensionality":0})
 doc=new_document()
 doc.species.append(Species(id="water",conformers=[Conformer(method="input",symbols=list("OHH"),xyz_angstrom=[[0.,0.,0.],[.757,0,.586],[-.757,0,.586]])]))
 Path("water.vsk").write_text(doc.model_dump_json(by_alias=True))

@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .provenance import input_text
+from .provenance import input_text, orbital_requests
 from .runtime import ENGINE
 
 
@@ -32,21 +32,20 @@ def results(inp=None, log=None, *, density=False):
 
 def orbital_source(folder, project, body, density):
     """Recognize the requested print key, not unrelated files from another run."""
-    if re.search(
-        r"(?im)^\s*&QVF\b(?![ \t]+(?:OFF|F|FALSE|NO)\b)[^\n]*\n[ \t]*FILENAME[ \t]+=wavefunction\.qvf[ \t]*$",
-        body,
-    ):
-        return folder / "wavefunction.qvf"
-    request = re.search(r"(?ims)^[ \t]*&MO_(KP|MOLDEN)\b(.*?)(?=^\s*&END\b)", body)
-    if request:
-        section = request[2]
-        if re.match(r"(?i)^[ \t]+(OFF|FALSE|F|NO)\b", section):
-            return None
-        suffix = ".mokp" if request[1].upper() == "KP" else ".molden"
-        name = re.search(r"(?im)^\s*FILENAME[ \t]+(=?)([a-zA-Z0-9_.-]+)", section)
-        if name and name[1]:
-            return folder / name[2]
-        prefix = project + ("-" + name[2] if name else "")
+    for tag, keys in orbital_requests(body):
+        name = keys.get("FILENAME", "")
+        if tag == "QVF":
+            if re.fullmatch(r"=[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.qvf", name):
+                return folder / name[1:]
+            continue
+        suffix = ".mokp" if tag == "MO_KP" else ".molden"
+        if name.startswith("="):
+            if not re.fullmatch(r"=[a-zA-Z0-9_.-]+", name) or name in {"=.", "=.."}:
+                raise ValueError("Use a simple orbital filename")
+            return folder / name[1:]
+        if name and not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
+            raise ValueError("Use a simple orbital prefix")
+        prefix = project + ("-" + name if name else "")
         candidates = [
             p
             for p in folder.glob(prefix + "*" + suffix)
@@ -56,7 +55,9 @@ def orbital_source(folder, project, body, density):
         ]
         if len(candidates) == 1:
             return candidates[0]
-    elif density:
+        if len(candidates) > 1:
+            raise ValueError("Ambiguous orbital files. Use a fresh calculation directory.")
+    if density:
         return folder / (project + "-RESTART.wfn")
     return None
 
@@ -203,7 +204,9 @@ def collect(inp, log, *, density=False):
         if not xyz.is_file() or xyz.is_symlink() or os.path.lexists(target):
             continue
         if run in ("MD", "GEO_OPT", "CELL_OPT", "EHRENFEST_DYN"):
-            electronic = bool(re.search(r"(?im)^\s*FILENAME\s+orbitals\b", body))
+            electronic = any(
+                keys.get("FILENAME") == "orbitals" for _, keys in orbital_requests(body)
+            )
             pack_trajectory(
                 log, xyz, target, density=density, positions_only=not electronic, body=body
             )

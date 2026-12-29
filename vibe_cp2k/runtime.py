@@ -12,7 +12,7 @@ from importlib import metadata
 from pathlib import Path
 
 from .discovery import commands, data_dir, mpi_command
-from .provenance import input_text
+from .provenance import input_text, orbital_requests
 
 SUITE = Path(os.environ.get("VIBYVERSE_HOME", Path(sys.prefix).parent))
 LOCAL = (SUITE / "vibyverse-suite.json").exists()
@@ -201,7 +201,7 @@ def preflight(directory, filename="calculation.inp"):
     notes = inspect(text)
     selected(text)
     exe = engine(Path(directory) / filename)
-    if re.search(r"(?im)^\s*&QVF\b(?![ \t]+(?:OFF|F|FALSE|NO)\b)", text):
+    if any(tag == "QVF" for tag, _ in orbital_requests(text)):
         banner = subprocess.check_output(
             [str(exe), "--version"],
             text=True,

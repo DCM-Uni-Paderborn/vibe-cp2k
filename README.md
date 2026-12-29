@@ -11,7 +11,7 @@ and active-space diagnostics. These records are also available with
 
 ## Version 1
 
-* [Install the wheel](#install-100rc1) and use the same generator and
+* [Install the wheel](#install-100) and use the same generator and
   [versioned Python API](API.md) on a workstation or a cluster.
 * Open the current frame with the [workbench](#start-the-workbench).
   Sketcher also exposes an opt-in CP2K preview and exporter through its
@@ -246,13 +246,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 1.0.0rc1
+## Install 1.0.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.0.0rc1)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.0.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0rc1/vibe_cp2k-1.0.0rc1-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0/vibe_cp2k-1.0.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -260,8 +260,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0rc1/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0rc1/vibe_cp2k-1.0.0rc1-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0/vibe_cp2k-1.0.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -270,7 +270,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-1.0.0rc1-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-1.0.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 1.0.1 and Viewer 4.1.11 support input generation. Use
