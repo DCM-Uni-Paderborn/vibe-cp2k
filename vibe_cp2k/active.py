@@ -34,10 +34,12 @@ def dimensions(n, nel, solver="vibe-qc CASCI", mult=1, unrestricted=False):
         or mult < 1
         or nb < 0
         or na > n
-        or n > 63
+        or (n > 63 and solver != "block2 DMRG")
         or (not unrestricted and mult != 1)
     ):
         raise ValueError("Check active electron count, spin multiplicity and orbital count")
+    if solver == "block2 DMRG" and n < 3:
+        raise ValueError("block2 requires at least three active orbitals")
     if unrestricted and solver == SOLVERS[0] and 2 * n > 63:
         raise ValueError("Use PySCF FCI for more than 31 separate alpha/beta orbitals")
     size = math.comb(n, na) * math.comb(n, nb)
@@ -74,13 +76,30 @@ def block(o, total, axes, mult, natoms=None):
         )
     unrestricted = mult != 1 or o.spin == "UKS"
     chosen = o.active
-    if chosen == AUTO_CI and o.as_selection == "AVAS":
+    if chosen == AUTO_CI and o.as_selection != "Manual":
         # The number of selected orbitals is known only after projection.
         chosen = "PySCF FCI"
-    if unrestricted and chosen not in (AUTO_CI, SOLVERS[0], "PySCF FCI", "Qiskit VQE"):
-        raise ValueError("Choose vibe-qc CASCI, PySCF FCI or Qiskit VQE for separate spin orbitals")
+    if unrestricted and chosen not in (
+        AUTO_CI,
+        SOLVERS[0],
+        "PySCF FCI",
+        "Qiskit VQE",
+        "block2 DMRG",
+    ):
+        raise ValueError(
+            "Choose vibe-qc CASCI, PySCF FCI, block2 DMRG or Qiskit VQE for separate spin orbitals"
+        )
     nel = o.as_electrons
-    if o.as_selection == "AVAS":
+    if o.as_selection == "Canonical ROKS":
+        if mult <= 1 or chosen not in ("block2 DMRG", "PySCF FCI"):
+            raise ValueError("Canonical ROKS requires high spin and block2 DMRG or PySCF FCI")
+        n = o.as_orbitals
+        dimensions(n, nel, chosen, mult, True)
+        if (total - nel) % 2:
+            raise ValueError("ROKS requires doubly occupied inactive orbitals")
+        o.as_virtual = n - (nel - mult + 1) // 2
+        selection = "ORBITAL_SELECTION CANONICAL"
+    elif o.as_selection == "AVAS":
         atoms = list(map(int, o.as_atoms.replace(",", " ").split()))
         shells = o.as_shells.lower().split()
         if (
@@ -128,11 +147,29 @@ def block(o, total, axes, mult, natoms=None):
         selection = "ORBITAL_SELECTION MANUAL\nACTIVE_ORBITAL_INDICES " + " ".join(
             str(i) for ids in lists for i in ids
         )
-    if (o.as_selection == "Manual" and nel > total) or (
+    if (o.as_selection != "AVAS" and nel > total) or (
         o.active in ("vibe-qc SCI", "Native SCI") and o.as_target < 1
     ):
         raise ValueError("Check the active electron count or determinant target")
     solver = "# vibe-cp2k solver = " + chosen
+    if chosen == "block2 DMRG":
+        if o.dmrg_bond < 2 or o.dmrg_sweeps < 4:
+            raise ValueError("DMRG needs a bond dimension of at least two and at least four sweeps")
+        if o.dmrg_symmetry == "SZ" and not unrestricted:
+            raise ValueError("Choose UKS or high-spin ROKS for SZ")
+        weight = float(o.dmrg_weight) if o.dmrg_weight else None
+        if weight is not None and not 0 < weight <= 1:
+            raise ValueError("Check the maximum DMRG discarded weight")
+        settings = {
+            "symmetry": o.dmrg_symmetry.lower(),
+            "bond": o.dmrg_bond,
+            "sweeps": o.dmrg_sweeps,
+            "tol": o.dmrg_tol,
+            "weight": weight,
+            "checkpoint": o.dmrg_checkpoint == "On",
+            "restart": o.dmrg_restart,
+        }
+        solver += "\n# vibe-cp2k dmrg = " + json.dumps(settings, separators=(",", ":"))
     if o.active == AUTO_CI and o.as_selection == "Manual":
         solver += f"\n# Exact CI: {count} determinants, {count * 8} bytes per real vector"
     if o.active in ("vibe-qc SCI", "Native SCI"):
@@ -146,8 +183,8 @@ def block(o, total, axes, mult, natoms=None):
     return section(
         "ACTIVE_SPACE",
         solver,
-        f"ACTIVE_ELECTRONS {nel}" if o.as_selection == "Manual" else "",
-        f"ACTIVE_ORBITALS {n}" if o.as_selection == "Manual" else "",
+        f"ACTIVE_ELECTRONS {nel}" if o.as_selection != "AVAS" else "",
+        f"ACTIVE_ORBITALS {n}" if o.as_selection != "AVAS" else "",
         selection,
         section(
             "MOLDEN ON",
@@ -187,6 +224,15 @@ def worker_python(name):
     return WORKER
 
 
+def client_path(name):
+    client = CLIENTS / ("client-" + name.split()[-1].lower() + ".py")
+    if name == "block2 DMRG" and not client.is_file() and not os.getenv("CP2K_ACTIVE_SPACE_TOOLS"):
+        installed = SUITE / "libexec/cp2k-active-space" / client.name
+        if installed.is_file():
+            return installed
+    return client
+
+
 def selected(text):
     matches = re.findall(r"(?m)^[ \t]*# vibe-cp2k solver = (.+?)\s*$", text)
     if not matches:
@@ -200,22 +246,22 @@ def selected(text):
     ):
         raise ValueError("The local client requires the CP2K Unix embedding_socket")
     name = matches[0]
-    if not (CLIENTS / "embedding.py").is_file() or not worker_python(name).is_file():
+    tools = client_path(name).parent if name == "block2 DMRG" else CLIENTS
+    if not (tools / "embedding.py").is_file() or not worker_python(name).is_file():
         raise ValueError("Configure CP2K_ACTIVE_SPACE_TOOLS and the solver Python environment")
-    if (
-        name not in (SOLVERS[0], "block2 DMRG", "External RDM")
-        and not (CLIENTS / ("client-" + name.split()[-1].lower() + ".py")).is_file()
-    ):
+    if name not in (SOLVERS[0], "External RDM") and not client_path(name).is_file():
         raise ValueError(f"{name} requires the corresponding CP2K active-space client")
     return name
 
 
 def worker_command(name, text):
-    unrestricted = bool(re.search(r"(?im)^[ \t]*(?:UKS|LSD)[ \t]+(?:T|TRUE|1)\b", text))
+    unrestricted = bool(
+        re.search(r"(?im)^[ \t]*(?:UKS|LSD|ROKS)[ \t]+(?:T|TRUE|1|\.TRUE\.)(?=\s|$)", text)
+    )
     suffix = ["--uhf"] if unrestricted else []
     if name == SOLVERS[0]:
         return [QC, "-I", Path(__file__).with_name("casci_client.py"), CLIENTS, *suffix]
-    if name in ("block2 DMRG", "External RDM"):
+    if name == "External RDM":
         if unrestricted:
             raise ValueError("Select restricted singlet orbitals")
         return [
@@ -223,21 +269,46 @@ def worker_command(name, text):
             "-IB",
             Path(__file__).with_name("rdm_client.py"),
             CLIENTS,
-            name,
             "--output",
             "casci.npz",
         ]
-    client = CLIENTS / ("client-" + name.split()[-1].lower() + ".py")
+    client = client_path(name)
     args = [
         worker_python(name),
         "-I",
         "-c",
         "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name='__main__')",
-        CLIENTS,
+        client.parent,
         client,
         "--output",
         "casci.npz",
     ]
+    if name == "block2 DMRG":
+        match = re.search(r"(?m)^[ \t]*# vibe-cp2k dmrg = (.+)$", text)
+        settings = json.loads(match[1]) if match else {}
+        if not isinstance(settings, dict):
+            raise ValueError("Invalid DMRG settings")
+        args += [
+            "--backend",
+            "block2",
+            "--bond-dimension",
+            str(settings.get("bond", os.getenv("CP2K_DMRG_BOND", "128"))),
+            "--sweeps",
+            str(settings.get("sweeps", os.getenv("CP2K_DMRG_SWEEPS", "16"))),
+            "--energy-tol",
+            str(settings.get("tol", 1e-8)),
+            "--symmetry",
+            settings.get("symmetry", "auto"),
+        ]
+        if settings.get("weight") is not None:
+            args += ["--max-discarded-weight", str(settings["weight"])]
+        if settings.get("checkpoint"):
+            args += ["--checkpoint", "dmrg.mps"]
+        if settings.get("restart"):
+            path = Path(settings["restart"]).expanduser()
+            if not path.is_absolute() or not path.is_file():
+                raise ValueError("Select an existing absolute DMRG checkpoint path")
+            args += ["--restart", path]
     if name.startswith("vibe-qc"):
         args += ["--backend", "vibe"]
     if name == "PySCF SCI":
@@ -267,6 +338,8 @@ def launch(command, env, out, text):
     args = worker_command(name, text)
     socket = Path("embedding_socket")
     state = Path("casci.npz")
+    if "--checkpoint" in args and (Path("dmrg.mps").exists() or Path("dmrg.mps").is_symlink()):
+        raise ValueError("Start DMRG in a new job directory to preserve the existing checkpoint")
     if any(p.exists() or p.is_symlink() for p in (socket, state, Path("solver.json"))):
         raise ValueError(
             "Start CASCI in a clean job directory. Existing socket or CASCI results are preserved."

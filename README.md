@@ -454,7 +454,7 @@ In Viewer, select **Orbitals and active space** to inspect occupations and choos
 
 The results hook builds `embedded.qvf` from the actual inactive and active orbitals exported by CP2K and the solver's restricted or spin-resolved 1-RDM. Its natural orbitals reproduce the embedded density in this basis. Active energy entries are dressed one-body expectations, not quasiparticle energies. Use **Live CP2K jobs and restarts** to inspect jobs, compare matching solver inputs and start a fresh MD job from an available checkpoint. Restarts cover self-contained inputs with local files. Check external dependencies separately.
 
-For UKS use `vibe-qc CASCI`, `PySCF FCI` or `Qiskit VQE` with a
+For UKS use `vibe-qc CASCI`, `PySCF FCI`, [block2 DMRG](RESEARCH.md) or `Qiskit VQE` with a
 two-channel socket. The plugin checks the spin-resolved reduced density matrices.
 The [workflow guide](PLUGIN.md#active-spaces-along-a-reaction) covers orbital
 tracking across a molecular trajectory, natural transition orbitals and separate

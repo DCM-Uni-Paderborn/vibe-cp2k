@@ -149,6 +149,15 @@ def validate_state(a, inp, log):
         or difference > 1e-7
     ):
         raise ValueError("Inconsistent solver, RDM or CP2K energy")
+    if "sweep_energies" in a:
+        extra.update(
+            dmrg_symmetry=str(a["symmetry"].item()),
+            bond_dimension=int(a["bond_dimension"].item()),
+            discarded_weight=float(a["discarded_weight"].item()),
+            sweep_energy_change_Ha=residual,
+            sweep_energies_Ha=a["sweep_energies"].tolist(),
+            restarted=bool(a["restarted"].item()),
+        )
     from .many_body import diagnostics
 
     return {

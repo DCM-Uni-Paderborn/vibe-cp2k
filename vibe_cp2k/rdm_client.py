@@ -1,4 +1,4 @@
-"""Restricted singlet socket client using block2 or a site-selected RDM executable."""
+"""External RDM socket client and block2 helper for molecular CASSCF."""
 
 import argparse
 import os
@@ -72,24 +72,22 @@ def main():
     sys.path.insert(0, sys.argv[1])
     import embedding
 
-    label = sys.argv[2]
     parser = argparse.ArgumentParser()
     embedding.socket_options(parser)
-    args = parser.parse_args(["--wait", "600", *sys.argv[3:]])
+    args = parser.parse_args(["--wait", "600", *sys.argv[2:]])
 
     def prepare(eri, ne, args):
         embedding.check_space(len(eri), ne)
 
         def solve(h):
-            method = dmrg if label == "block2 DMRG" else external
-            energy, d, g, res = method(h, eri, ne)
+            energy, d, g, res = external(h, eri, ne)
             spin = sum(ne) * (4 - sum(ne)) / 4 - 0.5 * np.einsum("pqqp", g)
             if res < 0 or res > 1e-7:
                 raise ValueError("Solver residual too large")
             state = embedding.Solution(
                 energy, d, g, comb(len(h), ne[0]) ** 2, spin, res, (d / 2, d / 2)
             )
-            return embedding.validate(state, h, eri, ne, args, label), {}
+            return embedding.validate(state, h, eri, ne, args, "External RDM"), {}
 
         return solve
 

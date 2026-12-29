@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from vibe_cp2k.active import block, dimensions, space_plan
+from vibe_cp2k.active import block, dimensions, space_plan, worker_command
 from vibe_cp2k.core import Atom, Structure
 from vibe_cp2k.fields import AUTO_CI, FIELDS
 from vibe_cp2k.generator import build, options
@@ -70,6 +70,49 @@ class Production(unittest.TestCase):
             dimensions(8, 8)
         with self.assertRaises(ValueError):
             space_plan(8, 7)
+
+    def test_block2_socket(self):
+        structure = Structure([Atom("H", np.array([0.0, 0.0, z])) for z in range(3)])
+        settings = {
+            "active": "block2 DMRG",
+            "electronic": "GAPW",
+            "as_electrons": 3,
+            "as_indices": "1 2 3 4",
+            "dmrg_bond": 512,
+            "dmrg_sweeps": 20,
+            "dmrg_weight": "1e-6",
+            "dmrg_tol": 1e-9,
+            "dmrg_symmetry": "SZ",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            restart = Path(tmp) / "old state.mps"
+            restart.touch()
+            settings["dmrg_restart"] = str(restart)
+            with patch("vibe_cp2k.schema.catalog", return_value={"paths": {}}):
+                text = build(structure, settings, mult=2)
+                roks = build(structure, dict(settings, as_selection="Canonical ROKS"), mult=2)
+            self.assertIn("UKS T", text)
+            self.assertIn("ROKS T", roks)
+            self.assertIn("ORBITAL_SELECTION CANONICAL", roks)
+            self.assertNotIn("ACTIVE_ORBITAL_INDICES", roks)
+            for inp in [text, roks]:
+                cmd = list(map(str, worker_command("block2 DMRG", inp)))
+                self.assertIn("client-dmrg.py", [Path(arg).name for arg in cmd])
+                self.assertIn("--uhf", cmd)
+                for key, value in {
+                    "--backend": "block2",
+                    "--symmetry": "sz",
+                    "--bond-dimension": "512",
+                    "--sweeps": "20",
+                    "--energy-tol": "1e-09",
+                    "--max-discarded-weight": "1e-06",
+                    "--checkpoint": "dmrg.mps",
+                    "--restart": str(restart),
+                }.items():
+                    self.assertEqual(cmd[cmd.index(key) + 1], value)
+        with self.assertRaisesRegex(ValueError, "at least three"):
+            dimensions(2, 2, "block2 DMRG")
+        self.assertEqual(dimensions(64, 2, "block2 DMRG"), 64**2)
 
     def test_electrolyte(self):
         atoms = [

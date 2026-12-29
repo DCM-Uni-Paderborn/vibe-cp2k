@@ -115,11 +115,26 @@ with RHF, exxdiv=None, a frozen core and an active FCI window. Select the
 cell, pseudopotential, basis, FFT mesh and active size. Cost grows
 combinatorially. This leaves CP2K's molecular socket unchanged.
 
-The optional **block2 DMRG** client uses SU(2) singlets with at least three
-orbitals. Install block2 in the Python selected by CP2K_SOLVER_PYTHON.
-CP2K_DMRG_BOND and CP2K_DMRG_SWEEPS default to 128 and 16. The reported
-residual is a final sweep energy drift, the count is the full fixed-spin
-dimension. Test larger bond dimensions independently. **External RDM**
+For **block2 DMRG** embedding, point `CP2K_ACTIVE_SPACE_TOOLS` at CP2K's
+`tools/active_space` with `client-dmrg.py` and install block2 in
+`CP2K_SOLVER_PYTHON`. The plugin launches the CP2K socket client directly.
+This calculation needs neither PySCF nor vibe-qc. The separate molecular
+CASSCF workflow above still uses PySCF for orbital optimization.
+
+Select at least three active orbitals. Auto uses SU(2) for restricted singlets
+and fixed spin projection (SZ) for UKS and canonical high-spin ROKS. In the
+latter cases inspect ⟨S²⟩. Explicit SU(2) requires the same orbitals and
+spin-independent integrals and potentials. The form controls the bond
+dimension, sweep count, energy tolerance and optional maximum discarded
+weight. The summary records the final sweep energy change in Ha as the DMRG
+residual. Check convergence with respect to the bond dimension separately.
+
+By default the client reuses the last validated MPS in `dmrg.mps` during
+embedding. To start a new job from it, supply the absolute path to the
+trusted checkpoint and keep the orbital order, block2 version, symmetry and
+electron counts unchanged. CP2K wavefunction restarts are independent.
+
+**External RDM**
 calls the trusted absolute CP2K_RDM_EXECUTABLE with integrals.npz and
 solution.npz as arguments. Input arrays are h1, eri (chemist order in Ha)
 and nelec (α, β). Return energy in Ha, rdm1, rdm2 and a nonnegative

@@ -201,11 +201,10 @@ def electronic(o, symbols, axes, charge, mult, cell=None):
         raise ValueError("Check charge and multiplicity for the quantum region")
     if mult > 1 and o.spin == "RKS":
         raise ValueError("RKS requires multiplicity 1")
-    common = [
-        f"CHARGE {charge}",
-        f"MULTIPLICITY {mult}",
-        "UKS T" if mult > 1 or o.spin == "UKS" else "UKS F",
-    ]
+    spin = "UKS T" if mult > 1 or o.spin == "UKS" else "UKS F"
+    if o.active != "Off" and o.as_selection == "Canonical ROKS":
+        spin = "ROKS T"
+    common = [f"CHARGE {charge}", f"MULTIPLICITY {mult}", spin]
     if o.guess in ("RESTART", "HISTORY_RESTART"):
         if not Path(o.wfn).expanduser().is_absolute():
             raise ValueError("Select an absolute WFN restart path for the new job directory")
