@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibe-cp2k"
-version = "0.33.0"
+version = "1.0.0rc1"
 description = "Optional CP2K editor, parallel launches and electronic fields for Vibyverse"
 requires-python = ">=3.12"
 readme = "README.md"
@@ -39,6 +39,9 @@ cp2k-molden = "vibe_cp2k.extensions:cp2k_importer"
 [project.entry-points."vibeview.renderers"]
 "x_cp2k.spinors" = "vibe_cp2k.extensions:spinor_renderer"
 "x_vibyverse.spinors" = "vibe_cp2k.extensions:legacy_spinor_renderer"
+
+[project.entry-points."vibesketcher.extensions"]
+vibe-cp2k = "vibe_cp2k.sketch_extension:extension"
 
 [project.entry-points."vibesketcher.input_writers"]
 cp2k = "vibe_cp2k.sketch:writer"

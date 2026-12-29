@@ -116,6 +116,15 @@
     mult = field(root, "Multiplicity", 1, null, "number"),
     mpi = field(root, "MPI ranks", 1, null, "number"),
     omp = field(root, "OpenMP threads per rank", 1, null, "number");
+  const execution = field(root, "Run on", "Local", ["Local"]),
+    memory = field(root, "Memory per node (MB)", 4000, null, "number"),
+    minutes = field(root, "Wall time (min)", 60, null, "number");
+  function route() {
+    memory.parentNode.hidden = minutes.parentNode.hidden =
+      execution.value === "Local";
+    invalidate();
+  }
+  execution.onchange = route;
   const desc = add("p", left, "", "wbnote"),
     form = add("div", left);
   const values = {};
@@ -173,7 +182,8 @@
         };
     }
   }
-  for (const input of [charge, mult, mpi, omp]) input.oninput = invalidate;
+  for (const input of [charge, mult, mpi, omp, minutes, memory])
+    input.oninput = invalidate;
   function payload() {
     const source = sources[target.selectedIndex];
     if (!source)
@@ -187,6 +197,9 @@
       mult: mult.value,
       ranks: mpi.value,
       threads: omp.value,
+      execution: execution.value,
+      minutes: minutes.value,
+      memory: memory.value,
     };
   }
   async function describe() {
@@ -208,6 +221,12 @@
   async function list() {
     const data = await call({ action: "list" });
     fields = data.fields;
+    const previous = execution.value;
+    const choices = data.targets ?? ["Local"];
+    execution.replaceChildren(...choices.map((name) => new Option(name, name)));
+    if (choices.includes(previous)) execution.value = previous;
+    execution.parentNode.hidden = choices.length === 1;
+    route();
     sources = data.sources;
     for (const f of fields) if (!(f.key in values)) values[f.key] = f.default;
     const old = target.value;
@@ -215,6 +234,7 @@
     for (const s of sources) target.add(new Option(s.label, s.label));
     if (sources.some((s) => s.label === old)) target.value = old;
     electronic.hidden = !data.electronic;
+    results.hidden = !data.electronic;
     refreshFields();
     msg.textContent = "Local output directory · " + data.jobs;
     await describe();
@@ -261,7 +281,9 @@
     }),
   );
   button(head, "Workflows", async () => {
-    msg.textContent = (await call({ ...payload(), action: "workflows" })).message;
+    msg.textContent = (
+      await call({ ...payload(), action: "workflows" })
+    ).message;
   });
   button(head, "Close", () => box.close());
   button(toolbar, "Preview", update, true);
@@ -284,6 +306,36 @@
     a.download = "calculation.inp";
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+  });
+  const results = add("details", left);
+  add("summary", results, "Calculation results");
+  const quantities = field(results, "Quantity", "", []);
+  const chart = add("img", results);
+  chart.style.width = "100%";
+  chart.hidden = true;
+  const caption = add("p", results, "", "wbnote");
+  const plot = safe(async () => {
+    chart.hidden = true;
+    if (!quantities.value) {
+      caption.textContent =
+        "Open a QVF with numerical results. Use the trajectory tools for streamed files.";
+      return;
+    }
+    const selected = quantities.value;
+    const data = await call({ action: "quantities", name: selected });
+    if (selected !== quantities.value) return;
+    chart.alt = caption.textContent = data.label;
+    chart.src = data.image;
+    chart.hidden = false;
+  });
+  quantities.onchange = plot;
+  results.ontoggle = safe(async () => {
+    if (!results.open) return;
+    const data = await call({ action: "quantities" });
+    quantities.replaceChildren(
+      ...data.quantities.map((name) => new Option(name, name)),
+    );
+    await plot();
   });
   const electronic = add("details", left);
   add("summary", electronic, "Fields from the selected wavefunction");
@@ -336,7 +388,9 @@
       if (
         !ready ||
         !window.confirm(
-          "Start this input locally with " +
+          "Start this input on " +
+            execution.value +
+            " with " +
             mpi.value +
             " MPI ranks and " +
             omp.value +
@@ -360,7 +414,7 @@
     const result = await call({ action: "status" });
     if (result.running || result.outputs) msg.textContent = result.message;
     show.hidden = outputs.parentNode.hidden = !result.outputs?.length;
-    cancel.hidden = !result.running;
+    cancel.hidden = !result.running || result.can_cancel === false;
     run.disabled = !ready || result.running;
     outputs.replaceChildren();
     for (const name of result.outputs || [])

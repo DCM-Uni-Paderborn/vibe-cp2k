@@ -35,7 +35,7 @@ def write(target, report, structure=None, *, source=None, extra=()):
         "source": source
         or {
             "program": "vibe-cp2k",
-            "version": "0.33.0",
+            "version": "1.0.0rc1",
             "calculation": report.get("protocol", "CP2K"),
         },
         "extensions": {"x_cp2k": {"critical": False, "version": "1.0"}},
@@ -183,7 +183,7 @@ def single_point(log, destination):
     return write(destination, report, structure, source=source)
 
 
-def native(executable, deck, log, dest):
+def native(executable, deck, log, dest, *, spinors=False, density=True, orbitals="ALL"):
     """Use a native writer only when explicitly selected and advertised."""
     version = subprocess.run(
         [executable, "--version"], capture_output=True, check=True, text=True
@@ -196,6 +196,14 @@ def native(executable, deck, log, dest):
     hit = list(re.finditer(r"(?im)^[ \t]*&DFT[ \t]*$", text))
     if len(hit) != 1 or re.search(r"(?im)^\s*(&QVF\b|@|RUN_TYPE\s+(?!ENERGY(?:_FORCE)?\b))", text):
         raise ValueError("Use one inline DFT single point without an existing QVF print key")
+    if orbitals not in ("ALL", "OCCUPIED"):
+        raise ValueError("Check the native QVF orbital selection")
+    if spinors and (orbitals != "ALL" or not re.search(r"(?im)^\s*&SOC\b", text)):
+        raise ValueError("Native spinors require DFT/SOC and all orbitals")
+    if re.search(r"(?im)^\s*&KPOINTS\b", text) and not re.search(
+        r"(?im)^\s*FULL_GRID[ \t]+(?:T|ON|TRUE|YES|1)\b", text
+    ):
+        raise ValueError("Native QVF requires KPOINTS FULL_GRID T")
     name = "wavefunction-" + uuid.uuid4().hex + ".qvf"
     generated = dest.with_name(name)
     lines = text.splitlines()
@@ -212,7 +220,7 @@ def native(executable, deck, log, dest):
             if depth == 0 and re.match(r"&PRINT\b", block):
                 idx = i
             depth += 1
-    key = f"&QVF ON\n FILENAME ={name}\n ORBITALS ALL\n DENSITY_MATRIX T\n&END QVF"
+    key = f"&QVF ON\n FILENAME ={name}\n ORBITALS {orbitals}\n DENSITY_MATRIX {'T' if density else 'F'}\n SPINORS {'T' if spinors else 'F'}\n&END QVF"
     if idx is None:
         key = f"&PRINT\n{key}\n&END PRINT"
     lines.insert((idx if idx is not None else start) + 1, key)
@@ -250,7 +258,16 @@ def main():
     parser.add_argument(
         "--native", action="store_true", help="Request native orbital export on a compatible build"
     )
+    parser.add_argument(
+        "--spinors", action="store_true", help="Include SOC coefficients in native output"
+    )
+    parser.add_argument(
+        "--no-density", action="store_true", help="Skip the native AO density matrix"
+    )
+    parser.add_argument("--orbitals", choices=("ALL", "OCCUPIED"), help="Native orbitals to export")
     a = parser.parse_args()
+    if not a.native and (a.spinors or a.no_density or a.orbitals):
+        parser.error("Orbital controls require --native")
     if os.path.lexists(a.o):
         parser.error("Choose a new archive")
     log = a.source
@@ -261,7 +278,15 @@ def main():
         if os.path.lexists(log):
             parser.error("Choose a new output name")
         if a.native:
-            native(a.engine, a.source, log, a.o)
+            native(
+                a.engine,
+                a.source,
+                log,
+                a.o,
+                spinors=a.spinors,
+                density=not a.no_density,
+                orbitals=a.orbitals or "ALL",
+            )
             return
         subprocess.run(
             [a.engine, "-i", a.source.name, "-o", log.name], cwd=a.source.parent, check=True

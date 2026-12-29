@@ -24,7 +24,7 @@ CATEGORIES = {
     "Calculations": {
         "experiment": f"{SYSTEM} {PARALLEL} target memory_mb minutes resume o",
         "series": "target mpi omp memory_mb minutes parallel prepare_only o",
-        "generate": "settings charge multiplicity mpi",
+        "generate": "settings charge multiplicity mpi target",
         "check": "i",
         "run": f"i o {PARALLEL} no_qvf density_matrix",
         "fit_hubbard": "i",
@@ -61,6 +61,7 @@ CATEGORIES = {
     },
     "Spectra & electronic states": {
         "observables": "",
+        "results": "quantity",
         "vibrations": "temperature_k exclude_nonpositive o",
         "response": "o",
         "optical": "polarization line_shape fwhm_ev o",
@@ -88,6 +89,8 @@ CATEGORIES = {
 LABELS = {
     "experiment": "Scientific workflows",
     "report_qvf": "Report to QVF",
+    "results": "QVF result quantities",
+    "quantity": "Quantity name · leave blank to list",
     "series": "Calculation series",
     "pw_series": "SIRIUS · electronic trajectory",
     "memory_mb": "Memory (MB per job or per allocated node)",

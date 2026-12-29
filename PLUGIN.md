@@ -6,7 +6,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.33.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-1.0.0rc1-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -68,8 +68,9 @@ request.
 For analysis, open a QVF containing a GTO or Bloch wavefunction, a linked electronic trajectory, or
 scalar grids. A coordinate-only XYZ trajectory contains no electronic wavefunctions. Field
 availability depends on the stored data. Full spinor analysis requires complex coefficients and the
-optional QVF profile. Use the portable writer for all jobs. The optional AO density is computed
-in Python. Complete spinors require the MO_KP SPINORS keyword. Check the selected build and
+optional QVF profile. The [automatic writer](API.md#wavefunction-output) checks
+the selected build. Portable output reconstructs the optional AO density in
+Python and requires MO_KP SPINORS for full spinors. Check the selected build and
 spinor executable with `vibe-cp2k --capabilities`. To override a specific route, set
 `CP2K_SPINOR_EXECUTABLE`, `CP2K_SIRIUS_EXECUTABLE` or `CP2K_TORCH_EXECUTABLE` to the
 appropriate absolute path. Existing QVF data can be evaluated without launching
@@ -118,6 +119,24 @@ Use the converter from the same ORCA installation. Open `water.out` with
 `water.json` beside it so the Viewer can load the orbitals and compute ELF.
 
 ## Using unmodified applications
+
+Sketcher 1.0.1 discovers the document extension after wheel installation.
+Inspect it and, if you trust this installation, enable it explicitly and
+restart Sketcher. Check the permission again after upgrades.
+
+```sh
+vibe-sketcher extensions info vibe-cp2k
+vibe-sketcher extensions enable vibe-cp2k
+vibe-sketcher extensions list
+```
+
+Choose **Preview CP2K input** or export **CP2K input**. For several
+structures enter a species or periodic structure ID. The settings field
+takes JSON as described in [the API guide](API.md). To withdraw permission,
+run `vibe-sketcher extensions disable vibe-cp2k` and restart Sketcher.
+The separate workbench below needs no extension permission.
+In the Viewer workbench, expand **Calculation results** to select a series
+or matrix from a QVF archive. The CLI exposes the same data with `--results`.
 
 Run these commands from the source checkout with Python 3.12. The
 pinned source archives include the Sketcher web bundle and the Viewer web extra.
@@ -561,7 +580,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.33.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-1.0.0rc1-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -1475,6 +1494,8 @@ vibe-cp2k-qvf sample.inp --engine /path/to/compatible/cp2k.psmp --native -o orbi
 ```
 
 This optional mode activates DFT / PRINT / QVF in a temporary input.
+It defaults to `--orbitals ALL` with density. Use `--orbitals OCCUPIED`
+or `--no-density` to reduce the output. Use `--spinors` with SOC and ALL.
 It requires a compatible CP2K writer. For standard CP2K builds use the
 portable orbital workflow in the main plugin with the matching basis,
 output and WFN or MO data. Neither CP2K nor its data files ship here.

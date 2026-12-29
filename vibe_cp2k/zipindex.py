@@ -151,7 +151,7 @@ class IndexedZip(ZipFile):
         f = self.fp
         end = zipfile._EndRecData(f)
         if not end:
-            raise BadZipFile("Missing ZIP directory")
+            raise BadZipFile("not a valid zip archive (missing ZIP directory)")
         _, disk, origin, local, total, size, start, _, comment, *_ = end
         if disk or origin or local != total:
             raise BadZipFile("Expected a single-volume ZIP")

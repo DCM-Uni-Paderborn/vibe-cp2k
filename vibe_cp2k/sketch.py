@@ -152,16 +152,22 @@ def submit_job(folder, runner, name, spec, ranks, minutes):
     if ranks < 1 or cpus % ranks:
         raise ValueError("Requested CPUs must be divisible by the number of MPI ranks")
     plan = Plan(ranks, cpus // ranks, per_core * cpus if per_core else 4000, minutes)
+    execution = (parameters(spec) or {}).get("execution", "Local")
+    if execution != "Local":
+        from .targets import submit
+
+        return submit(folder, plan, execution, "vibe-sketcher", name)
     return plan.submit(vq_client.backend(), runner, folder, "vibe-sketcher", name)
 
 
 def render(structure, spec, charge, mult):
     values = dict(parameters(spec) or {})
     ranks = values.pop("mpi", 1)
-    return build(structure, values, charge=charge, mult=mult, ranks=ranks)
+    execution = values.pop("execution", "Local")
+    return build(structure, values, charge=charge, mult=mult, ranks=ranks, target=execution)
 
 
-def periodic(solid, spec, minutes, submit):
+def periodic(solid, spec, minutes, submit, execution="Local"):
     if any(s.occupancy != 1 or s.disorder_group for s in solid.sites):
         raise ValueError("Resolve disorder and partial site occupancies before a CP2K calculation")
     cell = np.asarray(solid.lattice_angstrom, dtype=float)
@@ -183,19 +189,37 @@ def periodic(solid, spec, minutes, submit):
     ):
         values["kmesh"] = "2 2 2"
     ranks = values.pop("mpi", 1)
+    selected = values.pop("execution", execution)
+    if submit and selected != execution:
+        raise ValueError("The destination differs from the preview")
     text = build(
-        structure, values, charge=solid.charge or 0, mult=solid.multiplicity or 1, ranks=ranks
+        structure,
+        values,
+        charge=solid.charge or 0,
+        mult=solid.multiplicity or 1,
+        ranks=ranks,
+        target=selected,
     )
     if not submit:
         return {"text": text}
-    from vibeviewer import vq_client
-
-    runner = (vq_client.backend().programs().get("cp2k") or {}).get("binary")
-    if not runner:
-        raise ValueError("Register the local CP2K launcher in vq")
     with TemporaryDirectory(prefix="vibe-cp2k-") as directory:
         folder = Path(directory)
         (folder / "calculation.inp").write_text(text)
+        if execution != "Local":
+            from .targets import submit as remote
+
+            ranks = integer((parameters(spec) or {}).get("mpi", 1))
+            cpus = spec.resources.nprocs if spec.resources else 1
+            if ranks < 1 or cpus % ranks:
+                raise ValueError("Check MPI ranks and threads")
+            mem = spec.resources.maxcore_mb if spec.resources else None
+            plan = Plan(ranks, cpus // ranks, mem * cpus if mem else 4000, minutes)
+            return {"job": remote(folder, plan, execution, "vibe-sketcher", "cp2k-" + solid.id)}
+        from vibeviewer import vq_client
+
+        runner = (vq_client.backend().programs().get("cp2k") or {}).get("binary")
+        if not runner:
+            raise ValueError("Register the local CP2K launcher in vq")
         job = submit_job(
             folder,
             runner,

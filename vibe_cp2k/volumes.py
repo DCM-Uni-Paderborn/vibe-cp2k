@@ -317,7 +317,20 @@ def pack(
             orbitals = source
             if auto and source is None:
                 orbitals = folder / (MOKP if "BRILLOUIN|" in text else wavefunction.MOLDEN)
-            if orbitals is not None and orbitals.is_file() and not orbitals.is_symlink():
+            if orbitals is not None and orbitals.suffix.lower() == ".qvf":
+                from .trajectory import native_frame
+
+                native_frame(
+                    builder,
+                    "wf",
+                    "structure",
+                    base.read_structure(),
+                    orbitals,
+                    density=density,
+                    body=body,
+                )
+                added.append("wf")
+            elif orbitals is not None and orbitals.is_file() and not orbitals.is_symlink():
                 try:
                     added.append(
                         wavefunction.attach(builder, base, text, orbitals, density=density)

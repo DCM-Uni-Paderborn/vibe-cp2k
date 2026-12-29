@@ -295,6 +295,18 @@ def calculation_controls(v, html, ctrl):
                 "Evaluate orbitals and densities for molecules, wires, slabs and crystals. Weighted meshes require MO_KP. Use one mesh point along each open axis.",
                 classes="text-caption mb-2",
             )
+            for key in ("wf_writer", "wf_density", "wf_spinors"):
+                field = next(f for f in FIELDS if f["key"] == key)
+                v.VSelect(
+                    v_model=("cpgen_" + key, field["default"]),
+                    items=("density_choices_" + key, field["options"]),
+                    label=field["label"],
+                    v_if=(
+                        "density_wavefunction !== 'Off'"
+                        + (" && !!cpgen_soc && cpgen_soc !== 'Off'" if key == "wf_spinors" else ""),
+                    ),
+                    density="compact",
+                )
             v.VSelect(
                 v_model=("density_outputs", "None"),
                 items=("density_choices", list(OUTPUTS)),

@@ -4,6 +4,7 @@ from typing import Any
 
 from . import native
 from .runtime import Plan, limits
+from .targets import submit, targets
 
 
 def cp2k_source(v: Any, html: Any, ctrl: Any) -> None:
@@ -28,6 +29,15 @@ def cp2k_source(v: Any, html: Any, ctrl: Any) -> None:
 
 def cp2k_resources(v: Any, html: Any) -> None:
     cores, memory = limits()
+    choices = targets()
+    if len(choices) > 1:
+        v.VSelect(
+            v_model=("cp2k_target", "Local"),
+            items=("cp2k_targets", choices),
+            label="Run on",
+            v_if=("typeof execution_options === 'undefined' || !execution_options",),
+            density="compact",
+        )
     html.Div(
         "Review the preview before submitting. "
         "Molecules without a cell are centered in an isolated box.",
@@ -45,6 +55,12 @@ def cp2k_resources(v: Any, html: Any) -> None:
     html.Div(
         "{{ cp2k_mpi * cp2k_omp }} CPUs requested. "
         f"Local vq limit {cores} CPUs and {memory} MB.",
+        v_if=("!cp2k_target || cp2k_target === 'Local'",),
+        classes="text-caption",
+    )
+    html.Div(
+        "{{ cp2k_mpi * cp2k_omp }} CPUs · {{ cp2k_target }} · automatic Viewer import",
+        v_if=("cp2k_target && cp2k_target !== 'Local'",),
         classes="text-caption",
     )
 
@@ -105,8 +121,11 @@ def _resources(state, minutes):
 def _submit(viewer, queue, binary, folder, resources):
     plan = Plan(resources.ranks, resources.threads, resources.memory_mb, resources.minutes)
     source = getattr(viewer.server.state, "cp2k_source", None)
+    target = getattr(viewer.server.state, "cp2k_target", None) or "Local"
     if source and source != native.GENERATE:
-        job = native.submit(source, plan, "vibe-viewer")
+        job = native.submit_to(source, plan, "vibe-viewer", target)
+    elif target != "Local":
+        job = submit(folder, plan, target, "vibe-viewer", "cp2k-calculation")
     else:
         job = plan.submit(queue, binary, folder, "vibe-viewer", "cp2k-calculation")
     viewer.server.state.cp_job = job

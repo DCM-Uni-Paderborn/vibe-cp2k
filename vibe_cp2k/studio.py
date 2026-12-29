@@ -158,12 +158,39 @@ class Studio:
         if not self.jobs.is_dir():
             raise ValueError("Choose an existing working directory")
         self.job = None
+        self.remote = None
         self.folder = None
         self.outputs = []
         self.lock = RLock()
         self.windows = []
 
     def status(self):
+        if self.remote is not None:
+            from .targets import adapter
+
+            target, job = self.remote
+            site = adapter(target)
+            state, folder = site.desktop_status(target, job)
+            if state not in {"pending", "running", "completed", "failed", "cancelled"}:
+                raise ValueError(f"Unrecognized queue state for {job}")
+            self.outputs = []
+            if state == "completed":
+                from .desktop import _result_priority
+
+                directory = Path(folder)
+                if not directory.is_absolute() or directory.is_symlink() or not directory.is_dir():
+                    raise ValueError("The returned job directory is unavailable")
+                self.outputs = sorted(
+                    (p for p in directory.glob("*.qvf") if p.is_file() and not p.is_symlink()),
+                    key=_result_priority,
+                    reverse=True,
+                )
+            return {
+                "message": f"{target} · {job} · {state}",
+                "running": state in {"pending", "running"},
+                "outputs": [p.name for p in self.outputs],
+                "can_cancel": callable(getattr(site, "cancel_desktop", None)),
+            }
         if self.job is None:
             return {"message": "No local job.", "running": False}
         code = self.job.poll()
@@ -223,15 +250,42 @@ class Studio:
     def handle(self, data):
         action = data["action"]
         if action == "list":
+            from .targets import adapter, targets
+
             return {
+                "targets": [
+                    t
+                    for t in targets()
+                    if t == "Local" or callable(getattr(adapter(t), "desktop_status", None))
+                ],
                 "sources": list(self.source.choices()),
                 "fields": installed_fields(),
                 "jobs": str(self.jobs),
                 "electronic": isinstance(self.source, ViewerSource),
             }
+        if action == "quantities" and isinstance(self.source, ViewerSource):
+            from .results import quantities
+            from .workflow_results import draw
+
+            items = quantities(self.source.reader)
+            name = data.get("name")
+            if not name:
+                return {"quantities": list(items)}
+            if name not in items:
+                raise ValueError("Select a quantity from the open result")
+            image, label = draw(items[name], name)
+            return {"image": image, "label": label}
         if action == "status":
             return self.status()
         if action == "cancel":
+            if self.remote is not None:
+                from .targets import adapter
+
+                status = self.status()
+                if status["running"] and status["can_cancel"]:
+                    target, job = self.remote
+                    adapter(target).cancel_desktop(target, job)
+                return self.status()
             if self.job and self.job.poll() is None:
                 os.killpg(self.job.pid, signal.SIGTERM)
             return self.status()
@@ -270,18 +324,36 @@ class Studio:
             return regions.edit(data, frame.structure, values, charge, mult, ranks, frame.frozen)
         if action not in ("preview", "run"):
             raise ValueError("Unexpected action")
-        text = build(frame.structure, values, charge, mult, frame.frozen, ranks)
+        target = data.get("execution", "Local")
+        text = build(frame.structure, values, charge, mult, frame.frozen, ranks, target=target)
         if action == "preview":
             return {
                 "text": text,
                 "message": " ".join(inspect(text))
                 or "Review the input and settings before running.",
             }
-        if self.job and self.job.poll() is None:
+        if self.status()["running"]:
             raise ValueError("Wait for the current job to finish or stop it.")
         if text != data.get("text"):
             raise ValueError("The geometry or input changed. Preview the updated calculation.")
-        plan = Plan(ranks, integer(data["threads"]))
+        plan = Plan(
+            ranks,
+            integer(data["threads"]),
+            integer(data.get("memory", 4000)),
+            integer(data.get("minutes", 60)),
+        )
+        if target != "Local":
+            from .targets import adapter, submit
+
+            if not callable(getattr(adapter(target), "desktop_status", None)):
+                raise ValueError("This target does not provide status updates")
+            with tempfile.TemporaryDirectory(dir=self.jobs, prefix="stage-") as work:
+                folder = Path(work)
+                (folder / "calculation.inp").write_text(text)
+                job = submit(folder, plan, target, "vibe-cp2k", "cp2k-calculation")
+            self.remote = target, job
+            self.outputs = []
+            return self.status()
         plan.validate()
         folder = Path(tempfile.mkdtemp(dir=self.jobs, prefix="cp2k-"))
         (folder / "calculation.inp").write_text(text)
@@ -307,6 +379,7 @@ class Studio:
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        self.remote = None
         self.folder = folder
         self.outputs = []
         return self.status()

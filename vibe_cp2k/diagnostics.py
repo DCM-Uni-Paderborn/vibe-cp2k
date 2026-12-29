@@ -100,7 +100,18 @@ def applications():
             support["qvf_spinors"] = {LEGACY_SPINOR_KIND, SPINOR_KIND}.issubset(KINDS)
         except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, OSError) as exc:
             problems["qvf"] = str(exc)
+    document_extension = False
+    if versions["vibesketcher"]:
+        try:
+            from vibesketcher import extensions
+
+            document_extension = "vibe-cp2k" in extensions.installed()
+        except ImportError:
+            pass
+        except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as exc:
+            problems["sketcher_extension"] = str(exc)
     return {
+        "sketcher_extension_installed": document_extension,
         "versions": versions,
         "standalone_launchers": {
             "vibe-cp2k-viewer": bool(
@@ -239,6 +250,20 @@ def installation():
         ),
     )
     report["cp2k"] = cp2k
+    from .targets import profile, targets
+
+    try:
+        report["targets"] = {
+            t: profile(t)
+            if t != "Local"
+            else {
+                key: cp2k.get(key)
+                for key in ("native_qvf", "mo_molden_nlumo", "mo_kp_export", "mo_kp_spinors")
+            }
+            for t in targets()
+        }
+    except (ValueError, TypeError, RuntimeError, ImportError, OSError) as exc:
+        report["problems"]["targets"] = str(exc)
     report["desktop_ready"] = (
         all(report["features"].values())
         and all(report["viewer_public_hooks"].values())

@@ -91,6 +91,10 @@ def inspect(text):
             raise ValueError("Incomplete CP2K section. Check &END delimiters.") from None
         return ["Section layout could not be resolved. Check the native CP2K input."]
     run = first(child(root, "GLOBAL"), "RUN_TYPE")
+    if first(child(root, "MOTION", "MD"), "ENSEMBLE") == "HYDROSTATICSHOCK":
+        raise ValueError(
+            "HYDROSTATICSHOCK is listed in the input schema but not implemented in the supported MD driver. Use a supported ensemble."
+        )
     notes = []
     for i, fe in enumerate(sections(root, "FORCE_EVAL"), 1):
         method = first(fe, "METHOD", "QUICKSTEP")
@@ -100,6 +104,13 @@ def inspect(text):
         scf = child(dft, "SCF")
         k = child(dft, "KPOINTS")
         soc = child(dft, "SOC").name or child(dft, "QS", "SOC").name
+        qvf = child(dft, "PRINT", "QVF")
+        if qvf.name:
+            yes = {"T", "TRUE", ".TRUE.", "YES", "ON", "1"}
+            if k.name and first(k, "FULL_GRID") not in yes:
+                raise ValueError(prefix + ": native QVF requires KPOINTS FULL_GRID T")
+            if first(qvf, "SPINORS") in yes and (not soc or first(qvf, "ORBITALS", "ALL") != "ALL"):
+                raise ValueError(prefix + ": QVF SPINORS requires DFT/SOC and ORBITALS ALL")
         if child(scf, "OT").name and (
             k.name or child(scf, "SMEAR").name or child(dft, "PRINT", "BAND_STRUCTURE").name or soc
         ):

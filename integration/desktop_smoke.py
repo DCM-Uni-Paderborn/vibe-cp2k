@@ -82,6 +82,10 @@ def exercise(browser, folder, bin_path, sketch, plugin):
             if plugin:
                 launch.click()
                 panel = page.locator("#cp-workbench")
+                panel.locator('[data-key="wf_writer"]').select_option("Portable")
+                panel.locator('[data-key="wf_density"]').select_option("On")
+                panel.get_by_role("button", name="Preview", exact=True).click()
+                panel.locator("pre").filter(has_text="VIBE_CP2K DENSITY_MATRIX").first.wait_for()
                 panel.locator('[data-key="method"]').select_option("FIST")
                 panel.get_by_role("button", name="Check input", exact=True).click()
                 panel.get_by_text("CP2K syntax check passed", exact=False).first.wait_for()
@@ -188,7 +192,10 @@ assert bool(spec and spec.loader is not None)==installed
 if not installed and spec is not None:
     for location in spec.submodule_search_locations or ():
         assert not any(p.is_file() for p in Path(location).rglob("*"))
-assert bool(entry_points(group="vibeview.input_generators",name="vibe-cp2k"))==installed
+for group in ("vibeview.input_generators","vibesketcher.extensions"):
+    assert bool(entry_points(group=group,name="vibe-cp2k"))==installed
+for group in ("vibeview.engines","vibeview.launchers","vibeview.fields","vibeview.trajectories"):
+    assert bool(entry_points(group=group,name="CP2K"))==installed
 doc=new_document()
 doc.species.append(Species(id="water",conformers=[Conformer(method="input",symbols=list("OHH"),xyz_angstrom=[[0.,0.,0.],[.757,0,.586],[-.757,0,.586]])]))
 Path("water.vsk").write_text(doc.model_dump_json(by_alias=True))

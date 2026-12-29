@@ -33,6 +33,15 @@ def folder(name):
     return LIBRARY / name
 
 
+def submit_to(name, plan: Plan, source, execution):
+    """Keep local launchers compatible with the original three-argument API."""
+    if execution == "Local":
+        return submit(name, plan, source)
+    from .targets import submit as remote
+
+    return remote(folder(name), plan, execution, source, "cp2k-" + name)
+
+
 def submit(name, plan: Plan, source):
     from vibeviewer import vq_client
 

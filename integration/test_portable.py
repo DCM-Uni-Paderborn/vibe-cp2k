@@ -117,3 +117,121 @@ class Portable(unittest.TestCase):
                 np.testing.assert_array_equal(next(frames)[4], [[0, 1, 2]])
                 with self.assertRaisesRegex(ValueError, "step 1"):
                     next(frames)
+
+
+class WriterChoice(unittest.TestCase):
+    def test_native_and_auto(self):
+        keys = {
+            "FORCE_EVAL/DFT/PRINT/" + key: 0
+            for key in (
+                "&QVF",
+                "QVF/ORBITALS",
+                "QVF/DENSITY_MATRIX",
+                "QVF/SPINORS",
+                "MO_MOLDEN/NLUMO",
+                "MO_KP/AO_EXPORT_TYPE",
+            )
+        }
+        with patch("vibe_cp2k.schema.catalog", return_value={"paths": keys}):
+            for name in ("Automatic", "Native"):
+                text = build(water(), {"wf_writer": name, "wf_density": "On"})
+                self.assertIn("&QVF ON", text)
+                self.assertIn("DENSITY_MATRIX T", text)
+                self.assertIn("ORBITALS OCCUPIED", text)
+                self.assertNotIn("&MO_MOLDEN", text)
+            self.assertIn("MO_MOLDEN", build(water(), {"wf_writer": "Portable"}))
+            self.assertIn("MO_MOLDEN", build(water(), {"wf_writer": "Native QVF"}))
+            md = build(
+                water(), {"run": "MD", "steps": 4, "md_stride": 2, "md_wavefunction": "Occupied"}
+            )
+            self.assertEqual(sum(l.strip() == "MD 2" for l in md.splitlines()), 2)
+            remote = {"mo_molden_nlumo": True, "native_qvf": False}
+            with patch("vibe_cp2k.targets.profile", return_value=remote):
+                self.assertIn("MO_MOLDEN", build(water(), {}, target="GPU"))
+                with self.assertRaisesRegex(ValueError, "native QVF"):
+                    build(water(), {"wf_writer": "Native"}, target="GPU")
+            with self.assertRaisesRegex(ValueError, "diagonalization"):
+                build(
+                    water(), {"wf_writer": "Native", "scf": "OT", "wavefunction": "All available"}
+                )
+            with self.assertRaisesRegex(ValueError, "Enable orbital"):
+                build(water(), {"wavefunction": "Off", "wf_density": "On"})
+
+    def test_remote_lifecycle(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from vibe_cp2k.studio import Snapshot, Studio
+
+        state = Mock(return_value=("pending", None))
+        cancel = Mock(side_effect=lambda *_: setattr(state, "return_value", ("cancelled", None)))
+        site = SimpleNamespace(
+            queue_targets=lambda: ["Cluster"],
+            check=Mock(),
+            desktop_status=state,
+            cancel_desktop=cancel,
+            submit_desktop=Mock(return_value="ticket"),
+        )
+        with TemporaryDirectory() as work, patch("vibe_cp2k.targets._site", return_value=site):
+            frame = Snapshot(water(), 0, 1)
+            app = Studio(SimpleNamespace(current=lambda _: frame), work)
+            data = {
+                "source": "water",
+                "ranks": 2,
+                "threads": 1,
+                "execution": "Cluster",
+                "charge": 0,
+                "mult": 1,
+                "values": {"wf_writer": "Automatic"},
+            }
+            text = app.handle(dict(data, action="preview"))["text"]
+            self.assertIn("MO_MOLDEN", text)
+            request = dict(data, action="run", text=text)
+            self.assertTrue(app.handle(request)["running"])
+            self.assertIn("error", app.dispatch(request))
+            self.assertFalse(app.handle({"action": "cancel"})["running"])
+            cancel.assert_called_once_with("Cluster", "ticket")
+            state.side_effect = [("cancelled", None), ("running", None)]
+            self.assertTrue(app.handle(request)["running"])
+            state.side_effect = None
+            for name in ("calculation.qvf", "wavefunction.qvf", "test.txt"):
+                (Path(work) / name).touch()
+            state.return_value = ("completed", work)
+            self.assertEqual(app.status()["outputs"], ["calculation.qvf", "wavefunction.qvf"])
+            state.return_value = ("missing", None)
+            with self.assertRaisesRegex(ValueError, "queue state"):
+                app.status()
+            with self.assertRaisesRegex(ValueError, "Unknown remote"):
+                build(water(), {"wavefunction": "Off"}, target="other")
+
+    def test_public_extension(self):
+        try:
+            from vibesketcher import extensions
+        except ImportError:
+            self.skipTest("Sketcher predates the document extension API")
+        from vibesketcher.document.io import new_document
+        from vibesketcher.document.model import Conformer, Species
+
+        from vibe_cp2k.sketch_extension import Deck, extension
+
+        self.assertIn("vibe-cp2k", extensions.installed())
+        self.assertEqual(extensions.inspect("vibe-cp2k")["api"], "1")
+        s = Species(
+            id="water",
+            smiles="O",
+            conformers=[
+                Conformer(
+                    method="input",
+                    symbols=["O", "H", "H"],
+                    xyz_angstrom=[[0.0, 0.0, 0.0], [0.75, 0, 0.58], [-0.75, 0, 0.58]],
+                )
+            ],
+        )
+        doc = new_document()
+        doc.species.append(s)
+        opts = Deck(settings='{"run":"ENERGY_FORCE","wf_writer":"Portable"}')
+        text = extension.exporters[0].export(doc, opts).decode()
+        self.assertEqual(text, extension.commands[0].run(doc, None, opts).text)
+        self.assertIn("RUN_TYPE ENERGY_FORCE", text)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            extension.exporters[0].export(doc, Deck(structure="wrong"))

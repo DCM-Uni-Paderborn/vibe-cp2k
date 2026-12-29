@@ -18,7 +18,9 @@ def section(name, *lines):
     return f"&{name}\n" + indent(body, "  ") + f"\n&END {name.split()[0]}"
 
 
-def orbital_print(*, kpoints, series=None, virtual=0, legacy=False, spinors=False, last=False):
+def orbital_print(
+    *, kpoints, series=None, virtual=0, legacy=False, spinors=False, last=False, stride=1
+):
     """Use one portable print contract for the editor and native Sketcher jobs."""
     file = "orbitals" if series else ("=calculation.mokp" if kpoints else "=calculation.molden")
     return section(
@@ -30,7 +32,7 @@ def orbital_print(*, kpoints, series=None, virtual=0, legacy=False, spinors=Fals
         "SPINORS T" if spinors else "",
         "AO_EXPORT_TYPE GTO_BASIS" if kpoints else "GTO_KIND SPHERICAL",
         "" if kpoints or legacy else f"MARK_GHOST T\nWRITE_CELL T\nWRITE_PSEUDO T\nNLUMO {virtual}",
-        section("EACH", f"{series} 1") if series else "",
+        section("EACH", f"{series} {stride}") if series else "",
     )
 
 

@@ -6,7 +6,7 @@ function session(id) {
     active = {
         id, skipped: [], target: "species",
         ranks: 1, threads: 4, minutes: 60, memory: 1000, solid: "",
-        folder: "", maxCpus: 8, maxMemory: 20480,
+        execution: "Local", folder: "", maxCpus: 8, maxMemory: 20480,
         values: {},
     };
     return active;
@@ -21,7 +21,8 @@ function jobSpec(cp2k) {
         task: values.method === "Template" ? "external" : tasks[String(values.run)] ?? "external",
         method: String(gpw ? values.xc : method ?? "Quickstep"),
         ...(gpw ? { basis: String(values.basis) } : {}),
-        engine_settings: { cp2k: { ...values, mpi: cp2k.ranks } },
+        engine_settings: { cp2k: { ...values, mpi: cp2k.ranks,
+            ...(cp2k.execution === "Local" ? {} : {execution:cp2k.execution}) } },
         resources: { nprocs: cp2k.ranks * cp2k.threads, maxcore_mb: cp2k.memory },
     };
 }
@@ -32,6 +33,16 @@ export function mount(context) {
     const selection = context.selection;
     const settings = { program: "cp2k", skipped: [...(selection?.skipped ?? cp2k.skipped)] };
     const specification = () => jobSpec(cp2k);
+    let profiles = {};
+    function remoteResources(cores) {
+        const profile = profiles[cp2k.execution];
+        const nodes = Number(cp2k.values.nodes || 1);
+        const memory = cores * cp2k.memory;
+        return profile && Number.isInteger(nodes) && nodes > 0 && cp2k.ranks % nodes === 0 &&
+            cores / nodes <= (profile.cpus_per_node ?? Infinity) &&
+            memory <= (profile.max_memory_mb ?? Infinity) && memory >= (profile.min_memory_mb ?? 1) &&
+            cp2k.minutes <= (profile.max_minutes ?? Infinity);
+    }
     function shareSelection() {
         cp2k.skipped = [...settings.skipped];
         selection?.update([...settings.skipped], cp2k.target);
@@ -399,7 +410,8 @@ export function mount(context) {
         const cores = cp2k.ranks * cp2k.threads;
         const valid = settings.program !== "cp2k" || ((Boolean(cp2k.folder) || Boolean(cp2k.values.method)) &&
             [cp2k.ranks, cp2k.threads, cp2k.memory, cp2k.minutes].every((n) => Number.isInteger(n) && n > 0) &&
-            cores <= cp2k.maxCpus && cores * cp2k.memory <= cp2k.maxMemory);
+            (cp2k.execution === "Local" ? cores <= cp2k.maxCpus && cores * cp2k.memory <= cp2k.maxMemory
+            : remoteResources(cores)));
         const ready = valid && queue.daemon && queue.programs.includes(settings.program);
         run.disabled = !ready;
         run.title = !valid ? "Check CPU, memory and replica settings" : ready
@@ -476,7 +488,9 @@ export function mount(context) {
         else {
             parallel.textContent = count + (count === 1 ? " CPU · " : " CPUs · ") + count * cp2k.memory +
                 " MB per job";
-            if (count > cp2k.maxCpus || count * cp2k.memory > cp2k.maxMemory)
+            if (cp2k.execution !== "Local")
+                parallel.textContent += " · " + cp2k.execution + " · automatic Viewer import";
+            else if (count > cp2k.maxCpus || count * cp2k.memory > cp2k.maxMemory)
                 parallel.textContent += " · exceeds local vq limit";
         }
         nativeNote.style.display = native ? "" : "none";
@@ -517,9 +531,16 @@ export function mount(context) {
     }
     generated.append(studio);
     const sourceRow = labelled("CP2K input", cpInput);
-    cpRows.push(sourceRow, generated, labelled("MPI ranks", ranks), labelled("OpenMP threads per rank", threads), labelled("MB per CPU", number("memory")), labelled("wall time (min)", number("minutes")), parallel);
+    const destination = select([["Local", "Local"]], "Local", (value) => { cp2k.execution = value; update(); });
+    cpRows.push(sourceRow, generated, labelled("Run on", destination), labelled("MPI ranks", ranks), labelled("OpenMP threads per rank", threads), labelled("MB per CPU", number("memory")), labelled("wall time (min)", number("minutes")), parallel);
     form.append(...cpRows, nativeNote);
     void cp2kInputs().then((catalog) => {
+        profiles = catalog.targets ?? {};
+        for (const name of Object.keys(profiles)) destination.add(new Option(name,name));
+        if (cp2k.execution !== "Local" && !Object.hasOwn(profiles,cp2k.execution)) {
+            destination.add(new Option(cp2k.execution + " (unavailable)",cp2k.execution));
+        }
+        destination.value=cp2k.execution;
         for (const field of catalog.fields) {
             const key = field.key;
             if (key === "xml_settings")
@@ -668,7 +689,7 @@ export function mount(context) {
             try {
                 if (settings.program === "cp2k" && cp2k.folder) {
                     const { ranks, threads, minutes, memory, folder } = cp2k;
-                    const { job } = await submitNative({ name: folder, ranks, threads, minutes,
+                    const { job } = await submitNative({ name: folder, execution: cp2k.execution, ranks, threads, minutes,
                         memory: memory * ranks * threads });
                     notify("CP2K job " + job + " submitted. Open vq Job Manager in the viewer.");
                 }
@@ -676,7 +697,7 @@ export function mount(context) {
                     if (settings.program === "cp2k" && cp2k.solid) {
                         const doc = await settled();
                         const { job } = await periodicCP2K(doc.id, { revision: doc.revision, structure: cp2k.solid,
-                            spec: specification(), minutes: cp2k.minutes, submit: true });
+                            spec: specification(), execution: cp2k.execution, minutes: cp2k.minutes, submit: true });
                         notify("CP2K job " + job + " submitted. Open vq Job Manager in the viewer.");
                     }
                     else {

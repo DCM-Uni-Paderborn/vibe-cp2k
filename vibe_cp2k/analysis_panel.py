@@ -147,7 +147,7 @@ def controls(v, html, ctrl):
             density="compact",
         )
         v.VSelect(
-            label="Workflow result · field or matrix",
+            label="Calculation result · quantity or matrix",
             items=("cp_plot_datasets",),
             v_model=("cp_plot_dataset",),
             v_if="cp_plot_mode === 'Workflow results'",
@@ -357,18 +357,19 @@ def bind(viewer):
         state.cp_plot_image = state.cp_plot_message = ""
         state.cp_plot_choices = []
         state.cp_plot_datasets = []
-        if reader and getattr(reader, "has_section", lambda _: False)("cp2k_results"):
-            from .observables import read
-            from .workflow_results import datasets
+        if reader and hasattr(reader, "manifest_json") and not hasattr(reader, "md_path"):
+            from .results import quantities
 
             session["reader"] = reader
-            data = read(reader)
-            if data.get("protocol"):
-                session["datasets"] = datasets(data)
+            try:
+                session["datasets"] = quantities(reader)
                 state.cp_plot_datasets = list(session["datasets"])
                 if state.cp_plot_dataset not in state.cp_plot_datasets:
                     state.cp_plot_dataset = next(iter(session["datasets"]), "")
-                state.cp_plot_mode = "Workflow results"
+                if state.cp_plot_dataset and not reader.has_section("trajectory"):
+                    state.cp_plot_mode = "Workflow results"
+            except (TypeError, KeyError, AttributeError, ValueError, OSError) as exc:
+                state.cp_plot_message = str(exc)
         if reader and getattr(reader, "has_section", lambda _: False)("trajectory"):
             try:
                 if hasattr(reader, "md_path"):
@@ -491,7 +492,7 @@ def bind(viewer):
 
                 name = state.cp_plot_dataset
                 if name not in session.get("datasets", {}):
-                    raise ValueError("Open a workflow QVF and choose a numerical quantity")
+                    raise ValueError("Open a QVF and choose a numerical quantity")
                 state.cp_plot_image, state.cp_plot_message = draw(session["datasets"][name], name)
                 return
             if mode in (

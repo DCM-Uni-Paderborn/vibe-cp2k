@@ -139,23 +139,7 @@ def attach(
         source="CP2K MO_KP SPINORS" if embedded is not None else "CP2K SOC_SPINORS",
     )
     if sid == "wf":
-        from vibeviewer.units import HARTREE_TO_EV
-
-        bands = {"spinor": True, "n_spin": 1, "n_kpoints": len(kp), "n_bands": n, "kpoints": kp}
-        builder.add_json(
-            "spinor_bands",
-            "bands",
-            "kpath",
-            bands,
-            section_extra={
-                "structure_ref": structure_ref,
-                "label": "SOC energies · integration points in file order",
-            },
-        )
-        builder.add_binary(
-            "spinor_bands", "bands", "eigenvalues", eps[owners][None] * HARTREE_TO_EV
-        )
-        builder.add_binary("spinor_bands", "bands", "occupations", occ[owners][None])
+        add_bands(builder, structure_ref, kp, eps[owners], occ[owners])
     for name, array in members.items():
         builder.add_binary(
             sid + "_spinors",
@@ -165,6 +149,28 @@ def attach(
             "float64",
             section_extra={"x_parent": sid},
         )
+
+
+def add_bands(builder, structure_ref, kp, eps, occ):
+    """Expose the same SOC spectrum for native and portable archives."""
+    if eps.ndim != 2 or len(kp) != len(eps) or occ.shape != eps.shape:
+        raise ValueError("Inconsistent k points and spinor energy or occupation dimensions")
+    n = eps.shape[1]
+    from vibeviewer.units import HARTREE_TO_EV
+
+    bands = {"spinor": True, "n_spin": 1, "n_kpoints": len(kp), "n_bands": n, "kpoints": kp}
+    builder.add_json(
+        "spinor_bands",
+        "bands",
+        "kpath",
+        bands,
+        section_extra={
+            "structure_ref": structure_ref,
+            "label": "SOC energies · integration points in file order",
+        },
+    )
+    builder.add_binary("spinor_bands", "bands", "eigenvalues", eps[None] * HARTREE_TO_EV)
+    builder.add_binary("spinor_bands", "bands", "occupations", occ[None])
 
 
 def states(reader, section, data):

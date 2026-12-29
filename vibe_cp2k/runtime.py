@@ -165,6 +165,8 @@ def engine(inp):
             ("DEEPMD", "deepmd"),
             ("MACE", "libtorch"),
             ("NEQUIP", "libtorch"),
+            ("ALLEGRO", "libtorch"),
+            ("SKALA", "skala"),
             ("SKALA_NATIVE", "libtorch"),
         ):
             if re.search(r"(?im)^\s*&" + section + r"\b", text) and not re.search(
@@ -199,6 +201,17 @@ def preflight(directory, filename="calculation.inp"):
     notes = inspect(text)
     selected(text)
     exe = engine(Path(directory) / filename)
+    if re.search(r"(?im)^\s*&QVF\b(?![ \t]+(?:OFF|F|FALSE|NO)\b)", text):
+        banner = subprocess.check_output(
+            [str(exe), "--version"],
+            text=True,
+            timeout=20,
+            env=dict(os.environ, OMP_NUM_THREADS="1"),
+        )
+        if not re.search(r"(?im)^\s*cp2kflags:.*\bqvf\b", banner):
+            raise ValueError(
+                "The chosen CP2K binary does not advertise QVF. Select Portable or Automatic."
+            )
     try:
         run = subprocess.run(
             [str(exe), "-c", "-i", str(filename)],
@@ -427,7 +440,9 @@ def capabilities():
             env={**os.environ, "OMP_NUM_THREADS": "1"},
         )
         sirius = bool(re.search(r"(?im)^\s*cp2kflags:.*\bsirius\b", banner))
-    native = "qvf" in flags and "FORCE_EVAL/DFT/PRINT/&QVF" in paths
+    from .schema import supports_qvf
+
+    native = "qvf" in flags and supports_qvf(paths)
     return {
         "executable": str(ENGINE),
         "detected": [str(path) for path in AVAILABLE],
@@ -466,6 +481,13 @@ def arguments():
         release = "uninstalled"
     parser.add_argument("--version", action="version", version=f"vibe-cp2k {release}")
     action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--results",
+        type=Path,
+        metavar="QVF",
+        help="List numerical results available in a QVF archive",
+    )
+    parser.add_argument("--quantity", help="Export a named series or matrix from --results as JSON")
     action.add_argument(
         "--compare-backends",
         type=Path,
@@ -870,6 +892,19 @@ def main():
     if args.ligand and not args.parameterize:
         parser.error("--ligand requires --parameterize host.pdb")
     try:
+        if args.results:
+            import json
+
+            from .api import read_results
+
+            print(
+                json.dumps(
+                    read_results(args.results, args.quantity), allow_nan=False, ensure_ascii=False
+                )
+            )
+            return
+        if args.quantity is not None:
+            parser.error("--quantity requires --results")
         if args.report_qvf:
             from .workflow_results import export_json
 
@@ -1465,14 +1500,9 @@ def main():
                 target.write(data)
             print(f"Wrote {args.o}")
         elif args.generate:
-            import json
+            from .api import Structure, build, load_settings
 
-            from .core import Structure
-            from .generator import build
-
-            settings = json.loads(Path(args.settings).read_text()) if args.settings else {}
-            if not isinstance(settings, dict):
-                raise ValueError("Expected a JSON object")
+            settings = load_settings(args.settings) if args.settings else {}
             print(
                 build(
                     Structure.from_xyz(args.generate),
@@ -1480,6 +1510,7 @@ def main():
                     args.charge,
                     args.multiplicity,
                     ranks=args.mpi,
+                    target=args.target,
                 ),
                 end="",
             )
@@ -1514,7 +1545,7 @@ def main():
                 mimic_server=args.mimic_server,
                 server_ranks=args.server_ranks,
             )
-    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (TypeError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 
 

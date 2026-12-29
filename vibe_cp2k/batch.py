@@ -12,16 +12,7 @@ from pathlib import Path
 from .core import Structure
 from .generator import build
 from .runtime import Plan, limits, preflight
-
-
-def targets():
-    try:
-        from vibe_cp2k_site import queue_targets
-    except ModuleNotFoundError as e:
-        if e.name != "vibe_cp2k_site":
-            raise
-        return ["Local"]
-    return ["Local", *queue_targets()]
+from .targets import targets
 
 
 def inputs(config, base):
@@ -130,6 +121,7 @@ def execute(config, base, dest, plan, target="Local", parallel=1, prepare=False)
                 config.get("charge", 0),
                 config.get("multiplicity", 1),
                 ranks=plan.ranks,
+                target=target,
             )
             (path / "calculation.inp").write_text(body)
         for name in config.get("files", []):
@@ -141,8 +133,9 @@ def execute(config, base, dest, plan, target="Local", parallel=1, prepare=False)
     if not rows:
         raise ValueError("Empty calculation series")
     if not prepare and target != "Local":
-        from vibe_cp2k_site import check, submit
+        from .targets import adapter, check
 
+        submit = adapter(target).submit
         for row in rows:
             check(dest / row["directory"], plan, target)
     if not prepare and target == "Local":

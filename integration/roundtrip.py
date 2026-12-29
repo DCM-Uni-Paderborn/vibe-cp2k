@@ -1,5 +1,6 @@
 """Run desktop-generated inputs, then read the archived numerical results in Viewer."""
 
+import json
 import re
 import subprocess
 from importlib.metadata import entry_points
@@ -27,8 +28,6 @@ def sketch(st, task, settings):
         (entry,) = entry_points(group="vibesketcher.input_writers", name="cp2k")
         register(entry.load()())
     extended = "engine_settings" in JobSpec.model_fields
-    if not extended and task != "sp":
-        return build(st, settings)
     molecule = Species(
         id="sample",
         conformers=[
@@ -39,6 +38,23 @@ def sketch(st, task, settings):
             )
         ],
     )
+    if not extended:
+        # The host now ships its own CP2K writer. Exercise the installed
+        # extension, keeping the host's default writer untouched.
+        installed = entry_points(group="vibesketcher.extensions", name="vibe-cp2k")
+        from importlib.util import find_spec
+
+        if find_spec("vibesketcher.extension_api") is not None:
+            from vibesketcher.document.io import new_document
+
+            (entry,) = installed
+            extension = entry.load()
+            (exporter,) = extension.exporters
+            doc = new_document()
+            doc.species.append(molecule)
+            return exporter.export(doc, exporter.options(settings=json.dumps(settings))).decode()
+        if task != "sp":
+            return build(st, settings)
     kw = {"engine_settings": {"cp2k": settings}} if extended else {}
     spec = JobSpec(task=task, method="PBE", basis="DZVP-MOLOPT-SR-GTH", **kw)
     return installed_writer().write(molecule, spec).files[0].content

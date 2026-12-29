@@ -16,6 +16,7 @@ class CP2KToolRequest(BaseModel):
 
 
 class PeriodicCP2KRequest(BaseModel):
+    execution: str = "Local"
     model_config = ConfigDict(extra="forbid")
     structure: str
     revision: int
@@ -25,6 +26,7 @@ class PeriodicCP2KRequest(BaseModel):
 
 
 class NativeCP2KRequest(BaseModel):
+    execution: str = "Local"
     model_config = ConfigDict(extra="forbid")
     name: str
     ranks: int = Field(ge=1)
@@ -73,8 +75,11 @@ def routes(router, entry_or_404):
         from vibe_cp2k.schema import catalog as schema_catalog
         from vibe_cp2k.schema import topics
 
+        from .targets import profile, targets
+
         return {
             **catalog(),
+            "targets": {name: profile(name) for name in targets() if name != "Local"},
             "topics": topics(),
             "fields": installed_fields(),
             "revision": schema_catalog()["revision"],
@@ -119,17 +124,17 @@ def routes(router, entry_or_404):
         ):
             raise HTTPException(422, {"errors": ["Select a periodic structure and CP2K settings"]})
         try:
-            return periodic(solid, request.spec, request.minutes, request.submit)
+            return periodic(solid, request.spec, request.minutes, request.submit, request.execution)
         except (ValueError, RuntimeError, OSError) as exc:
             raise HTTPException(422, {"errors": [str(exc)]}) from exc
 
     @router.post("/cp2k-inputs", tags=["queue"])
     def cp2k_submit(request: NativeCP2KRequest) -> dict[str, str]:
-        from vibe_cp2k.native import submit
+        from vibe_cp2k.native import submit_to
         from vibe_cp2k.runtime import Plan
 
         try:
             plan = Plan(request.ranks, request.threads, request.memory, request.minutes)
-            return {"job": submit(request.name, plan, "vibe-sketcher")}
+            return {"job": submit_to(request.name, plan, "vibe-sketcher", request.execution)}
         except (ValueError, RuntimeError, OSError) as exc:
             raise HTTPException(422, {"errors": [str(exc)]}) from exc

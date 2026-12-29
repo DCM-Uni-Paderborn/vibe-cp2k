@@ -9,7 +9,25 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 0.33.0
+## Version 1
+
+* [Install the wheel](#install-100rc1) and use the same generator and
+  [versioned Python API](API.md) on a workstation or a cluster.
+* Open the current frame with the [workbench](#start-the-workbench).
+  Sketcher also exposes an opt-in CP2K preview and exporter through its
+  document extension API. Full embedded panels depend on the host registries.
+* **Automatic** chooses the wavefunction writer for the selected target.
+  Unmodified CP2K uses portable files. A compatible build with the optional
+  [Fortran writer](https://github.com/cp2k/cp2k/pull/7535) can write QVF directly.
+  Select occupied or virtual states, optional AO density and SOC spinors,
+  and a common sampling interval for MD coordinates and wavefunctions.
+* Inspect series, maps, energy, forces, pressure and available spectra in
+  the Viewer or list them with `vibe-cp2k --results calculation.qvf`.
+* Add named execution targets through a [site adapter](API.md#execution-targets).
+  The public wheel contains no cluster configuration. A separate local CP2K
+  installation supplies the XML catalogue and input checker.
+
+## Changes in 0.33.0
 
 * [Write QVF from CP2K](PLUGIN.md#write-qvf-from-cp2k) with the Python
   standard library. Use a completed Quickstep single point, or launch a
@@ -228,13 +246,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 0.33.0
+## Install 1.0.0rc1
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v0.33.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.0.0rc1)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.33.0/vibe_cp2k-0.33.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0rc1/vibe_cp2k-1.0.0rc1-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -242,8 +260,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.33.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v0.33.0/vibe_cp2k-0.33.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0rc1/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.0.0rc1/vibe_cp2k-1.0.0rc1-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -252,10 +270,10 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.33.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-1.0.0rc1-py3-none-any.whl[amber,ipi]'
 ~~~
 
-Public Sketcher 0.8.15 and Viewer 4.1.10 support input generation. Use
+Public Sketcher 1.0.1 and Viewer 4.1.11 support input generation. Use
 `vibe-cp2k-sketcher writers` to check the Sketcher CLI registration. The built-in engine menu, queue and live field layers require the host APIs. On these public releases, use the workbench launch commands above.
 The diagnostic lists detected versions, actual plugin registrations, the MPI launcher,
 missing basis or potential files, CP2K builds and the method and run-type choices in the
@@ -291,7 +309,7 @@ projected force vectors, stress, RDF, MSD, VACF and elastic fits.
 
 ## Electronic structure
 
-Select **Portable** in the Sketcher or Viewer. CP2K produces its usual
+With **Portable**, or **Automatic** on a standard build, CP2K produces its usual
 `MO_MOLDEN` or `MO_KP` files. After a successful job the CLI and the queue use the same
 conversion code. The optional QVF conversion requires a compatible Viewer and qvf-writer
 in the environment that runs the job. CP2K itself has no QVF dependency.
@@ -323,8 +341,8 @@ two evaluations at the same optimized geometry remain distinguishable.
 Set `VIBE_CP2K_NATIVE_ORBITALS=off` in the runner environment to skip this
 extra output. Use the editor for virtual orbitals or additional print keys.
 
-Select **Portable + density matrix** to include the scalar AO density in addition to
-the orbitals. This setting is recorded as a CP2K comment for the postprocessor.
+Set **Include AO density matrix** to **On** for the scalar AO density.
+For portable output this setting is recorded as a CP2K comment for the postprocessor.
 The matrix is reconstructed from all exported occupations and coefficients as
 `D = C diag(f) C†`, with AOs in rows of C. It is stored as the noncritical
 `x_vibyverse.density_matrix` extension, indexed by k point, spin, AO row, AO column
@@ -389,14 +407,15 @@ with the same runtime. For example, pass `-DOpenMP_Fortran_LIB_NAMES=omp`,
 Verify the linked executable and compare forces and energies across thread counts.
 The Python wheel leaves the CP2K installation unchanged.
 
-Full SOC analysis requires a CP2K executable exposing `MO_KP / SPINORS` (see
+For portable SOC analysis use a CP2K executable exposing `MO_KP / SPINORS` (see
 [CP2K #7404](https://github.com/cp2k/cp2k/pull/7404)). The generator checks the input
 schema. A build from master including that change can export spinors directly.
 Set `CP2K_SPINOR_EXECUTABLE` only when selecting a different executable.
 A standard build without this keyword can still write scalar reference orbitals
 and selected spinor cubes. Scalar reference data alone do not determine the spinor
 coefficients. The reader also supports previous paired `.sokp` files and existing
-native QVF frames. The generator always uses portable output.
+native QVF frames. Native spinors require an SOC calculation and all orbitals.
+See [writer selection and migration](API.md#wavefunction-output).
 
 Reconstruction of reduced grids requires the symmetry information from CP2K.
 Tracking by orbital overlap follows an orbital or a degenerate subspace. At an exact

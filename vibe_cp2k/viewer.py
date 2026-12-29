@@ -27,6 +27,7 @@ def prepare_current(viewer):
         mult=integer(state.calc_multiplicity),
         frozen=tuple(state.frozen_atoms or ()),
         ranks=state.cp2k_mpi,
+        target=getattr(state, "cp2k_target", None) or "Local",
     )
 
 
@@ -376,7 +377,10 @@ def bind(viewer):
                 from .runtime import Plan
 
                 plan = Plan(*(int(res[k]) for k in ("ranks", "threads", "memory", "minutes")))
-                plan.validate()
+                target = getattr(state, "cp2k_target", None) or "Local"
+                from .targets import validate
+
+                validate(target, plan, integer(getattr(state, "cpgen_nodes", None) or 1))
                 state.cp2k_mpi = plan.ranks
                 state.cp2k_omp = plan.threads
                 state.cp2k_mem = plan.mem_mb

@@ -45,9 +45,24 @@ def import_positions(log, xyz, output):
     return import_cp2k_xyz(xyz, output, **kwargs)
 
 
-def native_frame(frame, sid, ref, st, source):
+def native_frame(frame, sid, ref, st, source, *, density=False, body=""):
     """Relink the native sections after matching positions and lattice to this step."""
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"Missing native QVF file: {source.name}")
+    validate_archive(source)
     with QVFReader(source) as reader:
+        sections = {s.id: s.kind for s in reader.sections}
+        key = re.search(r"(?ims)^[ \t]*&QVF\b(.*?)^[ \t]*&END\b", body)
+        for keyword, name, required in (
+            ("DENSITY_MATRIX", "wf_density", density),
+            ("SPINORS", "wf_spinors", False),
+        ):
+            if (
+                required
+                or key
+                and re.search(r"(?im)^\s*" + keyword + r"[ \t]+(?:T|TRUE|ON|YES|1)\b", key[1])
+            ) and name not in sections:
+                raise ValueError(f"Missing requested {keyword} in {source.name}")
         current = reader.read_structure()
         if (
             list(st.pbc) != list(current.pbc)
@@ -81,6 +96,27 @@ def native_frame(frame, sid, ref, st, source):
                 if sec["kind"] not in (SPINOR_KIND, LEGACY_SPINOR_KIND):
                     raise ValueError("Unexpected native spinor section kind")
                 sec["kind"] = SPINOR_KIND
+                if sid == "wf":
+                    from .spinor import add_bands
+
+                    add_bands(
+                        frame,
+                        ref,
+                        reader.read_json_member("wf", "kpoints")["kpoints"],
+                        reader.read_binary_member(original, "x_spinor_energies"),
+                        reader.read_binary_member(original, "x_spinor_occupations"),
+                    )
+            if original == "wf_density" and sec["kind"] != "x_vibyverse.density_matrix":
+                raise ValueError("Unexpected native density matrix section kind")
+            if sec["kind"].startswith("x_"):
+                namespace = sec["kind"].split(".", 1)[0]
+                frame.set_root(
+                    "extensions",
+                    {
+                        **frame.manifest.get("extensions", {}),
+                        namespace: {"version": "1.0", "critical": False},
+                    },
+                )
             target = sid + original[2:]
             props = {"structure_ref": ref} if original == "wf" else {"x_parent": sid}
             for role, member in sec["members"].items():
@@ -97,6 +133,12 @@ def native_frame(frame, sid, ref, st, source):
                     value = reader.read_json_member(original, role)
                     if role == "basis":
                         value["structure_ref"] = ref
+                    if (
+                        role == "mo_metadata"
+                        and "wf_spinors" not in sections
+                        and re.search(r"(?im)^\s*&SOC\b", body)
+                    ):
+                        value["x_scalar_reference_only"] = True
                     for key in ("x_spinor", "x_density_matrix"):
                         if key in value:
                             value[key]["section"] = sid + value[key]["section"][2:]
@@ -143,9 +185,9 @@ def _prepare(
             last = raw
     if reported is not None and (not reported or steps[1:] != reported):
         raise ValueError("MD step numbers differ from the CP2K output")
+    repeated = False
     if optimization:
         observed = [int(i) for i in re.findall(r"OPT\| Step number\s+(\d+)", log.read_text())]
-        repeated = False
         if native_steps:
             if observed != [step - 1 for step in steps]:
                 raise ValueError("Native EXTXYZ and optimization steps differ")
@@ -246,7 +288,7 @@ def _prepare(
             payload["lattice_vectors"] = cells[-1].tolist()
             builder.add_json("structure", "structure", "structure", payload)
         if len(steps) == 1:
-            return steps, builder, structure, cells if any(structure.pbc) else None
+            return steps, builder, structure, cells if any(structure.pbc) else None, False
         metadata = reader.read_json_member("trajectory", "metadata")
         metadata.update(n_frames=len(steps), energies=energies)
         if any(structure.pbc):
@@ -260,7 +302,7 @@ def _prepare(
             builder.add_binary("trajectory", "trajectory", "lattice", cells, "float64")
         else:
             cells = None
-    return steps, builder, structure, cells
+    return steps, builder, structure, cells, repeated
 
 
 def _md_summary(log, target):
@@ -319,7 +361,16 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body="", nati
             if positions_only or optimization
             else [int(x) for x in re.findall(r"MD\| Step number\s+(\d+)", text)]
         )
-        steps, builder, structure, cells = _prepare(
+        if reported and body:
+            interval = re.search(
+                r"(?ims)^[ \t]*&TRAJECTORY\b(?:(?!^[ \t]*&END).)*?^[ \t]*&EACH\b(?:(?!^[ \t]*&END).)*?^[ \t]*MD[ \t]+(\d+)\b",
+                body,
+            )
+            stride = int(interval[1]) if interval else 1
+            if stride < 1:
+                raise ValueError("Trajectory interval must be positive")
+            reported = [step for step in reported if step % stride == 0]
+        steps, builder, structure, cells, repeated = _prepare(
             summary,
             xyz,
             work,
@@ -346,9 +397,14 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body="", nati
                 )
 
             prefix = f"{project}-orbitals-{run}_{steps[0]}"
-            native = (
-                not positions_only
-                and xyz.with_name(prefix + ".qvf").is_file()
+            explicit = re.search(
+                r"(?im)^\s*&(QVF|MO_KP|MO_MOLDEN)\b(?![ \t]+(?:OFF|F|FALSE|NO)\b)[^\n]*\n[ \t]*FILENAME[ \t]+orbitals[ \t]*$",
+                body,
+            )
+            native = not positions_only and (
+                explicit[1].upper() == "QVF"
+                if explicit
+                else xyz.with_name(prefix + ".qvf").is_file()
                 and not any(
                     xyz.with_name(prefix + suffix).is_file() for suffix in (".molden", ".mokp")
                 )
@@ -366,11 +422,22 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body="", nati
             if len(steps) == 1:
                 if not positions_only:
                     source = xyz.with_name(f"{prefix}.{ext}")
-                    if not source.is_file() or source.is_symlink() or native:
-                        raise ValueError("Missing portable optimization orbitals")
-                    add_orbitals(
-                        builder, "wf", "structure", geometry(0), info, source, density=density
-                    )
+                    if native:
+                        native_frame(
+                            builder,
+                            "wf",
+                            "structure",
+                            geometry(0),
+                            source,
+                            density=density,
+                            body=body,
+                        )
+                    else:
+                        if not source.is_file() or source.is_symlink():
+                            raise ValueError("Missing portable optimization orbitals")
+                        add_orbitals(
+                            builder, "wf", "structure", geometry(0), info, source, density=density
+                        )
                 builder.write(dest)
                 validate_archive(dest)
                 output.hardlink_to(dest)
@@ -405,6 +472,15 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body="", nati
                         z.writestr(path, data)
                 for i, step in enumerate(steps if not positions_only else ()):
                     source = xyz.with_name(f"{project}-orbitals-{run}_{step}.{ext}")
+                    # A converged optimizer can print the final geometry twice without another SCF.
+                    # _prepare already compared energies, raw coordinates and cells.
+                    if (
+                        repeated
+                        and i == len(steps) - 1
+                        and not source.exists()
+                        and not source.is_symlink()
+                    ):
+                        source = xyz.with_name(f"{project}-orbitals-{run}_{steps[-2]}.{ext}")
                     if not source.is_file() or source.is_symlink():
                         raise ValueError(f"Missing orbitals for step {step}: {source.name}")
                     st = geometry(i)
@@ -426,7 +502,7 @@ def pack(log, xyz, output, *, density=False, positions_only=False, body="", nati
                     frame.add_json(ref, "structure", "structure", payload)
                     try:
                         if native:
-                            native_frame(frame, sid, ref, st, source)
+                            native_frame(frame, sid, ref, st, source, density=density, body=body)
                         else:
                             add_orbitals(
                                 frame, sid, ref, st, replace(info, frame=i), source, density=density

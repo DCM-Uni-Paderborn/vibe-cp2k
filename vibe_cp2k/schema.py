@@ -39,6 +39,13 @@ EXAMPLES = (
 )
 
 
+def supports_qvf(paths):
+    return all(
+        "FORCE_EVAL/DFT/PRINT/" + key in paths
+        for key in ("&QVF", "QVF/ORBITALS", "QVF/DENSITY_MATRIX", "QVF/SPINORS")
+    )
+
+
 def fingerprint():
     if not ENGINE.is_file():
         raise ValueError("Select an installed CP2K with CP2K_EXECUTABLE")

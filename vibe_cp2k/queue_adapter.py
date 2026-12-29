@@ -32,6 +32,11 @@ def results(inp=None, log=None, *, density=False):
 
 def orbital_source(folder, project, body, density):
     """Recognize the requested print key, not unrelated files from another run."""
+    if re.search(
+        r"(?im)^\s*&QVF\b(?![ \t]+(?:OFF|F|FALSE|NO)\b)[^\n]*\n[ \t]*FILENAME[ \t]+=wavefunction\.qvf[ \t]*$",
+        body,
+    ):
+        return folder / "wavefunction.qvf"
     request = re.search(r"(?ims)^[ \t]*&MO_(KP|MOLDEN)\b(.*?)(?=^\s*&END\b)", body)
     if request:
         section = request[2]

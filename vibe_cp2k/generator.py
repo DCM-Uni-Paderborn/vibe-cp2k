@@ -38,18 +38,29 @@ def integer(v):
     return int(v)
 
 
-def options(values):
+def migrate(values):
+    """Normalize old run and writer spellings without modifying the source mapping."""
+    if not isinstance(values, dict):
+        raise TypeError("Expected a JSON object")
     if unknown := set(values) - DEFAULTS.keys():
         raise ValueError("Unknown CP2K settings: " + ", ".join(sorted(unknown)))
-    raw = DEFAULTS | values
+    raw = dict(values)
+    if "run" in raw:
+        if not isinstance(raw["run"], str):
+            raise ValueError("Expected RUN_TYPE as text")
+        raw["run"] = RUN_ALIASES.get(raw["run"], raw["run"])
+    writer = raw.get("wf_writer", "")
+    if writer in ("Portable + density matrix", "Native QVF", "Native QVF + density matrix"):
+        raw["wf_writer"] = "Portable"
+        if writer.endswith("matrix"):
+            raw.setdefault("wf_density", "On")
+    return raw
+
+
+def options(values):
+    raw = DEFAULTS | migrate(values)
     if type(raw["pressure_gpa"]) in (int, float):
         raw["pressure_gpa"] = str(raw["pressure_gpa"])
-    raw["run"] = RUN_ALIASES.get(raw["run"], raw["run"])
-    # Older saved projects can be regenerated with a stock CP2K binary.
-    raw["wf_writer"] = {
-        "Native QVF": "Portable",
-        "Native QVF + density matrix": "Portable + density matrix",
-    }.get(raw["wf_writer"], raw["wf_writer"])
     result = dict(DEFAULTS)
     extended = raw["method"] not in FIELDS[0]["options"] or raw["run"] not in RUNS
     for f in installed_fields() if extended else FIELDS:
@@ -415,24 +426,56 @@ def electronic(o, symbols, axes, charge, mult, cell=None):
         kpoints = section("KPOINTS", scheme, reduction)
     elif o.k_reduction != "Full grid":
         raise ValueError("Enter k points or choose Full grid")
-    inline_spinors = False
-    legacy_molden = False
+    native = inline_spinors = legacy_molden = False
+    density = o.wf_density == "On"
+    spinors = soc and o.wf_spinors != "Off"
+    if export == "Off" and (density or (soc and o.wf_spinors == "On")):
+        raise ValueError(
+            "Enable orbital output at MEDIUM print level or higher to include a density matrix or spinors"
+        )
     if export != "Off":
-        from .schema import ENGINE, MO_KP_SPINORS, catalog
+        from .schema import ENGINE, MO_KP_SPINORS, catalog, supports_qvf
 
-        # Offline generation targets the current input format. With an installed
-        # executable, follow its actual print keys, including older releases.
-        if ENGINE.is_file():
+        if o.target != "Local":
+            caps = o.execution_profile
+        elif ENGINE.is_file():
             paths = catalog()["paths"]
-            if o.kmesh and "FORCE_EVAL/DFT/PRINT/MO_KP/AO_EXPORT_TYPE" not in paths:
+            caps = {
+                "native_qvf": supports_qvf(paths),
+                "mo_kp_export": "FORCE_EVAL/DFT/PRINT/MO_KP/AO_EXPORT_TYPE" in paths,
+                "mo_molden_nlumo": "FORCE_EVAL/DFT/PRINT/MO_MOLDEN/NLUMO" in paths,
+                "mo_kp_spinors": MO_KP_SPINORS in paths,
+            }
+        else:
+            caps = {}
+        reason = ""
+        if not caps.get("native_qvf"):
+            reason = "the selected CP2K does not advertise the QVF print key"
+        elif o.k_reduction != "Full grid":
+            reason = "the native writer requires Full grid"
+        elif virtual and o.scf == "OT":
+            reason = "native virtual orbitals require diagonalization"
+        elif o.xc == "SKALA":
+            reason = "the separate model runtime needs portable output"
+        if o.wf_writer == "Native" and reason:
+            raise ValueError(
+                "Cannot write native QVF because " + reason + ". Use Portable or Automatic."
+            )
+        native = o.wf_writer != "Portable" and not reason
+        if not native:
+            if o.kmesh and not caps.get("mo_kp_export", True):
                 raise ValueError(
                     "This CP2K lacks MO_KP export. Set wavefunction output to Off or select a newer CP2K."
                 )
-            legacy_molden = not o.kmesh and "FORCE_EVAL/DFT/PRINT/MO_MOLDEN/NLUMO" not in paths
-            inline_spinors = soc and MO_KP_SPINORS in paths
+            legacy_molden = not o.kmesh and not caps.get("mo_molden_nlumo", True)
+            inline_spinors = spinors and caps.get("mo_kp_spinors", False)
+            if soc and o.wf_spinors == "On" and not inline_spinors:
+                raise ValueError(
+                    "The selected CP2K lacks MO_KP SPINORS. Choose a compatible target or disable spinors."
+                )
         if legacy_molden and virtual and o.scf == "OT":
             raise ValueError("Virtual orbitals with this MO_MOLDEN require diagonalization")
-    extra_mos = virtual if o.kmesh or legacy_molden else 0
+    extra_mos = virtual if o.kmesh or legacy_molden or native else 0
     curves = bool(o.kmesh and "PDOS" in o.properties and not series)
     if curves:
         from .schema import ENGINE, catalog
@@ -454,19 +497,32 @@ def electronic(o, symbols, axes, charge, mult, cell=None):
         )
         vdw = section("VDW_POTENTIAL", "POTENTIAL_TYPE PAIR_POTENTIAL", pair)
     results = []
-    if export != "Off":
+    stride = o.md_stride if o.run == "MD" else 1
+    if export != "Off" and native:
+        results.append(
+            section(
+                "QVF ON",
+                "FILENAME orbitals" if series else "FILENAME =wavefunction.qvf",
+                "ORBITALS ALL" if virtual or spinors else "ORBITALS OCCUPIED",
+                "DENSITY_MATRIX T" if density else "DENSITY_MATRIX F",
+                "SPINORS T" if spinors else "SPINORS F",
+                section("EACH", f"{o.run} {stride}") if series else "",
+            )
+        )
+    elif export != "Off":
         results.append(
             orbital_print(
                 kpoints=bool(o.kmesh),
                 series=o.run if series else None,
                 virtual=virtual,
                 legacy=legacy_molden,
-                spinors=soc and inline_spinors,
+                spinors=inline_spinors,
+                stride=stride,
             )
         )
-        if o.wf_writer == "Portable + density matrix":
+        if density:
             results.append("# VIBE_CP2K DENSITY_MATRIX")
-        if soc and not inline_spinors:
+        if spinors and not inline_spinors:
             results.append("# MO_KP contains only the scalar SOC reference in this build")
     cubes = o.spinor_cubes if soc else o.orbital_cubes
     if cubes != "None":
@@ -981,7 +1037,11 @@ def motion(o, ranks, locked, axes, blocks):
             )
         )
     if o.run in ("GEO_OPT", "CELL_OPT", "MD"):
-        stride = o.md_stride if o.run == "MD" and o.method in ("FIST", "QMMM", "MIXED") else 1
+        stride = (
+            o.md_stride
+            if o.run == "MD" and o.method in ("FIST", "QMMM", "MIXED", "Quickstep")
+            else 1
+        )
         if stride > 1 and o.steps % stride:
             raise ValueError("Choose an MD output interval that divides the number of steps")
         each = section("EACH", f"{o.run} {stride}")
@@ -1032,11 +1092,15 @@ def motion(o, ranks, locked, axes, blocks):
     return section("MOTION", *parts) if parts else ""
 
 
-def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_reference=False):
+def build(
+    structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_reference=False, target="Local"
+):
     from .gpu import DIRECTIVE, LAYOUTS, layout
     from .physics import inspect
 
-    text = _build(structure, values, charge, mult, frozen, ranks, hf_reference=hf_reference)
+    text = _build(
+        structure, values, charge, mult, frozen, ranks, hf_reference=hf_reference, target=target
+    )
 
     nodes = integer(values.get("nodes", 1))
     if nodes < 1 or integer(ranks) % nodes:
@@ -1052,8 +1116,15 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_referen
     return text
 
 
-def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_reference=False):
+def _build(
+    structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_reference=False, target="Local"
+):
     o = options(values)
+    o.target = target
+    if target != "Local":
+        from .targets import profile
+
+        o.execution_profile = profile(target)
     o.hf_reference = hf_reference
     if hf_reference and (o.method != "Quickstep" or o.run != "ENERGY" or o.active == "Off"):
         raise ValueError("A path reference must match a molecular active-space calculation")

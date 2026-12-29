@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-0.33.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-1.0.0rc1-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-0.33.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-1.0.0rc1-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -288,3 +288,27 @@ resumed with identical inputs. Compare lattice, coordinates and times.
 For SIRIUS run two MD steps with full k sampling and the updated adapter.
 Validate the three-frame archive and export a tracked orbital and ELF at
 each step. These checks cover data exchange and execution at small scale.
+
+## Version 1 release checks
+
+1. Install the same wheel in fresh environments and over the previous
+   release. Check `--version`, `--doctor`, the [API example](API.md), both
+   workbench launchers and the bare host applications after uninstall.
+2. On a standard CP2K build check that Automatic uses portable orbitals.
+   On an optional native build compare the two writers for the same water
+   ENERGY_FORCE input, including forces, an occupied orbital squared,
+   density and ELF on identical grids. Compare energies to 1e-8 Ha,
+   forces to 1e-6 Ha/bohr and grid values to 1e-5 for this small fixture.
+3. For an MD run with four steps and stride two, check steps 0, 2 and 4
+   and the structure reference of each electronic frame. Check the final
+   geometry of a converged optimization separately.
+4. For a compatible SOC build compare HI on a full 2 x 1 x 1 mesh.
+   Check the spinor section, band energies and magnetization on the same
+   grid. Individual eigenvectors may differ within degenerate subspaces.
+5. Where a site adapter is installed, check the selected profile, submit a
+   small job and validate the returned archive. For a local-only installation
+   check that no remote target is offered. Test cancellation with a mock queue.
+
+The numerical tolerances above apply to agreement between exporters using
+the same input and build configuration. They are independent of the
+convergence requirements for production science.
