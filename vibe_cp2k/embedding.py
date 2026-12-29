@@ -49,6 +49,16 @@ def pair_statistics(spins, g):
         raise ValueError("Inconsistent particle-number covariance")
     return {
         "occupation_covariance": cov.tolist(),
+        "slot_spin_z": ((up - down) / 2).tolist(),
+        **(
+            {
+                "slot_spin_covariance": (
+                    (aa + bb - ab - ab.T + np.diag(density) - np.outer(up - down, up - down)) / 4
+                ).tolist()
+            }
+            if g.ndim == 5
+            else {}
+        ),
         "pair_basis": "matched alpha/beta slots" if g.ndim == 5 else "active spatial orbitals",
         "probability_order": "empty, alpha, beta, double",
         "pair_probabilities": p.tolist(),

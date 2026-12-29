@@ -84,15 +84,14 @@ def additions(o, symbols, axes):
     dft = []
     aux = {}
     if o.admm == "On":
-        if o.kmesh or axes != "NONE":
-            raise ValueError(
-                "The molecular ADMM setup needs isolated boundaries and no k-point grid"
-            )
+        if o.kmesh or axes not in {"NONE", "XYZ"}:
+            raise ValueError("Select isolated or fully periodic Γ-point ADMM")
         aux["AUX_FIT"] = (o.admm_file, o.admm_basis, o.admm_types)
         dft.append(
             section(
                 "AUXILIARY_DENSITY_MATRIX_METHOD",
-                "ADMM_PURIFICATION_METHOD NONE",
+                "ADMM_PURIFICATION_METHOD " + o.admm_purify,
+                "EXCH_CORRECTION_FUNC " + o.admm_correction,
                 "METHOD BASIS_PROJECTION",
             )
         )
@@ -146,6 +145,8 @@ def sirius(o, symbols, axes):
     from .inputs import DATA
 
     analysis = o.sirius_results != "Energy"
+    if o.run == "MD" and analysis and o.sirius_results != "Plane waves and FFT grids":
+        raise ValueError("Choose Plane waves and FFT grids for direct SIRIUS MD export")
     if analysis and (not 0.001 <= o.sirius_bin <= 1 or max(grid) > 4096):
         raise ValueError("Choose a DOS bin of 0.001–1 eV and NGRIDK components ≤4096")
     path = ""
@@ -271,8 +272,8 @@ def motion_blocks(o, signs, xyz, offset, ranks):
                 f"K_SPRING {o.spring}",
                 section(
                     "OPTIMIZE_BAND",
-                    "OPT_TYPE FIRE2",
-                    section("FIRE", f"MAX_STEPS {o.band_iterations}"),
+                    "OPT_TYPE " + o.band_optimizer,
+                    section(o.band_optimizer.removesuffix("2"), f"MAX_STEPS {o.band_iterations}"),
                 ),
                 replica(xyz),
                 replica(end),

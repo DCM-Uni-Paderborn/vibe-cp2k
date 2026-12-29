@@ -110,7 +110,14 @@ def geometry(body):
     (sub,) = _blocks(force, "SUBSYS")
     (coord,) = _blocks(sub, "COORD")
     rows = [line.split() for line in coord.children if isinstance(line, str) and line.strip()]
-    if not rows or any(len(row) != 4 or row[0] not in SYMBOL_TO_Z for row in rows):
+    if not rows or any(
+        (
+            len(row) != 4
+            and not (len(row) == 6 and re.fullmatch(r"frag[0-9]+", row[4]) and row[5].isdigit())
+        )
+        or row[0] not in SYMBOL_TO_Z
+        for row in rows
+    ):
         raise ValueError("Expected simple Cartesian element coordinates")
     (block,) = _blocks(sub, "CELL")
     cell = "\n".join(block.lines())
@@ -124,7 +131,7 @@ def geometry(body):
     pbc = [k in keyword(cell, "PERIODIC") for k in "XYZ"]
     return (
         [r[0] for r in rows],
-        np.array([r[1:] for r in rows], float),
+        np.array([r[1:4] for r in rows], float),
         box if any(pbc) else None,
         pbc,
     )
@@ -152,7 +159,7 @@ def coordinates(path, symbols, tempered):
                 for r, s in zip(rows, symbols, strict=True)
             ):
                 raise ValueError("MC atom order differs from the structure")
-            frame = np.array([r[1:] for r in rows], float)
+            frame = np.array([r[1:4] for r in rows], float)
             row = en.readline().split()
             if tempered:
                 m = re.match(r"i\s*=\s*(\d+)\s*,E\s*=\s*(\S+)", header)

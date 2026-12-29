@@ -316,7 +316,16 @@ def scf_section(o, guess="", *, bloch_virtual=0):
     if o.scf == "LS_SCF":
         if o.electronic != "GPW":
             raise ValueError("Use GPW for the linear-scaling preset")
-        return section("LS_SCF", *controls, "PURIFICATION_METHOD " + o.purify)
+        if o.ls_mix > 1 or o.ls_filter >= 1:
+            raise ValueError("Choose LS mixing up to 1 and a filter below 1")
+        return section(
+            "LS_SCF",
+            *controls,
+            "PURIFICATION_METHOD " + o.purify,
+            f"EPS_FILTER {o.ls_filter:.12g}",
+            f"MIXING_FRACTION {o.ls_mix:.12g}",
+            "REPORT_ALL_SPARSITIES T" if o.ls_report == "On" else "",
+        )
     if o.guess != "Auto":
         guess = o.guess
     if guess:

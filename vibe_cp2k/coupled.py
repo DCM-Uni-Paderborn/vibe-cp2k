@@ -1,4 +1,4 @@
-"""Short coupled trajectories with constrained distances and prescribed strain."""
+"""Restartable coupled trajectories with constrained distances and prescribed strain."""
 
 import re
 import shutil
@@ -131,13 +131,15 @@ def partner(folder, symbols, xyz, cell):
 
 
 def simulate(st, cfg, opts, dest, plan, charge, mult):
+    from contextlib import closing
+
     from vibeviewer.elements import standard_atomic_weight
     from vibeviewer.qvf import QVFReader
-    from vibeviewer.qvf_writer import QVFArchiveBuilder
 
     from .coupling import MARKER, frames
-    from .observables import attach, read
-    from .run_results import save, series
+    from .journal import Journal
+    from .observables import read
+    from .qvf_output import digest
 
     mode = cfg["driver"]
     symbols, x, cell, axes, _ = geometry(st, options(opts))
@@ -159,9 +161,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
         if not np.isfinite(a).all() or np.linalg.det(a) <= 1e-9:
             raise ValueError("Use right-handed cells")
         cells.append(a)
-    if len(cells) == 1:
-        cells = cells * (steps + 1)
-    if len(cells) != steps + 1:
+    if len(cells) not in (1, steps + 1):
         raise ValueError("One cell per integration step required")
     masses = np.array([standard_atomic_weight(SYMBOL_TO_Z[s]) for s in symbols], float)
     if not np.all(np.isfinite(masses) & (masses > 0)):
@@ -190,6 +190,8 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
 
     def point(r, values):
         nonlocal calls
+        while (dest / f"call-{calls:06d}").exists():
+            calls += 1
         wd = dest / f"call-{calls:06d}"
         wd.mkdir()
         calls += 1
@@ -305,57 +307,43 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             raise ValueError("Check interaction")
         return point(r, opts)
 
-    positions = []
-    velocities = []
-    forces = []
-    data = {
-        "method": mode,
-        "run_type": "MD",
-        "step": [],
-        "time_fs": [],
-        "potential_Ha": [],
-        "kinetic_Ha": [],
-        "volume_A3": [],
-        "constraints": len(bonds),
-    }
-    project(x, v, masses, bonds, cell, pbc)
-    for i, cell in enumerate(cells):
-        if i:
-            v += 0.5 * dt * forces[-1] / mass
-            x = (x + dt * v) @ np.linalg.solve(cells[i - 1], cell)
+    spec = dest / "request.json"
+    history = Journal(dest / "steps.sqlite", digest(spec) if spec.exists() else "standalone")
+    with closing(history.db):
+        last = history.latest(len(symbols))
+        start = 0
+        if last:
+            previous, x, v, f, cell, calls = last
+            start = previous + 1
+        else:
             project(x, v, masses, bonds, cell, pbc)
-        e, f = evaluate(x)
-        if not np.isfinite(e) or not np.isfinite(f).all():
-            raise ValueError("Nonfinite energy or forces")
-        if i:
-            v += 0.5 * dt * f / mass
-            project(x, v, masses, bonds, cell, pbc)
-        positions.append(x.copy())
-        velocities.append(v.copy())
-        forces.append(f)
-        data["step"].append(i)
-        data["time_fs"].append(i * dt)
-        data["potential_Ha"].append(e)
-        data["kinetic_Ha"].append(float(0.5 * np.sum(mass * v * v)))
-        data["volume_A3"].append(float(np.linalg.det(cell)))
-    if records:
-        data["partitions"] = records
-    data["evaluations"] = calls
-    b = QVFArchiveBuilder()
-    series(b, symbols, np.asarray(positions), data, pbc=pbc)
-    if any(pbc):
-        b.add_binary("trajectory", "trajectory", "lattice", np.array(cells))
-    attach(b, data)
-    b.add_binary("cp2k_results", "x_cp2k.analysis", "x_velocities_A_fs", np.array(velocities))
-    b.add_binary("cp2k_results", "x_cp2k.analysis", "x_forces_Ha_bohr", np.array(forces) * BOHR)
-    save(
-        b,
-        data,
-        symbols,
-        positions[0],
-        cells[0].tolist(),
-        pbc,
-        dest / "trajectory.qvf",
-        attached=True,
-    )
-    return data
+        for i in range(start, steps + 1):
+            if i:
+                v += 0.5 * dt * f / mass
+                before = cell
+                cell = cells[i] if len(cells) > 1 else cells[0]
+                x = (x + dt * v) @ np.linalg.solve(before, cell)
+                project(x, v, masses, bonds, cell, pbc)
+            records.clear()
+            e, f = evaluate(x)
+            if i:
+                v += 0.5 * dt * f / mass
+                project(x, v, masses, bonds, cell, pbc)
+            history.append(
+                i,
+                i * dt,
+                e,
+                float(0.5 * np.sum(mass * v * v)),
+                x,
+                v,
+                f,
+                cell,
+                records[-1] if records else [],
+                calls,
+            )
+        return history.publish(
+            dest / "trajectory.qvf",
+            symbols,
+            pbc,
+            {"method": mode, "run_type": "MD", "constraints": len(bonds), "evaluations": calls},
+        )

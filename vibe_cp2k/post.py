@@ -6,7 +6,7 @@ from .edit import parse, select
 from .electronic import calculate
 from .excitations import excited
 from .generator import build
-from .quickstep import section
+from .quickstep import section, token
 
 
 def mesh(key, value):
@@ -46,7 +46,7 @@ def run(mode, xyz, cfg, opts, dest, plan, charge, mult):
     sub = select(fe, "SUBSYS")
     for item in sub.children if theory != "RI-RPA" else []:
         if getattr(item, "name", "") == "KIND":
-            item.children.append("BASIS_SET RI_AUX RI_DZVP-GTH")
+            item.children.append("BASIS_SET RI_AUX " + token(cfg.get("aux_basis", "RI_DZVP-GTH")))
     if not any(isinstance(c, str) and "HFX_BASIS" in c for c in dft.children):
         dft.children.append("BASIS_SET_FILE_NAME HFX_BASIS")
     poles = int(cfg["poles"])
@@ -161,6 +161,21 @@ def summarize(mode, theory, log):
         data["excitation_eV"] = [s["energy_eV"] for s in states]
         if all("exciton" in s for s in states):
             data["exciton_size_A"] = [s["exciton"]["size_A"] for s in states]
+        if states and all("printed_components" in state for state in states):
+            for channel in ("X", "Y"):
+                for spin in ("alpha", "beta", "restricted"):
+                    rows = [
+                        [
+                            c
+                            for c in state["printed_components"]
+                            if c["channel"] == channel and c["spin"] == spin
+                        ]
+                        for state in states
+                    ]
+                    if any(rows):
+                        data[f"printed_{spin}_{channel}_norm2"] = [
+                            sum(c["magnitude"] ** 2 for c in row) for row in rows
+                        ]
         if data.get("bse_spin") == "UKS":
             data["notice"] = "This CP2K version skips open-shell descriptors and NTOs"
     elif theory == "G0W0":

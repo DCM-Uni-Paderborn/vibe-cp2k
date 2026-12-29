@@ -110,8 +110,7 @@ conditions and model choices before starting longer runs.
 An opt-in adapter uses the SIRIUS 7.12 C API in a dynamically linked CP2K
 process. It collects the converged band energies and occupations at all
 computed k points, the electron density and, for noncollinear calculations,
-three magnetization grids. It is intended for one ground-state calculation
-per working directory. Choose **Plane waves and FFT grids** to obtain `sirius.pw` as well.
+three magnetization grids. Use a fresh directory for each calculation. Choose **Plane waves and FFT grids** to obtain `sirius.pw` as well.
 Recompile this release's adapter first. The launcher enables coefficient
 export per job. The extra file holds the full sampled k mesh, including
 unoccupied bands. Its main storage cost in bytes is 16 times the number of
@@ -142,3 +141,13 @@ Select **All bands and FFT grids** with **ENERGY** or **ENERGY_FORCE**.
 Keep `sirius.fields` with the job. The importer checks grid shape, weights,
 occupations and integrated charge. The sampled log-based analysis remains
 available without this adapter.
+
+For direct **MD** select **Plane waves and FFT grids**, a full mesh and
+position and cell output at every step. Rebuild the adapter from 0.33.0.
+The launcher adds `VIBE_SIRIUS_MD=1` for this run. Keep the numbered
+`sirius-*.fields` and `sirius-*.pw` files, the CP2K output, the cell
+and XYZ histories and `sirius.txt` together. The converter pairs one
+converged electronic state per frame, checks the step and time, and
+builds the linked trajectory after CP2K exits. Missing frames fail the
+import. For other builds or selected snapshots use `--pw-series`.
+Check disk space for the raw files, temporary frames and final archive.

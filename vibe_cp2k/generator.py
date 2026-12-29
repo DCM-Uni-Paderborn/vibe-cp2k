@@ -153,7 +153,7 @@ def geometry(structure, o):
     return signs, xyz, cell, axes, note
 
 
-def electronic(o, symbols, axes, charge, mult):
+def electronic(o, symbols, axes, charge, mult, cell=None):
     soc = o.soc != "Off"
     if soc:
         if (
@@ -278,7 +278,7 @@ def electronic(o, symbols, axes, charge, mult):
         if not 8 <= int(o.of_grid) <= 256 or o.printing not in ("MEDIUM", "HIGH", "DEBUG"):
             raise ValueError("Choose 8..256 grid points and MEDIUM or higher output")
         common.append(f"# VIBE_CP2K OF_GRID {int(o.of_grid)}")
-    if o.electronic == "OFGPW" and o.of_functional == "TF + Dirac exchange":
+    if o.electronic == "OFGPW" and o.of_functional != "Custom":
         if (
             o.xc_block
             or o.correlation != "None"
@@ -289,7 +289,12 @@ def electronic(o, symbols, axes, charge, mult):
             raise ValueError(
                 "Choose only one orbital-free functional, restricted spin and no orbital correlation"
             )
-        o.xc_block = section("XC_FUNCTIONAL", section("LDA_K_TF"), section("LDA_X"))
+        kin, xc = {
+            "TF + Dirac exchange": ("LDA_K_TF", "LDA_X"),
+            "TFvW + Dirac exchange": ("GGA_K_TFVW", "LDA_X"),
+            "APBE + PBE": ("GGA_K_APBE", "PBE"),
+        }[o.of_functional]
+        o.xc_block = section("XC_FUNCTIONAL", section(kin), section(xc))
     if o.xc == "SKALA":
         from .model_store import resolve
 
@@ -320,8 +325,33 @@ def electronic(o, symbols, axes, charge, mult):
             "OFGPW is experimental. Supply an explicit Custom XC block including the kinetic functional, and appropriate local potentials."
         )
     if o.xc in ("PBE0", "B3LYP") and axes != "NONE":
-        raise ValueError(
-            "For periodic hybrids specify an explicit exchange interaction in Custom XC"
+        if (
+            axes != "XYZ"
+            or o.kmesh
+            or o.method != "Quickstep"
+            or o.active != "Off"
+            or o.correlation != "None"
+            or cell is None
+        ):
+            raise ValueError(
+                "Use periodic Γ-point Quickstep or specify the exchange interaction in Custom XC"
+            )
+        height = float(1 / np.max(np.linalg.norm(np.linalg.inv(cell), axis=0)))
+        radius = float(o.hfx_cutoff) if o.hfx_cutoff else 0.49 * height
+        if not 0 < radius < height / 2 or o.hfx_screen >= 1:
+            raise ValueError(
+                "Use an exchange radius below half the smallest cell height and screening below 1"
+            )
+        functional += "\n" + section(
+            "HF",
+            "FRACTION " + ("0.25" if o.xc == "PBE0" else "0.20"),
+            section("SCREENING", f"EPS_SCHWARZ {o.hfx_screen:.12g}"),
+            section(
+                "INTERACTION_POTENTIAL",
+                "POTENTIAL_TYPE TRUNCATED",
+                f"CUTOFF_RADIUS [angstrom] {radius:.14g}",
+                "T_C_G_DATA t_c_g.dat",
+            ),
         )
     if o.xc == "Custom XC" and not o.xc_block:
         raise ValueError("Supply the contents of &XC")
@@ -834,6 +864,56 @@ def global_block(o):
     )
 
 
+SHOCK = {"MSST", "MSST_DAMPED"}
+CELL_DYNAMICS = SHOCK | {"NPT_I", "NPT_F", "NPE_F", "NPE_I", "NPT_IA"}
+
+
+def bath(o):
+    if o.ensemble == "LANGEVIN":
+        return section("LANGEVIN", f"GAMMA {o.md_gamma:g}")
+    if o.ensemble == "REFTRAJ":
+        if not re.fullmatch(r"[a-zA-Z0-9_./ -]+", o.reftraj):
+            raise ValueError("Check trajectory path")
+        return section(
+            "REFTRAJ",
+            "TRAJ_FILE_NAME " + quoted(o.reftraj),
+            "EVAL " + o.ref_eval,
+            f"LAST_SNAPSHOT {o.steps}",
+        )
+    if o.ensemble in SHOCK:
+        return section(
+            "MSST",
+            f"VSHOCK {o.shock_speed:g}",
+            f"CMASS {o.shock_mass:g}",
+            f"PRESSURE [bar] {o.pressure:g}",
+            f"GAMMA {o.md_gamma:g}" if o.ensemble == "MSST_DAMPED" else "",
+        )
+    if o.ensemble not in {"NVT", "NVT_ADIABATIC", "NPT_I", "NPT_F", "NPT_IA"}:
+        return ""
+    t = o.thermostat
+    args = [f"TIMECON [fs] {o.tau:g}"]
+    if t == "GLE":
+        a = np.array([row.split() for row in o.gle_matrix.splitlines() if row.strip()], float)
+        if (
+            a.ndim != 2
+            or len(a) != a.shape[1]
+            or not np.isfinite(a).all()
+            or min(np.linalg.eigvalsh(a + a.T)) <= 0
+        ):
+            raise ValueError(
+                "GLE requires a square drift matrix with positive definite symmetric part"
+            )
+        args = [f"NDIM {len(a)}", *("A_LIST " + " ".join(map(str, row)) for row in a)]
+    elif t == "AD_LANGEVIN":
+        args = [f"TIMECON_NH [fs] {o.tau:g}", f"TIMECON_LANGEVIN [fs] {o.tau:g}"]
+    return section(
+        "THERMOSTAT",
+        "TYPE " + t,
+        "REGION " + ("MASSIVE" if t == "GLE" else o.thermo_region),
+        section(t, *args),
+    )
+
+
 def motion(o, ranks, locked, axes, blocks):
     parts = list(blocks)
     if o.kick != "Off":
@@ -849,16 +929,20 @@ def motion(o, ranks, locked, axes, blocks):
             section(o.run, "OPTIMIZER " + o.optimizer, "MAX_ITER " + str(o.iterations), load)
         )
     if o.run == "MD":
-        thermo = ""
-        pressure = ""
-        if o.ensemble != "NVE":
-            thermo = section(
-                "THERMOSTAT",
-                "TYPE " + o.thermostat,
-                section(o.thermostat, f"TIMECON [fs] {o.tau:g}"),
+        thermo = bath(o)
+        pressure = section("BAROSTAT") if o.ensemble in SHOCK else ""
+        if o.ensemble.startswith(("NPT", "NPE")):
+            baro = ""
+            if o.ensemble.startswith("NPT"):
+                if o.cell_thermostat == "SAME_AS_PARTICLE" and o.thermostat not in ("NOSE", "CSVR"):
+                    raise ValueError("Select an explicit CSVR or NOSE cell thermostat")
+                baro = section("THERMOSTAT", "TYPE " + o.cell_thermostat)
+            pressure = section(
+                "BAROSTAT",
+                f"PRESSURE [bar] {o.pressure:g}",
+                f"TIMECON [fs] {o.barostat_tau:g}",
+                baro,
             )
-        if o.ensemble.startswith("NPT"):
-            pressure = section("BAROSTAT", f"PRESSURE [bar] {o.pressure:g}")
         parts.append(
             section(
                 "MD",
@@ -914,9 +998,7 @@ def motion(o, ranks, locked, axes, blocks):
                     o.stress in ("ANALYTICAL", "NUMERICAL")
                     or (
                         o.stress == "Auto"
-                        and (
-                            o.run == "CELL_OPT" or (o.run == "MD" and o.ensemble.startswith("NPT"))
-                        )
+                        and (o.run == "CELL_OPT" or (o.run == "MD" and o.ensemble in CELL_DYNAMICS))
                     )
                 )
                 else "",
@@ -1049,7 +1131,7 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
         return apply(note + text + "\n", o.xml_settings)
     if axes not in {"XYZ", "NONE"} and o.method == "QMMM":
         raise ValueError("Partial periodicity in QMMM requires a custom template")
-    stress = o.run == "CELL_OPT" or (o.run == "MD" and o.ensemble.startswith("NPT"))
+    stress = o.run == "CELL_OPT" or (o.run == "MD" and o.ensemble in CELL_DYNAMICS)
     if stress and axes != "XYZ":
         raise ValueError("Cell optimization or NPT requires three periodic axes")
     if (
@@ -1100,6 +1182,7 @@ def _build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_refere
             "NONE" if qm else axes,
             o.qm_charge if qm else integer(charge),
             o.qm_mult if qm else integer(mult),
+            cell,
         )
     if o.method in ("FIST", "QMMM"):
         mm, top, types = prepared or classical(o, signs, xyz, cell, axes, qm, integer(charge))

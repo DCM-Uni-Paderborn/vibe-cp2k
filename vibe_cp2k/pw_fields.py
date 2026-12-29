@@ -26,7 +26,7 @@ def adapter():
     return None
 
 
-def command(cmd, *, waves=False):
+def command(cmd, *, waves=False, md=False):
     """Enable only for the selected SIRIUS executable, individually on each MPI rank."""
     from .runtime import sirius_engine
 
@@ -46,7 +46,15 @@ def command(cmd, *, waves=False):
         raise ValueError(f"Existing {key} conflicts with the SIRIUS adapter")
     if waves and os.path.lexists("sirius.pw"):
         raise ValueError("Choose a fresh directory for SIRIUS coefficients")
-    return ["/usr/bin/env", f"{key}={path}", *(["VIBE_SIRIUS_PW=1"] if waves else []), *cmd]
+    if md and any(Path.cwd().glob("sirius-*.fields")):
+        raise ValueError("Choose a fresh SIRIUS MD folder")
+    return [
+        "/usr/bin/env",
+        f"{key}={path}",
+        *(["VIBE_SIRIUS_MD=1"] if md else []),
+        *(["VIBE_SIRIUS_PW=1"] if waves else []),
+        *cmd,
+    ]
 
 
 def read(folder):

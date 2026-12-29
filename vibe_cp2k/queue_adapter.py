@@ -87,6 +87,11 @@ def collect(inp, log, *, density=False):
     if done != 1 or failed:
         return
     project = project or "calculation"
+    if run == "MD" and "# VIBE_CP2K SIRIUS_FIELDS PW" in body:
+        from .pw_series import direct
+
+        direct(log, project)
+        return
     if run is None and re.search(r"(?im)^\s*RUN_TYPE\s+TMC\b", body):
         run = "TMC"
     if re.fullmatch(r"vsk_[0-9a-f]{32}", project) and any(folder.glob("*_cp2k_pbe_*.inp")):

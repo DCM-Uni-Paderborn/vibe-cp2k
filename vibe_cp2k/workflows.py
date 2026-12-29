@@ -22,7 +22,7 @@ SYSTEM = "charge multiplicity"
 SERIES = f"settings {SYSTEM} {PARALLEL}"
 CATEGORIES = {
     "Calculations": {
-        "experiment": f"{SYSTEM} {PARALLEL} o",
+        "experiment": f"{SYSTEM} {PARALLEL} target memory_mb minutes resume o",
         "series": "target mpi omp memory_mb minutes parallel prepare_only o",
         "generate": "settings charge multiplicity mpi",
         "check": "i",
@@ -37,7 +37,8 @@ CATEGORIES = {
         "verify_job": "",
     },
     "Sampling & dynamics": {
-        "free_energy": "",
+        "free_energy": "o",
+        "report_qvf": "report_xyz o",
         "hills": "",
         "md_audit": "equilibrate_fs minimum_ps",
         "analyze": "settings",
@@ -86,6 +87,7 @@ CATEGORIES = {
 }
 LABELS = {
     "experiment": "Scientific workflows",
+    "report_qvf": "Report to QVF",
     "series": "Calculation series",
     "pw_series": "SIRIUS · electronic trajectory",
     "memory_mb": "Memory (MB per job or per allocated node)",
@@ -116,6 +118,8 @@ LABELS = {
 }
 OUTPUTS = {
     "experiment": "results",
+    "free_energy": "free-energy.qvf",
+    "report_qvf": "results.qvf",
     "series": "cases",
     "pw_series": "electronic",
     "archive_job": "archive",
@@ -141,7 +145,7 @@ PLAIN = {
     "describe": {0},
     "space_plan": {0, 1},
 }
-PATHS = {"i", "o", "basis_file", "moments", "settings", "ligand"}
+PATHS = {"i", "o", "basis_file", "moments", "settings", "ligand", "report_xyz"}
 
 
 def cards():
@@ -277,6 +281,16 @@ class Session:
             if p.is_file():
                 yield p.name
             elif p.is_dir():
+                if self.active == "experiment":
+                    for step in sorted(p.iterdir()):
+                        if (
+                            step.is_dir()
+                            and not step.is_symlink()
+                            and (step / "checkpoint.json").is_file()
+                        ):
+                            for q in sorted(step.glob("*.qvf")):
+                                if q.is_file() and not q.is_symlink():
+                                    yield str(q.relative_to(self.folder))
                 for q in sorted(p.glob("*.qvf")):
                     if q.is_file() and not q.is_symlink():
                         yield str(q.relative_to(self.folder))

@@ -160,3 +160,114 @@ def replay(trajectory, dest, plan, settings, frames=None, charge=0, mult=1):
             if "times" in b:
                 times.append(float(b["times"][0]))
     return combine(paths, steps, dest / "trajectory.qvf", times or None)
+
+
+def fermi_levels(path):
+    from .pw_spectra import EV
+
+    pending = False
+    with path.open(errors="replace") as stream:
+        for line in stream:
+            if line.startswith("[find] converged after "):
+                if pending:
+                    raise ValueError("Missing SIRIUS Fermi level")
+                pending = True
+            elif pending and line.startswith("[find] Efermi"):
+                pending = False
+                yield float(line.split()[-1]) * EV
+    if pending:
+        raise ValueError("Incomplete SIRIUS SCF summary")
+
+
+def direct(log, project):
+    """Match one converged SIRIUS callback to each printed MD step."""
+    import tempfile
+
+    from vibeviewer.qvf_writer import QVFArchiveBuilder, structure_payload
+
+    from .core import SYMBOL_TO_Z
+    from .observables import attach as report
+    from .plane_waves import attach
+    from .pw_fields import read, volumes
+    from .pw_spectra import EV
+    from .xmol import _xyz_frames, cells
+
+    folder = log.parent
+    target = log.with_suffix(".qvf")
+    if target.exists():
+        return target
+    xyz = _xyz_frames(folder / f"{project}-pos-1.xyz")
+    lattice = cells(folder / f"{project}-1.cell")
+    paths, steps, times = [], [], []
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        for i, (snapshot, cell, fermi) in enumerate(
+            zip(xyz, lattice, fermi_levels(folder / "sirius.txt"), strict=True)
+        ):
+            step, time, energy, symbols, coords, _ = snapshot
+            if (
+                step != cell[0]
+                or time is None
+                or abs(time - cell[1]) > 5.0e-4
+                or (steps and step != steps[-1] + 1)
+                or not np.isfinite(fermi)
+            ):
+                raise ValueError("Expected synchronous SIRIUS positions and cells at every MD step")
+            work = Path(tmp) / str(i)
+            work.mkdir()
+            for suffix in ["fields", "pw"]:
+                path = folder / f"sirius-{i:08d}.{suffix}"
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError(
+                        "Missing MD frame. Update the SIRIUS adapter and print every step."
+                    )
+                (work / f"sirius.{suffix}").hardlink_to(path)
+            full = read(work)
+            _, k, e, f, grids = full
+            nel = float(k[:, 3] @ f.sum(axis=1))
+            b = QVFArchiveBuilder()
+            atoms = [
+                {"symbol": s, "atomic_number": SYMBOL_TO_Z[s], "position": r.tolist()}
+                for s, r in zip(symbols, coords, strict=True)
+            ]
+            b.add_json(
+                "structure",
+                "structure",
+                "structure",
+                structure_payload(atoms, [True] * 3, cell[2].tolist()),
+            )
+            b.add_json(
+                "bands",
+                "bands",
+                "kpath",
+                {
+                    "kpoints": k[:, :3].tolist(),
+                    "n_spin": 1,
+                    "n_kpoints": len(k),
+                    "n_bands": e.shape[1],
+                    "spinor": len(grids) > 1,
+                    "fermi": fermi,
+                },
+                section_extra={"structure_ref": "structure", "label": "SIRIUS · SCF mesh"},
+            )
+            b.add_binary("bands", "bands", "eigenvalues", e[None] * EV, "float64")
+            b.add_binary("bands", "bands", "occupations", f[None], "float64")
+            report(
+                b,
+                {
+                    "method": "SIRIUS",
+                    "step": step,
+                    "time_fs": time,
+                    "total_Ha": energy,
+                    "fermi_eV": fermi,
+                    "fft_integrals": volumes(b, grids, nel),
+                    **attach(b, work, full),
+                },
+            )
+            path = work / "snapshot.qvf"
+            b.write(path)
+            steps.append(step)
+            times.append(time)
+            paths.append(path)
+        if any(len(list(folder.glob(f"sirius-*.{key}"))) != len(steps) for key in ["fields", "pw"]):
+            raise ValueError("SIRIUS frame count differs from MD output")
+        return combine(paths, steps, target, times)

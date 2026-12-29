@@ -68,9 +68,39 @@ def optics(cfg):
     )
 
 
+def contacts(xyz, size=0):
+    """Propose seven ordered z regions only for matching translated contacts."""
+    import json
+
+    atoms = xyz.atoms
+    n = len(atoms)
+    width = int(size) or n // 7
+    if width < 1 or 6 * width >= n or (not size and n % 7):
+        raise ValueError("Set the number of atoms per contact layer or specify seven regions")
+    order = sorted(range(n), key=lambda j: tuple(atoms[j].position[::-1]))
+    groups = [
+        list(map(int, part))
+        for part in np.split(
+            order, [width, 2 * width, 3 * width, n - 3 * width, n - 2 * width, n - width]
+        )
+    ]
+    for a, b in [(0, 1), (5, 6)]:
+        displacements = []
+        for i, j in zip(groups[a], groups[b], strict=True):
+            if atoms[i].symbol != atoms[j].symbol:
+                raise ValueError("Automatic contact elements differ")
+            displacements.append(atoms[j].position - atoms[i].position)
+        if displacements[0][2] <= 0 or not np.allclose(
+            displacements, displacements[0], rtol=0, atol=1.0e-5
+        ):
+            raise ValueError("Check translated contact layers along z")
+    return json.dumps([[i + 1 for i in group] for group in groups])
+
+
 def sweep(cfg, xyz, opts, plan, charge, mult):
     from .run_results import transport
 
+    layers = cfg["transport_layers"] or contacts(xyz, cfg.get("layer_size", 0))
     biases = list(map(float, cfg["biases"].split()))
     if len(biases) < 2 or not np.isfinite(biases).all() or np.any(np.diff(biases) <= 0):
         raise ValueError("Enter strictly increasing biases")
@@ -79,7 +109,7 @@ def sweep(cfg, xyz, opts, plan, charge, mult):
         values = opts | {
             "run": "NEGF",
             "transport_bias": str(bias),
-            "transport_layers": cfg["transport_layers"],
+            "transport_layers": layers,
         }
         folder = Path(f"bias-{i}")
         folder.mkdir()
@@ -93,10 +123,28 @@ def sweep(cfg, xyz, opts, plan, charge, mult):
         "current_A": current,
         "differential_S": np.gradient(current, biases).tolist(),
         "contacts": curves,
+        "transport_layers": layers,
     }
 
 
 def run(mode, xyz, cfg, opts, dest, plan, charge, mult):
+    if mode in ("XAS", "RIXS") and cfg.get("sites"):
+        sites = list(map(int, cfg["sites"].split()))
+        if (
+            not sites
+            or len(sites) != len(set(sites))
+            or min(sites) < 1
+            or max(sites) > len(xyz.atoms)
+        ):
+            raise ValueError("Check core atom indices")
+        spectra = []
+        for site in sites:
+            sub = dest / f"site-{site}"
+            sub.mkdir()
+            spectra.append(
+                run(mode, xyz, cfg | {"site": site, "sites": ""}, opts, sub, plan, charge, mult)
+            )
+        return {"method": mode, "sites": sites, "spectra": spectra}
     opts = opts | {"method": "Quickstep", "run": "ENERGY", "wavefunction": "Off"}
     if mode in ("XAS", "RIXS"):
         opts.update(
@@ -161,7 +209,7 @@ def run(mode, xyz, cfg, opts, dest, plan, charge, mult):
     parent.children.extend(parse(raw).children)
     with chdir(dest):
         log = calculate("\n".join(tree.lines()) + "\n", plan)
-        return collect(mode, log)
+        return collect(mode, log, cfg)
 
 
 def numeric(lines, count):
@@ -177,7 +225,17 @@ def numeric(lines, count):
     return np.array(rows)
 
 
-def collect(mode, log):
+def projection(text):
+    if not text.strip():
+        return np.eye(3) / np.sqrt(3)
+    v = np.array(text.split(), float)
+    if v.shape != (3,) or not np.isfinite(v).all() or np.linalg.norm(v) == 0:
+        raise ValueError("Use a nonzero linear polarization vector")
+    return v[None, :] / np.linalg.norm(v)
+
+
+def collect(mode, log, cfg=None):
+    cfg = cfg or {}
     result = {"method": mode}
     if mode in ("XAS", "RIXS"):
         table = numeric(Path("calculation.spectrum").read_text().splitlines(), 3)
@@ -194,20 +252,32 @@ def collect(mode, log):
             ):
                 raise ValueError("RIXS states are inconsistent")
             # Sum amplitudes over all core states before squaring. Cartesian polarization average.
+            width = float(cfg.get("halfwidth", 0.15))
+            if not 0 < width < np.inf:
+                raise ValueError("Choose positive core half-width")
             e = inc[:, 0]
             frequency = np.linspace(e.min() - 1, e.max() + 1, 401)
             amplitude = np.einsum(
                 "ic,ifd,wi->wfcd",
                 inc[:, 1:4],
                 matrix[:, :, 2:5],
-                1 / (frequency[:, None] - e + 0.15j),
+                1 / (frequency[:, None] - e + 1j * width),
+                optimize=True,
+            )
+            amplitude = np.einsum(
+                "wfcd,pc,qd->wfpq",
+                amplitude,
+                projection(cfg.get("incoming", "")),
+                projection(cfg.get("outgoing", "")),
                 optimize=True,
             )
             result.update(
+                incoming=cfg.get("incoming", ""),
+                outgoing=cfg.get("outgoing", ""),
                 incident_eV=frequency.tolist(),
                 loss_eV=matrix[0, :, 1].tolist(),
-                rixs_relative=((abs(amplitude) ** 2).sum(axis=(2, 3)) / 9).tolist(),
-                core_halfwidth_eV=0.15,
+                rixs_relative=((abs(amplitude) ** 2).sum(axis=(2, 3))).tolist(),
+                core_halfwidth_eV=width,
                 absorption_dipoles_au=inc[:, 1:4].tolist(),
                 emission_dipoles_au=matrix[:, :, 2:5].tolist(),
             )
@@ -227,6 +297,19 @@ def collect(mode, log):
             result["activity_A4_amu"]
         ):
             raise ValueError("Missing Raman intensities or mode frequencies")
+        width = float(cfg.get("width", 10)) / 2
+        if not 0 < width < np.inf:
+            raise ValueError("Choose a positive line width")
+        grid = np.linspace(0, max(100, max(result["frequency_cm1"]) + 10 * width), 2001)
+        spectrum = np.zeros_like(grid)
+        for freq, activity in zip(result["frequency_cm1"], result["activity_A4_amu"], strict=True):
+            if freq > 0:
+                spectrum += activity * width / (np.pi * ((grid - freq) ** 2 + width**2))
+        result.update(
+            raman_shift_cm1=grid.tolist(),
+            raman_activity_density=spectrum.tolist(),
+            fwhm_cm1=2 * width,
+        )
     elif mode == "Kubo":
         header = next((x for x in log.splitlines() if "mu[Ha]" in x and "sigma_iso[" in x), None)
         if not header:

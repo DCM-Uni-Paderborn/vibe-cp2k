@@ -1,5 +1,5 @@
 /* Optional in-process scientific output for CP2K with SIRIUS 7.12.
- * Use only for a single PW_DFT calculation in a fresh job directory. */
+ * Use only for one PW_DFT run in a fresh job directory. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <limits.h>
@@ -12,6 +12,15 @@
 
 static void *context, *kset;
 static int mesh[3];
+static unsigned long frame;
+static FILE *output(const char *suffix) {
+  char name[96];
+  if (getenv("VIBE_SIRIUS_MD"))
+    snprintf(name, sizeof(name), "sirius-%08lu.%s", frame, suffix);
+  else
+    snprintf(name, sizeof(name), "sirius.%s", suffix);
+  return fopen(name, "wbx");
+}
 
 /* SIRIUS redistributes to band group zero. Gather each full G list on its
  * first rank and request no coefficients on the other band ranks. */
@@ -29,7 +38,7 @@ static void wavefunctions(int nk, int nb, int md, int rank, bool gamma) {
   double *all = malloc(9 * m * sizeof(double));
   double complex *coeff =
       malloc((rank == 0 ? m * ns * nb : 1) * sizeof(*coeff));
-  FILE *fp = rank == 0 ? fopen("sirius.pw", "wbx") : NULL;
+  FILE *fp = rank == 0 ? output("pw") : NULL;
   int ok = indices && all && coeff && (rank || fp);
   MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
   int32_t header[] = {7122, nk, nb, ns, gamma};
@@ -95,7 +104,7 @@ static void write_fields(void *const *gs) {
     free(buf);
     return;
   }
-  FILE *f = rank == 0 ? fopen("sirius.fields", "wbx") : NULL;
+  FILE *f = rank == 0 ? output("fields") : NULL;
   int32_t header[] = {712,     nb,      nk,      md,      mesh[0],
                       mesh[1], mesh[2], size[0], size[1], size[2]};
   if (f)
@@ -128,8 +137,9 @@ static void write_fields(void *const *gs) {
   free(buf);
 }
 
-/* Retain the handles only until the converged ground-state callback returns.
- * The calling program owns them. Every MPI rank participates in the FFT. */
+/* For MD, refresh the handles on each new grid and sample every converged
+ * state. The calling program owns them. Every MPI rank participates in the FFT.
+ */
 #ifdef __APPLE__
 #define PROFILE(name) static void profile_##name
 #define CALL(name) name
@@ -165,6 +175,9 @@ PROFILE(sirius_find_ground_state)(void *const *gs, const double *dt,
                                  error);
   if (context && kset && ok && *ok && (!error || !*error))
     write_fields(gs);
-  context = kset = NULL;
+  if (getenv("VIBE_SIRIUS_MD"))
+    ++frame;
+  else
+    context = kset = NULL;
 }
 REGISTER(sirius_find_ground_state);

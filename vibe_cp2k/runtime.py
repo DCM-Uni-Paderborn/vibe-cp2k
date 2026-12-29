@@ -333,7 +333,11 @@ class Plan:
         from . import pw_fields
 
         if pw_fields.DIRECTIVE in text:
-            cmd = pw_fields.command(cmd, waves=pw_fields.DIRECTIVE + " PW" in text)
+            cmd = pw_fields.command(
+                cmd,
+                waves=pw_fields.DIRECTIVE + " PW" in text,
+                md=bool(re.search(r"(?im)^\s*RUN_TYPE\s+MD\b", text)),
+            )
         if mode := layout(text):
             cmd = [
                 sys.executable,
@@ -809,6 +813,12 @@ def arguments():
         metavar="OUTPUT",
         help="Apply converged MTLR output to -i and print the fitted input",
     )
+    action.add_argument(
+        "--report-qvf", type=Path, metavar="JSON", help="Archive a numerical report in QVF"
+    )
+    parser.add_argument(
+        "--report-xyz", type=Path, metavar="XYZ", help="Optional geometry for --report-qvf"
+    )
     action.add_argument("--free-energy", type=Path, metavar="JSON")
     action.add_argument("--embed-optimize", type=Path, metavar="XYZ")
     action.add_argument(
@@ -829,6 +839,9 @@ def arguments():
         type=Path,
         metavar="JSON",
         help="Generate independent cases, scan settings and run locally or submit to an installed site queue",
+    )
+    parser.add_argument(
+        "--resume", action="store_true", help="Verify completed workflow steps and continue"
     )
     parser.add_argument("--target", default="Local", help="Installed queue profile or Local")
     parser.add_argument("--minutes", default=60, type=int)
@@ -857,6 +870,13 @@ def main():
     if args.ligand and not args.parameterize:
         parser.error("--ligand requires --parameterize host.pdb")
     try:
+        if args.report_qvf:
+            from .workflow_results import export_json
+
+            if args.o == "calculation.out":
+                raise ValueError("Choose a QVF output with -o")
+            print(export_json(args.report_qvf, args.o, args.report_xyz))
+            return
         if args.series:
             import json
 
@@ -893,7 +913,15 @@ def main():
 
             from .sampling import evaluate
 
-            print(json.dumps(evaluate(args.free_energy), allow_nan=False))
+            result = evaluate(args.free_energy)
+            if args.o and args.o != "calculation.out":
+                from .qvf_output import digest, write
+
+                write(
+                    args.o,
+                    dict(result, protocol="Free energy", input_sha256=digest(args.free_energy)),
+                )
+            print(json.dumps(result, allow_nan=False))
             return
         if args.embed_optimize:
             import json
@@ -918,7 +946,7 @@ def main():
         if args.experiment:
             import json
 
-            from .experiments import run
+            from .pipeline import execute as run
 
             if not args.o:
                 raise ValueError("Choose a new experiment directory")
@@ -927,9 +955,11 @@ def main():
                     run(
                         args.experiment,
                         args.o,
-                        Plan(args.mpi, args.omp),
+                        Plan(args.mpi, args.omp, args.memory_mb, args.minutes),
                         args.charge,
                         args.multiplicity,
+                        args.target,
+                        args.resume,
                     ),
                     allow_nan=False,
                 )

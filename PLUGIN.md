@@ -6,7 +6,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.32.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.33.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -561,7 +561,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.32.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.33.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -1442,3 +1442,109 @@ An independent SCF replay cannot recover a lost time-dependent phase.
   unrestricted descriptors. For active spaces, **Native SCI** and
   **PySCF SCI** use CP2K's `client-sci.py` with different backends.
   Configure `CP2K_ACTIVE_SPACE_TOOLS` and `CP2K_SOLVER_PYTHON`.
+
+## Write QVF from CP2K
+
+Use Python 3.12 or later. These commands do not change the supplied deck.
+
+```sh
+vibe-cp2k-qvf calculation.out -o single.qvf
+vibe-cp2k-qvf sample.inp --engine /path/to/cp2k.psmp -o sample.qvf
+```
+
+On a compute node without a package installation, run
+`python -IS vibe_cp2k/qvf_output.py calculation.out -o single.qvf`
+from the source tree. The standalone file only imports standard library
+modules. For a new calculation run in a clean input folder. Choose new
+output names beside the input. CP2K writes other files for its project.
+
+The log route reads one completed Quickstep ENERGY or ENERGY_FORCE
+calculation with MEDIUM print level, printed coordinates, cell and total
+energy. For ENERGY_FORCE request FORCE_EVAL / PRINT / FORCES in the log.
+Printed coordinates and cell vectors have limited precision. Standard
+sections hold the geometry and gradient (minus the printed force).
+The archive stores the total energy in hartree and a log digest.
+Input wavefunctions cannot be recovered from this table.
+
+To request orbitals and the AO density matrix from an existing CP2K
+build advertising `qvf` in its build flags, use a single inline DFT
+input without preprocessor directives or an existing QVF section.
+
+```sh
+vibe-cp2k-qvf sample.inp --engine /path/to/compatible/cp2k.psmp --native -o orbitals.qvf
+```
+
+This optional mode activates DFT / PRINT / QVF in a temporary input.
+It requires a compatible CP2K writer. For standard CP2K builds use the
+portable orbital workflow in the main plugin with the matching basis,
+output and WFN or MO data. Neither CP2K nor its data files ship here.
+
+## Ordered workflows
+
+Open **Scientific workflows** in the desktop panel. Choose **Saved JSON**
+to run an ordered plan. Files are relative to the plan. Each step has a
+unique ID and can use files from previously declared dependencies.
+
+```json
+{
+  "steps": [
+    {"id":"saddle","protocol":"Transition state",
+     "values":{"xyz":"start.xyz","check":"Vibrational analysis"}},
+    {"id":"probe","needs":["saddle"],"protocol":"Automatic convergence",
+     "values":{"xyz":"@saddle/candidate.xyz","observable":"Forces",
+               "values":"200\n300\n400","tolerance":0.0001,"extend":2}}
+  ]
+}
+```
+
+```sh
+vibe-cp2k --experiment plan.json -o study --mpi 1 --omp 2
+vibe-cp2k --experiment plan.json -o study --mpi 1 --omp 2 --resume
+vibe-cp2k --report-qvf previous.json --report-xyz start.xyz -o report.qvf
+```
+
+Run only trusted local plans. Use an installed site adapter that provides
+`vibe_cp2k_site.experiment` for other targets. The site supplies its
+scheduler, partner programs and file transfers. In the desktop form,
+select the same saved plan and existing output directory to resume.
+Completed steps are verified against their inputs and result hashes.
+Failed attempts are kept separately when rerunning a step. Coupled MD
+uses the last committed integration step in `steps.sqlite`. It keeps
+coordinates, velocities, forces, cell, energies and adaptive partitions
+on disk. For more than 256 frames the JSON return value is a summary.
+The trajectory QVF contains the full columns. The directory of underlying
+CP2K calls grows with the run. EMBED uses central finite differences.
+Supply consistent QM minus MM reference energies for switching groups.
+
+Open `results.qvf` or `trajectory.qvf` in the Viewer. The extension
+`x_cp2k.analysis` preserves the report, including nested numerical tables.
+**Workflow results** shows numeric series and matrix previews. A preview
+offers the first 64 component traces per tensor. Use `--observables` for
+all entries. A report without geometry has no synthetic atoms.
+`--report-xyz` attaches a molecular XYZ geometry with no periodic cell.
+
+Check the exchange radius for periodic PBE0 and B3LYP. The default is
+0.49 times the smallest cell height. Use a smaller radius when the cell
+can contract. Truncation and ADMM both require convergence checks. The
+preset targets fully periodic gamma-point Quickstep. OFGPW trial
+functionals require compatible local potentials. REFTRAJ needs an input
+trajectory. Adiabatic dynamics requires the corresponding physical setup.
+The XML editor exposes build-dependent keys including HYDROSTATICSHOCK,
+which can fail at runtime even when accepted by the input parser.
+
+**Adaptive umbrella** uses distance restraints in atomic units, a fixed
+cell and MBAR. It inserts midpoints at low overlap up to the configured
+budget. Check `overlap_met`, equilibration and sample independence. A
+dimer seed needs an unwrapped CP2K XYZ path with indexed energies.
+A result file alone does not establish a stationary point. Check the
+convergence flag and the number of imaginary modes. A workflow dependency
+checks execution and file integrity, not the physical acceptance criteria.
+
+RIXS sums core-state amplitudes before projecting linear polarizations.
+Separate core atoms give separate spectra. The Raman curve is Lorentzian
+activity density. Automatic NEGF grouping assumes matching contact cells
+ordered along z. Inspect layer assignments before interpreting a current.
+For unrestricted BSE, sums of squared printed magnitudes indicate only the
+reported contributions in each spin and X/Y channel. Missing phases and
+unprinted amplitudes preclude exact NTO reconstruction. Spin covariance in
+an unrestricted active space refers to paired alpha/beta slots.

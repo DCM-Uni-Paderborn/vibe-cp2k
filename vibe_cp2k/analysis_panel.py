@@ -15,6 +15,7 @@ from .dynamics import statistics
 
 MODES = [
     "History",
+    "Workflow results",
     "RDF",
     "Coordination",
     "MSD",
@@ -29,9 +30,12 @@ MODES = [
     "NEGF transmission",
     "Active pair entropy",
     "Active covariance",
+    "Active spin covariance",
     "Distance free energy",
 ]
 DEFAULTS = {
+    "datasets": [],
+    "dataset": "",
     "stream": False,
     "persist": True,
     "busy": False,
@@ -143,6 +147,13 @@ def controls(v, html, ctrl):
             density="compact",
         )
         v.VSelect(
+            label="Workflow result · field or matrix",
+            items=("cp_plot_datasets",),
+            v_model=("cp_plot_dataset",),
+            v_if="cp_plot_mode === 'Workflow results'",
+            density="compact",
+        )
+        v.VSelect(
             label="Observable",
             items=("cp_plot_choices",),
             v_model=("cp_plot_series",),
@@ -179,7 +190,7 @@ def controls(v, html, ctrl):
             density="compact",
         )
         v.VTextField(
-            v_if="cp_plot_mode === 'Active covariance' || cp_plot_mode.startsWith('MTLR') || cp_plot_mode === 'BSE transitions'",
+            v_if="cp_plot_mode === 'Active covariance' || cp_plot_mode === 'Active spin covariance' || cp_plot_mode.startsWith('MTLR') || cp_plot_mode === 'BSE transitions'",
             label="Active slot, response site or state (1-based)",
             v_model=("cp_plot_slot",),
             type="number",
@@ -336,7 +347,7 @@ def bind(viewer):
     @host.watch(viewer, "section_list", "selected_section")
     def reset(**kwargs):
         reader = getattr(viewer, "reader", None)
-        if reader is session.get("reader"):
+        if reader is session.get("reader") and reader is not None:
             return
         previous = session.get("reader")
         session.clear()
@@ -345,6 +356,19 @@ def bind(viewer):
             state.cp_plot_stream = False
         state.cp_plot_image = state.cp_plot_message = ""
         state.cp_plot_choices = []
+        state.cp_plot_datasets = []
+        if reader and getattr(reader, "has_section", lambda _: False)("cp2k_results"):
+            from .observables import read
+            from .workflow_results import datasets
+
+            session["reader"] = reader
+            data = read(reader)
+            if data.get("protocol"):
+                session["datasets"] = datasets(data)
+                state.cp_plot_datasets = list(session["datasets"])
+                if state.cp_plot_dataset not in state.cp_plot_datasets:
+                    state.cp_plot_dataset = next(iter(session["datasets"]), "")
+                state.cp_plot_mode = "Workflow results"
         if reader and getattr(reader, "has_section", lambda _: False)("trajectory"):
             try:
                 if hasattr(reader, "md_path"):
@@ -462,6 +486,14 @@ def bind(viewer):
             reset()
             reader = session.get("reader")
             mode = state.cp_plot_mode
+            if mode == "Workflow results":
+                from .workflow_results import draw
+
+                name = state.cp_plot_dataset
+                if name not in session.get("datasets", {}):
+                    raise ValueError("Open a workflow QVF and choose a numerical quantity")
+                state.cp_plot_image, state.cp_plot_message = draw(session["datasets"][name], name)
+                return
             if mode in (
                 "Optical spectrum",
                 *response.MODES,
@@ -469,6 +501,7 @@ def bind(viewer):
                 "NEGF transmission",
                 "Active pair entropy",
                 "Active covariance",
+                "Active spin covariance",
             ):
                 from .excitations import optical
                 from .observables import read as records
@@ -523,10 +556,17 @@ def bind(viewer):
                         "Oscillator strength / eV · energy (eV)",
                     )
                     state.cp_plot_message = f"Sum of printed strengths · {result['sum_f']:.5g}"
-                elif mode == "Active covariance":
-                    matrix = data.get("occupation_covariance")
+                elif mode in ("Active covariance", "Active spin covariance"):
+                    spin_cov = mode == "Active spin covariance"
+                    matrix = data.get(
+                        "slot_spin_covariance" if spin_cov else "occupation_covariance"
+                    )
                     if not matrix:
-                        raise ValueError("Open an active-space result with occupation covariance")
+                        raise ValueError(
+                            "Select an unrestricted active-space result"
+                            if spin_cov
+                            else "Open an active-space result with occupation covariance"
+                        )
                     if "step" in data:
                         matrix = matrix[int(state.trajectory_frame or 0)]
                     slot = int(state.cp_plot_slot)
@@ -535,9 +575,15 @@ def bind(viewer):
                     state.cp_plot_image = curve(
                         np.arange(1, len(matrix) + 1),
                         matrix[slot - 1],
-                        f"Cov(n{slot}, nj) · active orbital j",
+                        f"Cov(Sz{slot}, Szj) · matched slot j"
+                        if spin_cov
+                        else f"Cov(n{slot}, nj) · active orbital j",
                     )
-                    state.cp_plot_message = "Occupation covariance in the active input basis"
+                    state.cp_plot_message = (
+                        "Spin covariance in matched alpha/beta slots"
+                        if spin_cov
+                        else "Occupation covariance in the active input basis"
+                    )
                 else:
                     y = data.get("pair_entropy_nats")
                     if not y:
@@ -707,7 +753,12 @@ def bind(viewer):
 
     @host.watch(viewer, "trajectory_frame")
     def moved(**kwargs):
-        if state.cp_plot_mode in ("Active pair entropy", "Active covariance", *many_body.MODES[5:]):
+        if state.cp_plot_mode in (
+            "Active pair entropy",
+            "Active covariance",
+            "Active spin covariance",
+            *many_body.MODES[5:],
+        ):
             plot()
             return
         reader = getattr(viewer, "reader", None)
@@ -726,6 +777,7 @@ def bind(viewer):
                 "Force projection",
                 "Bead projection",
                 "History",
+                "Workflow results",
             )
         ):
             plot()

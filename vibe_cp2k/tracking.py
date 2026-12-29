@@ -198,6 +198,11 @@ class Tracker:
             current = assign(overlap, e, f, req.degeneracy)
         self.basis = basis
         self.previous = current.transform @ c
+        self.minimum_score = (
+            current.score.copy()
+            if self.assignment is None
+            else np.minimum(self.minimum_score, current.score)
+        )
         self.assignment = current
         self.uncertain |= current.uncertain
         self.energies = np.abs(current.transform) ** 2 @ e
@@ -208,6 +213,7 @@ class Tracker:
         label = " + ".join(str(i) for i in bands)
         ktext = f" · k {k + 1}" if section.kind == "wavefunction.bloch" else ""
         note = f"MO {j + 1} → {label}{ktext} · |S| {current.score[j]:.4f}"
+        note += f" · minimum |S| {self.minimum_score[j]:.4f}"
         if self.uncertain[j]:
             note += " · uncertain match"
         return Tracked(
@@ -239,6 +245,8 @@ class Tracker:
                         "ambiguous_history",
                         "energy_Eh",
                         "occupation",
+                        "minimum_overlap",
+                        "canonical_participation",
                     )
                 )
             a = self.assignment
@@ -259,5 +267,7 @@ class Tracker:
                         int(self.uncertain[i]),
                         self.energies[i],
                         self.occupations[i],
+                        self.minimum_score[i],
+                        1.0 / np.sum(np.abs(a.transform[i]) ** 4),
                     )
                 )

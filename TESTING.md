@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-0.32.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-0.33.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-0.32.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-0.33.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -272,3 +272,19 @@ it, review the project name and the release files, protect the GitHub
 environment named `pypi` and configure PyPI Trusted Publishing for the exact
 owner, repository, workflow filename and environment. Use the GitHub release
 assets of the verified version. No account credential belongs in this project.
+
+## Short workflow checks for 0.33.0
+
+Run `python -m unittest discover -s tests` in a clean wheel installation.
+The isolated log converter is tested with Python site packages disabled.
+The fixtures check force signs, refusal of partial outputs, workflow
+dependencies and tampering, journal recovery, GLE, contact assignments,
+spin covariance and convergence observables. Desktop integration uses
+the optional packages and CP2K builds described above.
+
+For a short numerical check, compare an uninterrupted two-frame coupled
+trajectory with one stopped immediately after the first checkpoint and
+resumed with identical inputs. Compare lattice, coordinates and times.
+For SIRIUS run two MD steps with full k sampling and the updated adapter.
+Validate the three-frame archive and export a tracked orbital and ELF at
+each step. These checks cover data exchange and execution at small scale.

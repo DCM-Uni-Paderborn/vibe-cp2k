@@ -11,10 +11,26 @@ FORMS = {
         BOX,
         ("axis", "Scan", ["cutoff", "rel_cutoff", "kmesh", "eps", "quadrature"], "cutoff"),
         ("values", "Ordered settings · one per line", "area", "200\n300\n400\n500"),
-        ("tolerance", "Energy tolerance · Ha", "number", 1e-5),
+        ("observable", "Converge", ["Energy", "Forces", "Stress", "Gap"], "Energy"),
+        ("tolerance", "Max. change · Ha, Ha/bohr, bar or eV", "number", 1e-5),
+        ("extend", "Additional settings if unconverged", "number", 0),
         ("stable", "Consecutive changes below tolerance", "number", 2),
     ],
+    "Adaptive umbrella": [
+        XYZ,
+        BOX,
+        ("pair", "Distance atoms · one-based", "text", "1 2"),
+        ("centers", "Ordered targets · bohr", "text", "1.3 1.5"),
+        ("spring", "Restraint K · Ha/bohr²", "number", 0.01),
+        ("steps", "Steps per window", "number", 100),
+        ("discard", "Initial steps to discard", "number", 10),
+        ("temperature", "Temperature · K", "number", 300),
+        ("overlap", "Minimum adjacent overlap", "number", 0.1),
+        ("extra", "Maximum inserted windows", "number", 2),
+        ("bins", "Histogram bins", "number", 30),
+    ],
     "Transition state": [
+        ("path", "Optional CP2K image path XYZ with energies · highest interior image", "file", ""),
         XYZ,
         BOX,
         ("steps", "Dimer iterations", "number", 5),
@@ -38,6 +54,7 @@ FORMS = {
         ("mesh", "RPA or screening mesh · Γ reference for GW", "text", "3 3 3"),
         ("sigma_mesh", "Self-energy mesh", "text", "2 2 2"),
         ("poles", "Quadrature points", "number", 8),
+        ("aux_basis", "RI auxiliary basis (GW and MP2)", "text", "RI_DZVP-GTH"),
         ("occ", "Occupied levels", "number", 1),
         ("virt", "Empty levels", "number", 1),
         ("cut", "Exchange truncation · Å (MP2)", "number", 2),
@@ -54,6 +71,7 @@ FORMS = {
         XYZ,
         BOX,
         ("site", "Core atom · index", "number", 1),
+        ("sites", "Multiple core atoms · space-separated, overrides single site", "text", ""),
         ("shell", "Shell", ["1s", "2s", "2p"], "1s"),
         ("states", "Core states", "number", 6),
         ("basis_ae", "All-electron basis", "text", "3-21G*"),
@@ -62,14 +80,19 @@ FORMS = {
         XYZ,
         BOX,
         ("site", "Core atom · index", "number", 1),
+        ("sites", "Multiple core atoms · space-separated, overrides single site", "text", ""),
         ("shell", "Shell", ["1s", "2s", "2p"], "1s"),
         ("states", "Core states", "number", 6),
         ("valence", "Valence states", "number", 2),
+        ("halfwidth", "Core half-width · eV", "number", 0.15),
+        ("incoming", "Incident linear polarization · x y z, blank for average", "text", ""),
+        ("outgoing", "Detected linear polarization · x y z, blank for average", "text", ""),
         ("basis_ae", "All-electron basis", "text", "3-21G*"),
     ],
     "Raman": [
         XYZ,
         BOX,
+        ("width", "Raman Lorentzian FWHM · cm⁻¹", "number", 10),
         ("dx", "Displacement · bohr", "number", 0.001),
         ("eps_lr", "Response threshold", "number", 1.0e-6),
     ],
@@ -92,7 +115,13 @@ FORMS = {
     "NEGF bias sweep": [
         XYZ,
         BOX,
-        ("transport_layers", "Seven ordered atom groups · JSON", "area", ""),
+        (
+            "transport_layers",
+            "Seven ordered atom groups · JSON or blank for automatic Z contacts",
+            "area",
+            "",
+        ),
+        ("layer_size", "Automatic atoms per repeated layer · 0 for equal sevenths", "number", 0),
         ("biases", "Bias voltages · V", "text", "-0.1 0 0.1"),
     ],
     "CDFT": [
@@ -166,7 +195,7 @@ FORMS = {
 }
 
 
-def run(spec, dest, plan, charge, mult):
+def run(spec, dest, plan, charge, mult, *, prepared=False):
     from .core import Structure
 
     source = Path(spec).absolute()
@@ -187,7 +216,7 @@ def run(spec, dest, plan, charge, mult):
         opts["box"] = values["box"]
     xyz = Structure.from_xyz(values["xyz"]) if "xyz" in values else None
     target = Path(dest).absolute()
-    target.mkdir()
+    target.mkdir(exist_ok=prepared)
     if mode == "Coupled dynamics":
         from .coupled import simulate
 
@@ -204,11 +233,20 @@ def run(spec, dest, plan, charge, mult):
         from .post import run as execute
 
         result = execute(mode, xyz, values, opts, target, plan, charge, mult)
-    elif mode in ["Automatic convergence", "Transition state", "Statistical uncertainty"]:
+    elif mode in [
+        "Automatic convergence",
+        "Transition state",
+        "Statistical uncertainty",
+        "Adaptive umbrella",
+    ]:
         from .automation import run as execute
 
         result = execute(mode, xyz, values, opts, target, plan, charge, mult)
     else:
         raise ValueError("Missing implementation")
     (target / "results.json").write_text(json.dumps(result, allow_nan=False, indent=2))
+    if mode != "Coupled dynamics":
+        from .workflow_results import publish
+
+        publish(target, mode, result, source.read_bytes(), xyz, opts, charge, mult)
     return result

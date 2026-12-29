@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibe-cp2k"
-version = "0.32.0"
+version = "0.33.0"
 description = "Optional CP2K editor, parallel launches and electronic fields for Vibyverse"
 requires-python = ">=3.12"
 readme = "README.md"
@@ -23,6 +23,7 @@ test = ["pytest>=8", "ruff>=0.16", "httpx>=0.27"]
 
 [project.scripts]
 vibe-cp2k = "vibe_cp2k.runtime:main"
+vibe-cp2k-qvf = "vibe_cp2k.qvf_output:main"
 vibe-cp2k-workflows = "vibe_cp2k.workflows:main"
 vibe-cp2k-runner = "vibe_cp2k.queue_adapter:runner"
 vibe-cp2k-results = "vibe_cp2k.queue_adapter:results"
