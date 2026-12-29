@@ -9,7 +9,16 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## Scientific workflows in 1.2
+## New in 1.3
+
+Choose **block2 DMRG** in the [active-space settings](#active-space) for
+restricted singlets, high-spin ROKS or UKS. The plugin now launches
+[CP2K’s DMRG client](https://github.com/cp2k/cp2k/pull/7547) directly.
+Set the bond dimension, sweeps and convergence thresholds, resume a matrix
+product state and inspect natural orbitals and convergence data in QVF.
+Try the [H₄ example](TESTING.md#block2-embedding-in-13).
+
+## Scientific workflows
 
 Open **Scientific workflows** in the workbench, or pass an experiment
 file to the CLI. [Examples and scientific limits](RESEARCH.md) cover
@@ -27,7 +36,7 @@ licensed engines are installed separately.
 
 ## Version 1
 
-* [Install the wheel](#install-120) and use the same generator and
+* [Install the wheel](#install-130) and use the same generator and
   [versioned Python API](API.md) on a workstation or a cluster.
 * Open the current frame with the [workbench](#start-the-workbench).
   Sketcher also exposes an opt-in CP2K preview and exporter through its
@@ -262,13 +271,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 1.2.0
+## Install 1.3.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.2.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.3.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.2.0/vibe_cp2k-1.2.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.3.0/vibe_cp2k-1.3.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -276,8 +285,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.2.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.2.0/vibe_cp2k-1.2.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.3.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.3.0/vibe_cp2k-1.3.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -286,7 +295,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-1.2.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-1.3.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 1.0.1 and Viewer 4.1.11 support input generation. Use
@@ -440,6 +449,12 @@ degeneracy an individual eigenvector is gauge dependent.
 ## Active space
 
 Point `CP2K_ACTIVE_SPACE_TOOLS` at a trusted checkout of CP2K's `tools/active_space` directory. Set `CP2K_SOLVER_PYTHON` to an interpreter containing the selected client dependencies. The vibe-qc FCI, SCI and CISD choices use the vibe-qc backend. The separate PySCF FCI choice uses CP2K's PySCF client. The VQE choice uses the local Qiskit statevector client. The standalone dense CASCI worker uses `VIBE_QC_PYTHON` and is limited to 2,500 determinants. Install the matching solver dependencies separately.
+
+For **block2 DMRG**, use a CP2K checkout containing `client-dmrg.py`
+and a compatible executable with `AS_SOLVER SOCKET`. Install block2 in
+the solver environment. The CP2K client and executable are separate
+from the wheel. The [solver guide](RESEARCH.md) describes spin symmetry,
+truncation checks and MPS restarts.
 
 Generate the input in a new job directory using the H₂ example. The example uses restricted molecular HF and a manual CAS(2,2). CP2K uses the Unix embedding socket. The client is selected by a plugin comment. Preserve that line when editing the input.
 

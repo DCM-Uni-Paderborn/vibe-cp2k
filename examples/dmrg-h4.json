@@ -1,0 +1,14 @@
+{
+  "active": "block2 DMRG",
+  "run": "ENERGY",
+  "electronic": "GAPW",
+  "as_electrons": 4,
+  "as_indices": "1 2 3 4",
+  "as_steps": 30,
+  "dmrg_bond": 64,
+  "dmrg_sweeps": 8,
+  "dmrg_checkpoint": "On",
+  "cutoff": 200,
+  "wavefunction": "Off",
+  "box": "6 6 6"
+}

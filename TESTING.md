@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-1.2.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-1.3.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-1.2.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-1.3.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -327,6 +327,34 @@ and its data files available. This exercises twelve short workflows under
 Quickstep, including numerical checks and QVF validation. The tests in
 tests/test_research.py require only the core package. Optional external
 programs and physical limitations are listed in [the workflow guide](RESEARCH.md).
+
+## block2 embedding in 1.3
+
+Run this example from the extracted source tree in a desktop environment.
+Set `CP2K_ROOT` to a trusted CP2K checkout containing the
+[block2 client](https://github.com/cp2k/cp2k/tree/84e4e93724ad2e6b4bddf9f5906c5196ec2eb6fa/tools/active_space).
+Use a matching CP2K executable and data directory. The solver environment
+needs NumPy, SciPy and block2. It can be separate from the desktop.
+
+```sh
+export CP2K_ACTIVE_SPACE_TOOLS="$CP2K_ROOT/tools/active_space"
+python -m venv solver
+solver/bin/python -m pip install numpy scipy block2
+export CP2K_SOLVER_PYTHON="$PWD/solver/bin/python"
+mkdir h4-dmrg && cd h4-dmrg
+vibe-cp2k --generate ../examples/dmrg-h4.xyz --settings ../examples/dmrg-h4.json > calculation.inp
+vibe-cp2k --check -i calculation.inp
+vibe-cp2k --omp 1
+```
+
+This small CAS(4,4) example checks the socket and convergence diagnostics.
+Inspect `dmrg.mps`, `casci.npz` and `embedded.qvf`. For a restart, use a
+fresh directory and set `dmrg_restart` to the absolute path of the saved
+MPS in the JSON settings. Keep the orbital ordering unchanged.
+
+CI also runs the CP2K client's singlet restart, open-shell and unrestricted
+tests in an isolated environment. PySCF supplies the independent unrestricted
+FCI reference for the last test.
 
 ## Short checks for 1.2
 
