@@ -254,6 +254,18 @@ class Studio:
         values = data["values"]
         ranks = integer(data["ranks"])
         charge, mult = integer(data["charge"]), integer(data["mult"])
+        if action == "workflows":
+            from .workflows import desktop, snapshot
+
+            ctx = snapshot(
+                frame.structure, values, charge, mult, ranks, integer(data["threads"]), frame.frozen
+            )
+            if isinstance(self.source, ViewerSource):
+                reader = self.source.reader
+                path = getattr(reader, "path", None)
+                if path and str(path).lower().endswith(".qvf") and not reader.has_edit_overlay:
+                    ctx["qvf"] = str(path)
+            return desktop(ctx)
         if action in ("regions", "apply_regions"):
             return regions.edit(data, frame.structure, values, charge, mult, ranks, frame.frozen)
         if action not in ("preview", "run"):

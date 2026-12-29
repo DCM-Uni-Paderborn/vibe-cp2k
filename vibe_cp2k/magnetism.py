@@ -96,15 +96,20 @@ def parse_moments(text):
 
 
 def analyse(reader, section, moments):
-    data = reader.read_wavefunction_bloch(section.id)
-    st = reader.read_structure(data.structure_id, apply_edits=False)
+    from .plane_waves import available, identifiers
+
+    pw = available(reader, section)
+    st = reader.read_structure(reader.named_structure_ref(section.id), apply_edits=False)
     cell = np.asarray(st.lattice_vectors)
     frac = np.array([a.position for a in st.atoms]) @ np.linalg.inv(cell)
-    kinds = reader.read_json_member(section.id, "mo_metadata").get(
-        "x_site_species", [a.atomic_number for a in st.atoms]
-    )
+    kinds = [a.atomic_number for a in st.atoms]
+    if pw:
+        spins = reader.read_json_member(identifiers(section)[0], "metadata")["components"]
+    else:
+        kinds = reader.read_json_member(section.id, "mo_metadata").get("x_site_species", kinds)
+        spins = reader.read_wavefunction_bloch(section.id).n_spin
     if not len(moments):
-        if data.n_spin == 2:
+        if spins == 2:
             raise ValueError("Supply the magnetic moments of this unrestricted calculation")
         moments = np.zeros_like(frac)
     group = magnetic_group(cell, frac, kinds, moments)
@@ -141,24 +146,33 @@ def choices(group, point):
         yield {"title": f"{label} → k ({k})", "value": i}
 
 
+def mesh(reader, wf):
+    from .plane_waves import available, identifiers
+
+    if available(reader, wf):
+        return np.asarray(reader.read_json_member(identifiers(wf)[0], "metadata")["kpoints"])
+    return reader.read_wavefunction_bloch(wf.id).kpoints
+
+
 def report(path, moments, kpoint):
     from vibeviewer.qvf import QVFReader
 
     from .evaluate import frames, resolve
+    from .plane_waves import available
 
     with QVFReader(path) as r:
         sections = [s for s in r.sections if frames(s)] or [
-            s for s in r.sections if s.kind == "wavefunction.bloch"
+            s for s in r.sections if s.kind == "wavefunction.bloch" or available(r, s)
         ]
         if len(sections) != 1 or kpoint < 1:
             raise ValueError("Select one Bloch calculation and a positive k index")
         for i in range(len(frames(sections[0])) or 1):
             wf = resolve(r, sections[0], i)
             group = analyse(r, wf, moments)
-            data = r.read_wavefunction_bloch(wf.id)
-            if kpoint > len(data.kpoints):
+            points = mesh(r, wf)
+            if kpoint > len(points):
                 raise ValueError("Missing k point")
             print(wf.id, group.label)
-            for item in choices(group, data.kpoints[kpoint - 1]):
+            for item in choices(group, points[kpoint - 1]):
                 print(item["title"])
             r.drop_cached(wf.id)

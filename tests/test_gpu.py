@@ -33,6 +33,12 @@ class GPU(unittest.TestCase):
             "SLURM_NTASKS": "2",
         }
         self.assertEqual(gpu.assignment("per-rank", 2, env, self.visible[:1]), (1, "GPU-b", "H100"))
+        multi = dict(env, SLURM_JOB_NUM_NODES="2", SLURM_NTASKS="4", SLURM_NTASKS_PER_NODE="2")
+        self.assertEqual(
+            gpu.assignment("per-rank", 2, multi, self.visible[:1]), (1, "GPU-b", "H100")
+        )
+        with self.assertRaises(ValueError):
+            gpu.assignment("per-rank", 2, dict(multi, SLURM_NTASKS_PER_NODE="1"), self.visible[:1])
         for changes in (
             {"SLURM_JOB_GPUS": "2,2"},
             {"SLURM_JOB_GPUS": "5"},

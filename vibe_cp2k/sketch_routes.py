@@ -44,6 +44,19 @@ def routes(router, entry_or_404):
     def cp2k_editor(data: dict[str, Any]) -> dict[str, Any]:
         from vibe_cp2k.editor import request
 
+        if data.get("action") == "workflows":
+            from .regions import sketch_geometry
+            from .workflows import desktop, snapshot
+
+            try:
+                shape, charge, mult = sketch_geometry(
+                    data, entry_or_404(data["identifier"]).document
+                )
+                return desktop(
+                    snapshot(shape, data["values"], charge, mult, data["ranks"], data["threads"])
+                )
+            except (TypeError, ValueError, RuntimeError, OSError, KeyError) as exc:
+                return {"error": str(exc)}
         if data.get("action") in ("regions", "apply_regions"):
             from .regions import sketch
 

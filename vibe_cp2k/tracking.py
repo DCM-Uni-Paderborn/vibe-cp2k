@@ -64,6 +64,28 @@ class Tracked:
     note: str
 
 
+@dataclass
+class PlaneBasis:
+    k: np.ndarray
+    g: np.ndarray
+    components: int
+
+    def overlap(self, other, previous, current):
+        # Compare periodic factors at equal fractional coordinates, also for strained cells.
+        if self.components != other.components:
+            raise ValueError("Spin dimension changed along the path")
+        lookup = {tuple(row): j for j, row in enumerate(self.g)}
+        pairs = [(lookup[tuple(row)], i) for i, row in enumerate(other.g) if tuple(row) in lookup]
+        if not pairs:
+            raise ValueError("No common plane waves for tracking")
+        left, right = np.asarray(pairs).T
+
+        def common(block, idx):
+            return block.reshape(len(block), self.components, -1)[:, :, idx].reshape(len(block), -1)
+
+        return common(previous, left).conj() @ common(current, right).T
+
+
 class Tracker:
     """Retain the previous transported frame. Never alter the input eigenvectors."""
 
@@ -79,7 +101,31 @@ class Tracker:
         spinor = req.field == "spinor"
         beta = req.spin == "beta" and not spinor
         st = reader.read_structure(reader.named_structure_ref(section.id), apply_edits=False)
-        if section.kind == "wavefunction.bloch":
+        from . import plane_waves as pw
+
+        plane = pw.available(reader, section)
+        if plane:
+            sid = pw.identifiers(section)[0]
+            meta = reader.read_json_member(sid, "metadata")
+            if beta or meta["components"] != 1 + int(spinor):
+                raise ValueError("Select the correct plane-wave channel")
+            points = np.asarray(meta["kpoints"])
+            k = (req.path[index] if req.path else req.kpoint) - 1
+            if self.basis is not None and not req.path:
+                matches = [i for i, p in enumerate(points) if same_k(p, self.basis.k, 1e-8)]
+                if len(matches) != 1:
+                    raise ValueError("Missing or repeated reference k point")
+                k = matches[0]
+            g, coeff = pw.block(reader, sid, meta, k)
+            point = points[k]
+            if self.basis is not None and not req.path:
+                g = g + np.rint(point - self.basis.k).astype(int)
+                point = self.basis.k
+            basis = PlaneBasis(point, g, meta["components"])
+            c = coeff.reshape(len(coeff), -1)
+            e = reader.read_binary_member(sid, "eigenvalues_Ha")[k]
+            f = reader.read_binary_member(sid, "occupations")[k]
+        elif section.kind == "wavefunction.bloch":
             data = reader.read_wavefunction_bloch(section.id)
             k = (req.path[index] if req.path else req.kpoint) - 1
             if self.basis is not None and not req.path:
@@ -124,7 +170,10 @@ class Tracker:
             raise ValueError(
                 "Tracking needs a complete set of coefficients, energies and occupations"
             )
-        basis = Basis.from_structure(data.shells, st, point)
+        if not plane:
+            basis = Basis.from_structure(data.shells, st, point)
+        if self.basis is not None and isinstance(self.basis, PlaneBasis) != bool(plane):
+            raise ValueError("Orbital basis changed along path")
         n = len(c)
         j = req.orbital - 1
         if not 0 <= j < n:
@@ -132,6 +181,9 @@ class Tracker:
         if self.previous is None:
             current = Assignment(np.eye(n, dtype=complex), np.ones(n), np.zeros(n, bool))
             self.uncertain = np.zeros(n, bool)
+        elif plane:
+            overlap = self.basis.overlap(basis, self.previous, c)
+            current = assign(overlap, e, f, req.degeneracy)
         else:
             metric = cross_overlap(self.basis, basis)
             if spinor:

@@ -58,7 +58,16 @@ POST = dict(**GAMMA, correlation="RI-MP2|RI-RPA|G0W0")
 MD = {"method": "Quickstep|FIST|QMMM|NNP", "run": "MD"}
 RTP = {"method": "Quickstep", "electronic": "GPW", "run": "RT_PROPAGATION"}
 BAND = {"method": "Quickstep|FIST|QMMM|NNP", "run": "BAND"}
-SOLVERS = ("vibe-qc CASCI", "vibe-qc FCI", "vibe-qc SCI", "vibe-qc CISD", "Qiskit VQE", "PySCF FCI")
+SOLVERS = (
+    "vibe-qc CASCI",
+    "vibe-qc FCI",
+    "vibe-qc SCI",
+    "vibe-qc CISD",
+    "Qiskit VQE",
+    "PySCF FCI",
+    "PySCF SCI",
+    "Native SCI",
+)
 AUTO_CI = "Automatic exact CI"
 ACTIVE_CHOICES = (*SOLVERS, AUTO_CI)
 CASCI = {
@@ -73,6 +82,7 @@ CASCI = {
 FIELDS = [
     field("method", "FORCE_EVAL / METHOD", "Quickstep", ("Quickstep", "FIST", "QMMM", "Template")),
     field("run", "GLOBAL / RUN_TYPE", "ENERGY", RUNS, method=DIRECT),
+    field("nodes", "Cluster nodes · equal ranks per node", 1, kind="number"),
     field(
         "gpu_layout",
         "CUDA devices per node",
@@ -492,7 +502,14 @@ FIELDS = [
         active="|".join(ACTIVE_CHOICES),
         **CASCI,
     ),
-    field("as_target", "SCI determinant target", 100, kind="number", active="vibe-qc SCI", **CASCI),
+    field(
+        "as_target",
+        "SCI determinant target",
+        100,
+        kind="number",
+        active="vibe-qc SCI|Native SCI",
+        **CASCI,
+    ),
     field(
         "as_indices",
         "Active MO indices · 1-based · α | β for UKS, or one shared list",

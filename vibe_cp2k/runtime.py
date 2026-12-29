@@ -297,6 +297,7 @@ class Plan:
         out,
         *,
         convert=True,
+        replace_process=True,
         density=False,
         mimic_replay=None,
         mimic_server=None,
@@ -326,6 +327,8 @@ class Plan:
         manifest = record_md(inp, self)
 
         text = input_text(inp)
+        if re.search(r"(?im)^[ \t]*#[ \t]*VIBE_CP2K[ \t]+NODES[ \t]+(?!1[ \t]*$)\d+", text):
+            raise ValueError("Submit a multi-node input through a cluster queue")
         cmd = [str(engine(inp)), "-i", inp, "-o", out]
         from . import pw_fields
 
@@ -368,7 +371,7 @@ class Plan:
 
         if active.selected(text):
             active.launch(cmd, env, out, text)
-        elif not convert and manifest is None:
+        elif not convert and replace_process and manifest is None:
             os.execve(cmd[0], cmd, env)
         else:
             import signal
@@ -449,8 +452,10 @@ def capabilities():
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Run local CP2K with MPI × OpenMP")
+def arguments():
+    parser = argparse.ArgumentParser(
+        description="Run local CP2K with MPI × OpenMP", allow_abbrev=False
+    )
     try:
         release = metadata.version("vibe-cp2k")
     except metadata.PackageNotFoundError:
@@ -775,7 +780,9 @@ def main():
         help="Central differences for selected 1-based atoms (6 extra ENERGY jobs per atom and frame)",
     )
     parser.add_argument("--displacement", type=float, default=0.005, help="EMBED displacement in Å")
-    parser.add_argument("--frames", help="1-based frame numbers and ranges for --embed-series")
+    parser.add_argument(
+        "--frames", help="1-based frame numbers and ranges for trajectory workflows"
+    )
     parser.add_argument(
         "--optical", type=Path, help="BSE/TDDFPT oscillator strength density from QVF"
     )
@@ -804,7 +811,44 @@ def main():
     )
     action.add_argument("--free-energy", type=Path, metavar="JSON")
     action.add_argument("--embed-optimize", type=Path, metavar="XYZ")
+    action.add_argument(
+        "--pw-series",
+        type=Path,
+        metavar="TRAJECTORY",
+        help="Recompute SIRIUS orbitals and FFT grids for each selected snapshot",
+    )
+    action.add_argument(
+        "--experiment",
+        type=Path,
+        metavar="JSON",
+        help="Run a structured scientific workflow with the current structure or saved inputs",
+    )
     action.add_argument("--adaptive-series", type=Path, metavar="TRAJECTORY")
+    action.add_argument(
+        "--series",
+        type=Path,
+        metavar="JSON",
+        help="Generate independent cases, scan settings and run locally or submit to an installed site queue",
+    )
+    parser.add_argument("--target", default="Local", help="Installed queue profile or Local")
+    parser.add_argument("--minutes", default=60, type=int)
+    parser.add_argument("--memory-mb", default=4000, type=int)
+    parser.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        help="Local cases running concurrently. A remote queue schedules cases independently.",
+    )
+    parser.add_argument(
+        "--prepare-only",
+        action="store_true",
+        help="Generate the case folders without launching jobs",
+    )
+    return parser
+
+
+def main():
+    parser = arguments()
     args = parser.parse_args()
     if args.minimum_ps is not None and not args.md_audit:
         parser.error("--minimum-ps requires --md-audit")
@@ -813,6 +857,13 @@ def main():
     if args.ligand and not args.parameterize:
         parser.error("--ligand requires --parameterize host.pdb")
     try:
+        if args.series:
+            import json
+
+            from .batch import run
+
+            print(json.dumps(run(args), indent=2, allow_nan=False))
+            return
         if args.list_models or args.register_model or args.stage_model:
             import json
 
@@ -864,6 +915,46 @@ def main():
             )
             print(json.dumps(report, allow_nan=False))
             return
+        if args.experiment:
+            import json
+
+            from .experiments import run
+
+            if not args.o:
+                raise ValueError("Choose a new experiment directory")
+            print(
+                json.dumps(
+                    run(
+                        args.experiment,
+                        args.o,
+                        Plan(args.mpi, args.omp),
+                        args.charge,
+                        args.multiplicity,
+                    ),
+                    allow_nan=False,
+                )
+            )
+            return
+        if args.pw_series:
+            import json
+
+            from .pw_series import replay
+
+            if not args.o:
+                raise ValueError("Choose a new folder for the SIRIUS trajectory")
+            settings = json.loads(Path(args.settings).read_text()) if args.settings else {}
+            print(
+                replay(
+                    args.pw_series,
+                    args.o,
+                    Plan(args.mpi, args.omp),
+                    settings,
+                    args.frames,
+                    args.charge,
+                    args.multiplicity,
+                )
+            )
+            return
         if args.adaptive_series:
             import json
 
@@ -905,7 +996,7 @@ def main():
             )
             return
         if args.frames or args.embed_forces:
-            raise ValueError("--frames requires --embed-series")
+            raise ValueError("--frames requires --adaptive-series, --embed-series or --pw-series")
         if args.archive_job:
             from .provenance import archive_job
 

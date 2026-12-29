@@ -227,4 +227,115 @@ def evaluate(path):
                 ndmin=2,
                 skiprows=w.pop("skip", 0),
             )
-    return umbrella(**config)
+    stats = config.pop("bootstrap", None)
+    route = config.pop("path", None)
+    result = umbrella(**config)
+    if stats:
+        result.update(uncertainties(config, result, **stats))
+    if route:
+        result.update(barrier(result, route, config.get("periods")))
+    return result
+
+
+def barrier(result, route, periods=None):
+    """Minimax path between two specified bins, using only sampled neighbors."""
+    from heapq import heappop, heappush
+
+    energy = np.asarray(result["free_energy_Ha"], float)
+    axes = [np.asarray(a, float) for a in result["axes_au"]]
+    periods = periods or [0] * energy.ndim
+    periodic = [
+        p > 0 and len(a) > 1 and np.isclose(p, (a[1] - a[0]) * len(a))
+        for a, p in zip(axes, periods, strict=True)
+    ]
+
+    def locate(point):
+        where = []
+        for a, x in zip(axes, point, strict=True):
+            i = int(np.argmin(abs(a - x)))
+            if not np.isfinite(x) or (len(a) > 1 and abs(x - a[i]) > abs(a[1] - a[0]) * 0.5000001):
+                raise ValueError("Path endpoint outside sampled grid")
+            where.append(i)
+        if not np.isfinite(energy[tuple(where)]):
+            raise ValueError("Choose sampled endpoints")
+        return tuple(where)
+
+    start, stop = map(locate, route)
+    heap = [(float(energy[start]), start)]
+    score = {start: float(energy[start])}
+    before = {}
+    while heap:
+        value, node = heappop(heap)
+        if value > score[node]:
+            continue
+        if node == stop:
+            path = [stop]
+            while path[-1] != start:
+                path.append(before[path[-1]])
+            path.reverse()
+            return {
+                "barrier_Ha": float(value - energy[start]),
+                "path_Ha": [float(energy[t]) for t in path],
+                "path_au": [[float(a[j]) for a, j in zip(axes, t, strict=True)] for t in path],
+            }
+        for a, n in enumerate(energy.shape):
+            for d in (-1, 1):
+                index = node[a] + d
+                if periodic[a]:
+                    index %= n
+                if not 0 <= index < n:
+                    continue
+                q = node[:a] + (index,) + node[a + 1 :]
+                if not np.isfinite(energy[q]):
+                    continue
+                alt = max(value, float(energy[q]))
+                if alt < score.get(q, np.inf):
+                    before[q] = node
+                    score[q] = alt
+                    heappush(heap, (alt, q))
+    raise ValueError("No sampled route between the selected endpoints")
+
+
+def uncertainties(config, result, samples, block=1, seed=32):
+    """Stratified circular block bootstrap, aligned to one common reference bin."""
+    from .automation import resample
+
+    if type(samples) is not int or samples < 2 or type(block) is not int or block < 1:
+        raise ValueError("Use at least two resamples and a positive integer block length")
+    rng = np.random.default_rng(seed)
+    shape = np.shape(result["probability"])
+    ref = np.unravel_index(np.argmax(result["probability"]), shape)
+    count = np.zeros(shape, int)
+    mean = np.zeros(shape)
+    m2 = np.zeros(shape)
+    accepted = 0
+    for _ in range(samples):
+        windows = [
+            w | {"samples": resample(np.asarray(w["samples"]), block, rng)}
+            for w in config["windows"]
+        ]
+        try:
+            e = np.array(umbrella(**(config | {"windows": windows}))["free_energy_Ha"], float)
+        except ValueError as exc:
+            if "overlap" not in str(exc) and "Disconnected" not in str(exc):
+                raise
+            continue
+        if not np.isfinite(e[ref]):
+            continue
+        accepted += 1
+        e -= e[ref]
+        ok = np.isfinite(e)
+        count[ok] += 1
+        delta = e[ok] - mean[ok]
+        mean[ok] += delta / count[ok]
+        m2[ok] += delta * (e[ok] - mean[ok])
+    if accepted < 2:
+        raise ValueError("Bootstrap lost window overlap or the shared reference")
+    sigma = np.sqrt(np.maximum(m2, 0) / np.maximum(1, count - 1))
+    return {
+        "bootstrap_accepted": accepted,
+        "bootstrap_requested": samples,
+        "bootstrap_counts": count.tolist(),
+        "bootstrap_reference": list(map(int, ref)),
+        "uncertainty_Ha": np.where(count > 1, sigma, None).tolist(),
+    }

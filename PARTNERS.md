@@ -81,7 +81,12 @@ runs GROMACS, and the remaining ranks run CP2K. In the editor choose
 folder. Keep the atom order, overlap mapping, charges, QM region and
 cell consistent across all three inputs. Use only trusted inputs.
 
-The driver supports fixed-cell, unconstrained velocity Verlet (NVE) and
+For prescribed orthorhombic cell changes and distance constraints,
+select **Coupled dynamics** in [Workflows](PLUGIN.md#desktop-workflows).
+This outer integrator prepares each MiMiC force evaluation separately.
+It needs the partner inputs and GROMACS preprocessing tools.
+
+The standalone driver supports fixed-cell, unconstrained velocity Verlet (NVE) and
 BAOAB Langevin dynamics. For NVE, the initial velocities are zero unless
 `mimic.initial` is present. For Langevin, append temperature (K), friction
 (ps⁻¹) and a positive seed, e.g. `# VIBE_CP2K GROMACS 20 0.1 300 1 42`.

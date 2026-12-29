@@ -88,7 +88,8 @@ class Jobs(unittest.TestCase):
             command = list(map(str, worker_command(solver, "# vibe-cp2k determinants = 100")))
             self.assertIn("casci.npz", command)
             self.assertEqual("vibe" in command, solver.startswith("vibe-qc"))
-            self.assertEqual("--determinants" in command, solver == "vibe-qc SCI")
+            self.assertEqual("pyscf" in command, solver == "PySCF SCI")
+            self.assertEqual("--determinants" in command, solver in ("vibe-qc SCI", "Native SCI"))
         with self.assertRaises(ValueError):
             dimensions(9, 2, "Qiskit VQE")
 

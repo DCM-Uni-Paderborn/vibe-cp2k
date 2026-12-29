@@ -311,12 +311,17 @@ def convert(run, body, log, project):
             )
 
 
-def series(b, symbols, positions, data):
+def series(b, symbols, positions, data, *, pbc=None):
     b.add_json(
         "trajectory",
         "trajectory",
         "metadata",
-        {"symbols": symbols, "n_frames": len(positions), "energies": data["potential_Ha"]},
+        {
+            "symbols": symbols,
+            "n_frames": len(positions),
+            "energies": data["potential_Ha"],
+            **({"pbc": list(pbc)} if pbc is not None else {}),
+        },
         section_extra={"structure_ref": "structure", "label": data["method"]},
     )
     b.add_binary("trajectory", "trajectory", "coords", positions, "float64")

@@ -77,14 +77,16 @@ def assignment(mode, ranks, env, visible, model=""):
     count = device_count(mode, ranks)
     rank = local_rank(env, ranks)
     # Slurm can isolate each task in a separate device cgroup. Trust only
-    # explicit single:1 binding with a consistent single-node allocation and local rank.
+    # explicit single:1 binding with uniform task placement and a verified local rank.
     bound = mode == "per-rank" and env.get("SLURM_TRES_BIND") == "gres/gpu:single:1"
     if bound:
         ids = env.get("SLURM_JOB_GPUS", "").split(",")
+        nodes = int(env.get("SLURM_JOB_NUM_NODES", "0"))
         if (
             env.get("SLURM_LOCALID") != str(rank)
-            or env.get("SLURM_JOB_NUM_NODES") != "1"
-            or env.get("SLURM_NTASKS") != str(ranks)
+            or nodes < 1
+            or env.get("SLURM_NTASKS") != str(ranks * nodes)
+            or (nodes > 1 and env.get("SLURM_NTASKS_PER_NODE") != str(ranks))
             or len(ids) != ranks
             or len(set(ids)) != ranks
             or not all(re.fullmatch(r"[0-9]+", i) for i in ids)

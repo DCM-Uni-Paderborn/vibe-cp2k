@@ -260,6 +260,9 @@
       return result;
     }),
   );
+  button(head, "Workflows", async () => {
+    msg.textContent = (await call({ ...payload(), action: "workflows" })).message;
+  });
   button(head, "Close", () => box.close());
   button(toolbar, "Preview", update, true);
   button(toolbar, "Check input", async () => {

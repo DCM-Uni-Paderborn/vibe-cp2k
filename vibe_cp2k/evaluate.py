@@ -57,8 +57,10 @@ class Request:
     operation: int = 0
 
     def __post_init__(self):
-        if self.operation < 0 or (self.operation and self.field != "spinor"):
-            raise ValueError("Magnetic operations require a spinor and a positive operation index")
+        if self.operation < 0 or (self.operation and self.field not in ("mo", "spinor")):
+            raise ValueError(
+                "Symmetry operations require an orbital and a positive operation index"
+            )
         if self.angle and self.field not in ("spinor", "mx", "my", "mz"):
             raise ValueError("Select a spinor or magnetization for a spin rotation")
 
@@ -158,9 +160,12 @@ def supported_fields(reader, section, frame=None):
         return ()
     if plane_waves.available(reader, section):
         return (
-            ("spinor", "density", "mx", "my", "mz")
-            if reader.read_json_member("pw", "metadata")["components"] == 2
-            else ("mo", "density")
+            ("spinor", "density", "mx", "my", "mz", "elf", "laplacian")
+            if reader.read_json_member(plane_waves.identifiers(section)[0], "metadata")[
+                "components"
+            ]
+            == 2
+            else ("mo", "density", "elf", "laplacian")
         )
     if section.kind == "trajectory":
         links = frames(section)
@@ -228,7 +233,9 @@ def field_choices(reader, section):
 def evaluate(reader, section, req, tracked=None):
     """Return one grid, scalar field and optional NCI colours or density integral."""
     if plane_waves.available(reader, section):
-        return plane_waves.evaluate(reader, req)
+        return plane_waves.evaluate(reader, section, req, tracked)
+    if req.operation and req.field == "mo":
+        raise ValueError("For a GTO magnetic operation select a spinor")
     bloch = section.kind == "wavefunction.bloch"
     if not bloch and section.kind != "wavefunction.gto":
         raise ValueError("Select QVF Gaussian or Bloch orbitals")
@@ -362,7 +369,10 @@ def export(source, output, req):
             raise ValueError(
                 "Magnetic operation indices are frame specific. Select an individual MD frame in the viewer."
             )
-        if req.path and (section.kind != "wavefunction.bloch" or frames(section)):
+        if req.path and (
+            (section.kind != "wavefunction.bloch" and not plane_waves.available(reader, section))
+            or frames(section)
+        ):
             raise ValueError("For a k path use one Bloch calculation")
         if req.track and not req.path and not frames(section):
             raise ValueError("Choose a trajectory or provide a k path")

@@ -239,14 +239,21 @@ export function mount(context) {
         const spec = specification();
         try {
             let current = await settled();
-            if (mode === "Subsystems") {
+            if (mode === "Subsystems" || mode === "Workflows") {
                 const selected = current.document.species.filter(s => !settings.skipped.includes(s.id));
                 if (!cp2k.solid && selected.length !== 1) throw Error("Select exactly one molecule or crystal");
                 if (!cp2k.solid && !selected[0].conformers?.length) {
                     const prior = current;
                     current = await change(() => embedDocument(prior.id, prior.revision, {species: [selected[0].id]}));
                 }
-                return await openStudio("", mode, {identifier:current.id, document_revision:current.revision, solid:cp2k.solid, species:selected[0]?.id});
+                const source = {identifier:current.id, document_revision:current.revision, solid:cp2k.solid, species:selected[0]?.id};
+                if (mode === "Workflows") {
+                    const reply = await cpEditorRequest({action:"workflows", ...source, values: {...cp2k.values}, ranks:cp2k.ranks, threads:cp2k.threads});
+                    if (reply.error) throw Error(reply.error);
+                    note.textContent = reply.message;
+                    return;
+                }
+                return await openStudio("", mode, source);
             }
             if (settings.program === "cp2k" && cp2k.solid) {
                 const result = await periodicCP2K(current.id, { revision: current.revision, structure: cp2k.solid,
@@ -500,11 +507,11 @@ export function mount(context) {
     generated.append(note);
     const studio = document.createElement("div");
     studio.style.cssText = "display:flex;flex-wrap:wrap;gap:4px;margin:6px 0";
-    for (const mode of ["Basic", "Advanced", "Expert", "Subsystems"]) {
+    for (const mode of ["Basic", "Advanced", "Expert", "Subsystems", "Workflows"]) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "inline-action";
-        button.textContent = mode + " editor";
+        button.textContent = mode === "Workflows" ? mode : mode + " editor";
         button.onclick = () => void write(settled, commit, true, mode);
         studio.append(button);
     }

@@ -1,0 +1,277 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  color: #193345;
+  background: #f3f6f7;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+  --accent: #07685d;
+  --line: #d5dfe2;
+}
+body,
+h1,
+h2,
+p {
+  margin: 0;
+}
+header,
+footer,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+header {
+  height: 60px;
+  background: #102e40;
+  padding: 0 24px;
+  color: white;
+  font-size: 17px;
+}
+header b {
+  letter-spacing: 0.04em;
+}
+header span {
+  padding-left: 12px;
+  border-left: 1px solid #728596;
+}
+header small {
+  margin-left: auto;
+  color: #c3e3df;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 60%;
+  white-space: nowrap;
+}
+main {
+  display: grid;
+  grid-template-columns: 230px minmax(350px, 1.05fr) minmax(340px, 1fr);
+  height: calc(100vh - 60px);
+}
+nav,
+section,
+aside {
+  padding: 24px;
+  min-width: 0;
+  overflow: auto;
+}
+nav {
+  padding: 16px;
+  background: #e8eff1;
+}
+section,
+dialog {
+  background: white;
+}
+section {
+  border-right: 1px solid var(--line);
+}
+input,
+select,
+button,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #b5c7ce;
+  border-radius: 6px;
+  padding: 8px;
+  min-width: 0;
+}
+input:not([type="checkbox"]),
+select,
+textarea {
+  width: 100%;
+}
+textarea {
+  min-height: 84px;
+  font:
+    13px/1.6 ui-monospace,
+    monospace;
+}
+input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+button {
+  cursor: pointer;
+  line-height: 1.35;
+  padding: 9px 13px;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+button:hover:not(:disabled) {
+  background: #e2f1ef;
+  color: #104542;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #259b8b;
+  outline-offset: 1px;
+}
+button.primary,
+button[aria-current="true"] {
+  background: var(--accent);
+  color: white;
+  border-color: transparent;
+}
+nav button,
+.entry {
+  text-align: left;
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+h1 {
+  font-size: 23px;
+  letter-spacing: -0.03em;
+}
+h2 {
+  font-size: 17px;
+}
+h3 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #526b78;
+  margin: 21px 0 7px;
+}
+label {
+  font-weight: 550;
+  display: block;
+  margin: 14px 0 3px;
+}
+label > span,
+label > div {
+  margin-top: 5px;
+}
+.row > *:not(button) {
+  flex: 1;
+}
+label input,
+label select,
+label textarea {
+  font-weight: 400;
+}
+footer {
+  padding: 12px 0;
+  position: sticky;
+  bottom: -24px;
+  background: white;
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+}
+p,
+small,
+summary {
+  overflow-wrap: anywhere;
+  color: #536978;
+}
+p {
+  margin: 8px 0 12px;
+}
+small {
+  display: block;
+  font-size: 12px;
+}
+summary {
+  cursor: pointer;
+}
+details,
+fieldset,
+.block {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  margin: 12px 0;
+  background: white;
+  overflow-wrap: anywhere;
+}
+fieldset label:first-child {
+  margin-top: 0;
+}
+legend {
+  font-weight: 600;
+}
+pre {
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+canvas {
+  width: 100%;
+  height: auto;
+  background: white;
+  border-radius: 6px;
+  display: block;
+}
+dialog {
+  border: none;
+  border-radius: 12px;
+  width: min(640px, 95vw);
+  padding: 20px;
+  color: inherit;
+  box-shadow: 0 15px 70px #11273740;
+}
+dialog::backdrop {
+  background: #102e4066;
+}
+.entries {
+  height: 50vh;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+  margin: 12px 0;
+}
+#status[role="alert"] {
+  color: #a73524;
+}
+@media (max-width: 950px) {
+  main {
+    grid-template-columns: 190px minmax(0, 1fr);
+    height: auto;
+  }
+  nav {
+    grid-row: 1/3;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+  }
+  aside {
+    grid-column: 2;
+  }
+  footer {
+    bottom: 0;
+  }
+}
+@media (max-width: 620px) {
+  main {
+    display: block;
+  }
+  nav {
+    max-height: 200px;
+    position: static;
+  }
+  section,
+  aside {
+    padding: 16px;
+  }
+  header {
+    font-size: 15px;
+  }
+  header small {
+    max-width: 38%;
+  }
+}

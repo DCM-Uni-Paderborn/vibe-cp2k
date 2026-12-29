@@ -129,13 +129,13 @@ def block(o, total, axes, mult, natoms=None):
             str(i) for ids in lists for i in ids
         )
     if (o.as_selection == "Manual" and nel > total) or (
-        o.active == "vibe-qc SCI" and o.as_target < 1
+        o.active in ("vibe-qc SCI", "Native SCI") and o.as_target < 1
     ):
         raise ValueError("Check the active electron count or determinant target")
     solver = "# vibe-cp2k solver = " + chosen
     if o.active == AUTO_CI and o.as_selection == "Manual":
         solver += f"\n# Exact CI: {count} determinants, {count * 8} bytes per real vector"
-    if o.active == "vibe-qc SCI":
+    if o.active in ("vibe-qc SCI", "Native SCI"):
         solver += f"\n# vibe-cp2k determinants = {o.as_target}"
     from .schema import catalog
 
@@ -228,7 +228,9 @@ def worker_command(name, text):
     ]
     if name.startswith("vibe-qc"):
         args += ["--backend", "vibe"]
-    if name == "vibe-qc SCI":
+    if name == "PySCF SCI":
+        args += ["--backend", "pyscf"]
+    if name in ("vibe-qc SCI", "Native SCI"):
         m = re.search(r"(?m)^\s*# vibe-cp2k determinants = ([1-9]\d*)\s*$", text)
         if not m:
             raise ValueError("Missing SCI determinant target")

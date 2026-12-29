@@ -8,12 +8,17 @@ KIND = "x_cp2k.pw"
 SID = "pw"
 
 
+def identifiers(section):
+    suffix = (section.model_extra or {}).get("x_pw_suffix", "") if section.id != "bands" else ""
+    return SID + suffix, suffix
+
+
 def available(reader, section):
     return (
         section.kind == "bands"
-        and section.id == "bands"
-        and reader.has_section(SID)
-        and reader.get_section(SID).kind == KIND
+        and (section.id == "bands" or (section.model_extra or {}).get("x_pw_suffix"))
+        and reader.has_section(identifiers(section)[0])
+        and reader.get_section(identifiers(section)[0]).kind == KIND
     )
 
 
@@ -98,63 +103,147 @@ def transform(g, coeff, k, lattice, n):
     return psi
 
 
-def evaluate(reader, req):
+def block(reader, sid, meta, i):
+    if not 0 <= i < len(meta["kpoints"]):
+        raise ValueError("Choose a valid 1-based mesh point")
+    g = reader.read_binary_member(sid, f"g_{i}")
+    raw = reader.read_binary_member(sid, f"c_{i}")
+    if (
+        g.ndim != 2
+        or g.shape[1] != 3
+        or g.dtype.kind != "i"
+        or raw.shape != (meta["bands"], meta["components"], len(g), 2)
+        or not np.isfinite(raw).all()
+    ):
+        raise ValueError("Check the QVF plane-wave block")
+    g = g.astype(np.int64)
+    c = raw[..., 0] + 1j * raw[..., 1]
+    if meta["gamma_reduced"]:
+        keep = np.any(g != 0, axis=1)
+        g = np.vstack((g, -g[keep]))
+        c = np.concatenate((c, c[..., keep].conj()), axis=-1)
+    return g, c
+
+
+def derivatives(reader, sid, meta, lattice, req):
+    """Spectral gradients in bohr. Use the spin-summed current-corrected ELF."""
+    n = req.grid
+    rho = np.zeros((n,) * 3)
+    current = np.zeros((3, n, n, n), complex)
+    kinetic = np.zeros_like(rho)
+    occ = reader.read_binary_member(sid, "occupations")
+    weights = np.array(meta["weights"])
+    if (
+        occ.shape != (len(meta["kpoints"]), meta["bands"])
+        or not np.all(np.isfinite(occ))
+        or not np.isclose(weights.sum(), 1)
+        or not np.all(weights > 0)
+    ):
+        raise ValueError("Invalid plane-wave weights or occupations")
+    reciprocal = 2 * np.pi * np.linalg.inv(lattice).T
+    for i, k in enumerate(meta["kpoints"]):
+        g, c = block(reader, sid, meta, i)
+        q = (g + k) @ reciprocal
+        for row, f in zip(c, occ[i], strict=True):
+            if f <= 0:
+                continue
+            u = row * np.sqrt(f * weights[i])
+            psi = transform(g, u, k, lattice, n)
+            rho += (abs(psi) ** 2).sum(axis=0)
+            for a in range(3):
+                d = transform(g, u * (1j * q[:, a]), k, lattice, n)
+                current[a] += (psi.conj() * d).sum(axis=0)
+                kinetic += (abs(d) ** 2).sum(axis=0)
+            if req.field == "laplacian":
+                dd = transform(g, u * (-np.sum(q * q, axis=1)), k, lattice, n)
+                kinetic += (psi.conj() * dd).real.sum(axis=0)
+    if req.field == "laplacian":
+        return 2 * kinetic
+    safe = np.maximum(rho, 1e-10)
+    excess = 0.5 * np.maximum(0, kinetic - (abs(current) ** 2).sum(axis=0) / safe)
+    uniform = 0.3 * (3 * np.pi**2) ** (2 / 3) * safe ** (5 / 3)
+    regular = req.convention == "cp2k"
+    elf = 1 / (1 + ((excess + (2.87e-5 if regular else 0)) / uniform) ** 2)
+    return np.where((rho <= 1e-10) | (regular & (elf < 1e-4)), 0.0, elf)
+
+
+def symmetry(g, c, k, op, reverse):
+    """Apply {R | t}, with optional time reversal, in fractional reciprocal coordinates."""
+    from .magnetism import lift
+
+    target = op.k(np.asarray(k), reverse)
+    rotated = op.k(g, reverse)
+    if not np.allclose(rotated, np.rint(rotated), rtol=0, atol=1e-8):
+        raise ValueError("Symmetry does not preserve the reciprocal lattice")
+    result = c.conj() if reverse else c
+    if len(c) == 2:
+        result = lift(op.cart, reverse) @ result
+    phase = np.exp(-2j * np.pi * ((rotated + target) @ op.translation))
+    return np.rint(rotated).astype(np.int64), result * phase, target
+
+
+def evaluate(reader, section, req, tracked=None):
     from vibeviewer.qvf import GridData
     from vibeviewer.units import BOHR_TO_ANGSTROM
 
-    from .magnetism import components, rotation
+    from .magnetism import analyse, components, rotation
 
-    meta = reader.read_json_member(SID, "metadata")
+    sid, suffix = identifiers(section)
+    meta = reader.read_json_member(sid, "metadata")
     n = req.grid
-    i = req.kpoint - 1
+    i = (tracked.kpoint if tracked else req.kpoint) - 1
     j = req.orbital - 1
-    if req.track or req.operation or req.spin != "alpha":
-        raise ValueError(
-            "Select an exported mesh point without tracking, symmetry or a separate beta channel"
-        )
-    st = reader.read_structure()
+    if req.spin != "alpha" or req.track and tracked is None:
+        raise ValueError("Check the spin channel and preceding tracking steps")
+    st = reader.read_structure(reader.named_structure_ref(section.id))
     a = np.asarray(st.lattice_vectors)
     grid = GridData(
         origin=np.zeros(3), voxel_vectors=a / (n - 1), shape=(n, n, n), units="angstrom"
     )
     lattice = a / BOHR_TO_ANGSTROM
+    if req.field in ("elf", "laplacian"):
+        return grid, derivatives(reader, sid, meta, lattice, req), None
     if req.field in ("density", "mx", "my", "mz"):
         from scipy.signal import resample
 
         if req.field == "density":
-            values = reader.read_volume_data("rho")
+            values = reader.read_volume_data("rho" + suffix)
         else:
-            if meta["components"] != 2 or req.angle:
-                raise ValueError("Select a native spin-density component without rotation")
-            values = reader.read_volume_data(req.field)
+            if meta["components"] != 2:
+                raise ValueError("Select a magnetic calculation")
+            if req.angle:
+                from scipy.spatial.transform import Rotation
+
+                rotation(req.axis, req.angle)
+                r = Rotation.from_rotvec(
+                    np.deg2rad(req.angle) * np.asarray(req.axis) / np.linalg.norm(req.axis)
+                ).as_matrix()
+                values = sum(
+                    w * reader.read_volume_data(key + suffix)
+                    for w, key in zip(r["xyz".index(req.field[1])], ("mx", "my", "mz"), strict=True)
+                )
+            else:
+                values = reader.read_volume_data(req.field + suffix)
         for ax in range(3):
             values = resample(values, n - 1, axis=ax)
         values = np.pad(values, ((0, 1),) * 3, mode="wrap")
         return grid, values, float(values[:-1, :-1, :-1].mean() * abs(np.linalg.det(lattice)))
-    if not 0 <= i < len(meta["kpoints"]) or not 0 <= j < meta["bands"]:
-        raise ValueError("Choose a valid 1-based mesh point and band")
-    g = reader.read_binary_member(SID, f"g_{i}")
-    raw = reader.read_binary_member(SID, f"c_{i}")[j]
-    ns = meta["components"]
-    if (
-        g.ndim != 2
-        or g.shape[1] != 3
-        or g.dtype.kind != "i"
-        or raw.shape != (ns, len(g), 2)
-        or not np.isfinite(raw).all()
-    ):
-        raise ValueError("Check the QVF plane-wave block")
-    c = raw[..., 0] + 1j * raw[..., 1]
-    if meta["gamma_reduced"]:
-        keep = np.any(g != 0, axis=1)
-        g = np.vstack((g, -g[keep]))
-        c = np.hstack((c, c[:, keep].conj()))
-    if ns == 2 and req.field == "spinor":
+    g, states = block(reader, sid, meta, i)
+    if not 0 <= j < len(states):
+        raise ValueError("Choose a valid band index")
+    c = states[j] if tracked is None else tracked.coefficients.reshape(states[j].shape)
+    k = meta["kpoints"][i]
+    if req.operation:
+        group = analyse(reader, section, req.moments)
+        if req.operation > len(group.operations):
+            raise ValueError("Operation outside this magnetic group")
+        g, c, k = symmetry(g, c, k, *group.operations[req.operation - 1])
+    if len(c) == 2 and req.field == "spinor":
         c = rotation(req.axis, req.angle) @ c
-    psi = transform(g, c, meta["kpoints"][i], lattice, n)
-    if ns == 2 and req.field == "spinor":
+    psi = transform(g, c, k, lattice, n)
+    if len(c) == 2 and req.field == "spinor":
         return grid, components(*psi)[req.component], None
-    if ns == 1 and req.field == "mo":
+    if len(c) == 1 and req.field == "mo":
         return (
             grid,
             {"real": psi[0].real, "imag": psi[0].imag, "magnitude": abs(psi[0])}[req.component],

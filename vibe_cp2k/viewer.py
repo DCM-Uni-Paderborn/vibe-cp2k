@@ -47,6 +47,7 @@ def controls(v, html, ctrl):
                     size="small",
                     style="text-transform:none",
                 )
+            v.VBtn("Workflows", size="small", click=ctrl.cp_workflows)
         for title, items in groupby(installed_fields(), key=lambda f: f["group"]):
             fields = list(items)
             visible = " || ".join(
@@ -299,6 +300,28 @@ def bind(viewer):
             state.cpgen_kmesh and state.cpgen_scf in ("LS_SCF", "OT")
         ):
             state.cpgen_scf = "Auto"
+
+    @viewer.ctrl.set("cp_workflows")
+    def workflows():
+        from .workflows import desktop, snapshot
+
+        try:
+            values = {f["key"]: getattr(state, "cpgen_" + f["key"], f["default"]) for f in FIELDS}
+            ctx = snapshot(
+                current(viewer),
+                values,
+                integer(state.calc_charge),
+                integer(state.calc_multiplicity),
+                state.cp2k_mpi,
+                state.cp2k_omp,
+                tuple(state.frozen_atoms or ()),
+            )
+            path = getattr(viewer.reader, "path", None)
+            if path and str(path).lower().endswith(".qvf") and not viewer.reader.has_edit_overlay:
+                ctx["qvf"] = str(path)
+            state.cp_check_result = desktop(ctx)["message"]
+        except (ValueError, TypeError, RuntimeError, OSError) as exc:
+            state.cp_check_result = str(exc)
 
     @viewer.ctrl.trigger("cp_studio")
     def studio(data):

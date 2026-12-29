@@ -1,0 +1,214 @@
+"""Structured scientific workflows. Both desktop and CLI use the same parameters."""
+
+import json
+from pathlib import Path
+
+XYZ = ("xyz", "Structure · XYZ", "file", "@job/structure.xyz")
+BOX = ("box", "Cell · 3 lengths or 9 entries in Å", "text", "")
+FORMS = {
+    "Automatic convergence": [
+        XYZ,
+        BOX,
+        ("axis", "Scan", ["cutoff", "rel_cutoff", "kmesh", "eps", "quadrature"], "cutoff"),
+        ("values", "Ordered settings · one per line", "area", "200\n300\n400\n500"),
+        ("tolerance", "Energy tolerance · Ha", "number", 1e-5),
+        ("stable", "Consecutive changes below tolerance", "number", 2),
+    ],
+    "Transition state": [
+        XYZ,
+        BOX,
+        ("steps", "Dimer iterations", "number", 5),
+        ("rotation", "Rotation iterations", "number", 3),
+        ("dr", "Dimer separation · bohr", "number", 0.001),
+        ("direction", "Orientation · three components per atom, optional", "area", ""),
+        ("check", "Verify curvature", ["Skip", "Vibrational analysis"], "Skip"),
+    ],
+    "Statistical uncertainty": [
+        ("file", "Scalar time series", "file", ""),
+        ("column", "Column · one-based", "number", 1),
+        ("skip", "Skip rows", "number", 0),
+        ("block", "Block length · 0 for automatic", "number", 0),
+        ("samples", "Bootstrap samples", "number", 500),
+        ("seed", "Seed", "number", 32),
+    ],
+    "Periodic correlation": [
+        XYZ,
+        BOX,
+        ("theory", "Post-HF model", ["G0W0", "RI-RPA", "RI-MP2"], "G0W0"),
+        ("mesh", "RPA or screening mesh · Γ reference for GW", "text", "3 3 3"),
+        ("sigma_mesh", "Self-energy mesh", "text", "2 2 2"),
+        ("poles", "Quadrature points", "number", 8),
+        ("occ", "Occupied levels", "number", 1),
+        ("virt", "Empty levels", "number", 1),
+        ("cut", "Exchange truncation · Å (MP2)", "number", 2),
+    ],
+    "Excitons": [
+        XYZ,
+        BOX,
+        ("model", "BSE", ["Full", "TDA"], "Full"),
+        ("states", "States", "number", 5),
+        ("poles", "Quadrature points", "number", 32),
+        ("nto", "Natural transition orbitals", ["Weights", "Cubes", "Off"], "Weights"),
+    ],
+    "XAS": [
+        XYZ,
+        BOX,
+        ("site", "Core atom · index", "number", 1),
+        ("shell", "Shell", ["1s", "2s", "2p"], "1s"),
+        ("states", "Core states", "number", 6),
+        ("basis_ae", "All-electron basis", "text", "3-21G*"),
+    ],
+    "RIXS": [
+        XYZ,
+        BOX,
+        ("site", "Core atom · index", "number", 1),
+        ("shell", "Shell", ["1s", "2s", "2p"], "1s"),
+        ("states", "Core states", "number", 6),
+        ("valence", "Valence states", "number", 2),
+        ("basis_ae", "All-electron basis", "text", "3-21G*"),
+    ],
+    "Raman": [
+        XYZ,
+        BOX,
+        ("dx", "Displacement · bohr", "number", 0.001),
+        ("eps_lr", "Response threshold", "number", 1.0e-6),
+    ],
+    "Nonlinear optics": [
+        XYZ,
+        BOX,
+        ("order", "Susceptibility order", "number", 2),
+        ("elements", "Tensor components · blank for all", "text", ""),
+        ("mesh", "Mesh", "text", "1 1 1"),
+        ("omega", "Photon energy in eV · value or start stop step", "text", "1.0"),
+    ],
+    "Kubo": [
+        XYZ,
+        BOX,
+        ("temperature", "Temperature · K", "number", 300),
+        ("dissipation", "Broadening · K", "number", 300),
+        ("window", "Chemical potential range · Ha", "text", "-0.35 -0.25"),
+        ("points", "Chemical potentials", "number", 5),
+    ],
+    "NEGF bias sweep": [
+        XYZ,
+        BOX,
+        ("transport_layers", "Seven ordered atom groups · JSON", "area", ""),
+        ("biases", "Bias voltages · V", "text", "-0.1 0 0.1"),
+    ],
+    "CDFT": [
+        XYZ,
+        BOX,
+        ("atoms", "Constrained atoms", "text", "1"),
+        ("coeff", "Weights per atom", "text", ""),
+        ("constraint", "Observable", ["CHARGE", "MAGNETIZATION"], "CHARGE"),
+        ("target", "Target", "number", 0),
+        ("strength", "Initial multiplier · Ha", "number", 0.0),
+        ("cycles", "Constraint iterations", "number", 12),
+    ],
+    "ALMO": [
+        XYZ,
+        BOX,
+        ("fragments", "Fragment sizes in coordinate order · e.g. 3 3", "text", ""),
+        ("delocalize", "Delocalization", ["XALMO_X", "XALMO_SCF", "XALMO_1DIAG"], "XALMO_X"),
+        ("radius", "Cutoff factor", "number", 1.4),
+    ],
+    "Wannier": [XYZ, BOX, ("algorithm", "Localization", ["CRAZY", "JACOBI"], "CRAZY")],
+    "SCCS": [
+        XYZ,
+        BOX,
+        ("epsilon", "Relative permittivity", "number", 78.36),
+        ("mixing", "Solvent mixing", "number", 0.6),
+    ],
+    "RESP": [
+        XYZ,
+        BOX,
+        ("equal", "Atoms of equal charge per row", "area", ""),
+        ("stride", "Grid stride", "number", 2),
+        ("rmin", "Inner radius scale", "number", 1),
+        ("rmax", "Outer radius scale", "number", 2),
+    ],
+    "Frozen density embedding": [
+        XYZ,
+        BOX,
+        ("fragment", "Active subsystem · XYZ in cell coordinates", "file", ""),
+        ("solver", "PySCF solver", ["HF", "PBE"], "HF"),
+        ("basis_a", "Subsystem basis", "text", "sto-3g"),
+        ("charge_a", "Subsystem charge", "number", 0),
+        ("spin_a", "Subsystem 2S", "number", 0),
+        ("cycles", "Maximum density updates", "number", 6),
+        ("mixing", "Subsystem mixing", "number", 1),
+    ],
+    "Coupled dynamics": [
+        XYZ,
+        BOX,
+        (
+            "driver",
+            "Interaction",
+            ["Adaptive QM/MM", "EMBED", "MiMiC", "CP2K energy and forces"],
+            "Adaptive QM/MM",
+        ),
+        ("steps", "Integration steps", "number", 1),
+        ("dt", "Time step · fs", "number", 0.1),
+        ("constraints", "Fixed distances · i j length in Å per row", "area", ""),
+        ("cells", "Prescribed cells · 3 lengths or 9 entries per step in Å", "area", ""),
+        ("velocities", "Initial velocities · Å/fs per atom, blank for zero", "area", ""),
+        ("qm_atoms", "Permanent QM atoms / MiMiC QM selection", "text", ""),
+        ("qm_groups", "Adaptive groups · charge and atoms per row", "area", ""),
+        ("offsets", "QM minus MM reference · Ha per adaptive group", "text", ""),
+        ("qm_enter", "Inner radius · Å", "number", 3),
+        ("qm_leave", "Outer radius · Å", "number", 4),
+        ("embed_indices", "EMBED fragment index lists", "text", ""),
+        ("embed_multiplicities", "EMBED fragment multiplicities", "text", ""),
+        ("mimic", "MiMiC partner directory", "file", ""),
+        ("qm_box", "MiMiC QM box · Å", "text", ""),
+        ("delta", "EMBED central displacement · Å", "number", 0.005),
+    ],
+}
+
+
+def run(spec, dest, plan, charge, mult):
+    from .core import Structure
+
+    source = Path(spec).absolute()
+    config = json.loads(source.read_text())
+    mode = config["protocol"]
+    if mode not in FORMS:
+        raise ValueError("Select an available experiment")
+    values = {k: v for k, _, _, v in FORMS[mode]}
+    for k, v in config.get("values", {}).items():
+        if k not in values:
+            raise ValueError(f"Unknown option {k}")
+        values[k] = v
+    for k, _, kind, _ in FORMS[mode]:
+        if kind == "file" and values[k]:
+            values[k] = (source.parent / values[k]).expanduser().resolve(strict=True)
+    opts = dict(config.get("settings", {}))
+    if values.get("box"):
+        opts["box"] = values["box"]
+    xyz = Structure.from_xyz(values["xyz"]) if "xyz" in values else None
+    target = Path(dest).absolute()
+    target.mkdir()
+    if mode == "Coupled dynamics":
+        from .coupled import simulate
+
+        result = simulate(xyz, values, opts, target, plan, charge, mult)
+    elif mode in ["CDFT", "ALMO", "Wannier", "SCCS", "RESP", "Frozen density embedding"]:
+        from .electronic import run as execute
+
+        result = execute(mode, xyz, values, opts, target, plan, charge, mult)
+    elif mode in ["XAS", "RIXS", "Raman", "Nonlinear optics", "Kubo", "NEGF bias sweep"]:
+        from .optics import run as execute
+
+        result = execute(mode, xyz, values, opts, target, plan, charge, mult)
+    elif mode in ["Periodic correlation", "Excitons"]:
+        from .post import run as execute
+
+        result = execute(mode, xyz, values, opts, target, plan, charge, mult)
+    elif mode in ["Automatic convergence", "Transition state", "Statistical uncertainty"]:
+        from .automation import run as execute
+
+        result = execute(mode, xyz, values, opts, target, plan, charge, mult)
+    else:
+        raise ValueError("Missing implementation")
+    (target / "results.json").write_text(json.dumps(result, allow_nan=False, indent=2))
+    return result

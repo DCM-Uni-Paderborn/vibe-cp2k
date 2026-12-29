@@ -956,6 +956,11 @@ def build(structure, values, charge=0, mult=1, frozen=(), ranks=1, *, hf_referen
 
     text = _build(structure, values, charge, mult, frozen, ranks, hf_reference=hf_reference)
 
+    nodes = integer(values.get("nodes", 1))
+    if nodes < 1 or integer(ranks) % nodes:
+        raise ValueError("Select equal MPI ranks on each cluster node")
+    if nodes > 1:
+        text = f"# VIBE_CP2K NODES {nodes}\n" + text
     choice = values.get("gpu_layout", "Automatic")
     if choice != "Automatic":
         if layout(text):

@@ -26,7 +26,9 @@ def gw_table(block):
 
 def bse_lines(log):
     """Match the energy and optical tables by eigenproblem and state index."""
-    rows = re.findall(r"(?m)^\s*BSE\|\s+(\d+)\s+(Singlet|Triplet)\s+-(ABBA|TDA)-\s+(\S+)\s*$", log)
+    rows = re.findall(
+        r"(?m)^\s*BSE\|\s+(\d+)\s+(Singlet|Triplet|UKS)\s+-(ABBA|TDA)-\s+(\S+)\s*$", log
+    )
     if not rows:
         return {}
     spin, mode = rows[0][1:3]
@@ -40,7 +42,8 @@ def bse_lines(log):
             raise ValueError("Inconsistent BSE excitation table")
         levels.append({"state": int(i), "energy_eV": float(e)})
     props = re.findall(
-        r"(?m)^\s*BSE\|\s+(\d+)\s+-(ABBA|TDA)-\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$", log
+        r"(?m)^[ \t]*BSE\|[ \t]+(\d+)[ \t]+-(ABBA|TDA)-[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]*$",
+        log,
     )
     if props:
         for state, (i, solver, x, y, z, f) in zip(levels, props, strict=True):

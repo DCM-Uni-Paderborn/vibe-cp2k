@@ -35,8 +35,37 @@ def enrich(data, log):
         for state in states.values():
             if gap is not None:
                 state["qp_gap_minus_excitation_eV"] = gap - state["energy_eV"]
-        for n, i, direction, a, mode, value in re.findall(
-            r"(?m)^\s*BSE\|\s+(\d+)\s+(\d+)\s+(=>|<=)\s+(\d+)\s+-(TDA|ABBA)-\s+([\d.Ee+-]+)\s*$",
+        block = log.split("Exciton descriptors from solving the BSE", 1)
+        if len(block) > 1:
+            for n, *row in re.findall(
+                r"(?m)^[ \t]*BSE\|[ \t]+(\d+)" + r"[ \t]+([-\d.]+)" * 6 + r"[ \t]*$",
+                block[1].split("We can restrict")[0],
+            ):
+                if int(n) in states:
+                    states[int(n)]["exciton"] = dict(
+                        zip(
+                            (
+                                "norm",
+                                "centroid_distance_A",
+                                "electron_spread_A",
+                                "hole_spread_A",
+                                "size_A",
+                                "correlation",
+                            ),
+                            map(float, row),
+                            strict=True,
+                        )
+                    )
+        for n, m, j, value in re.findall(
+            r"(?m)^[ \t]*BSE\|[ \t]+(\d+)[ \t]+-(ABBA|TDA)-[ \t]+(\d+)[ \t]+([\d.Ee+-]+)[ \t]*$",
+            log,
+        ):
+            if int(n) in states and m == data["bse_diagonalization"].strip("-"):
+                states[int(n)].setdefault("nto_weights", []).append(
+                    {"index": int(j), "weight": float(value)}
+                )
+        for n, spin, i, direction, a, mode, value in re.findall(
+            r"(?m)^\s*BSE\|\s+(\d+)\s+(?:([αβ])\s+)?(\d+)\s+(=>|<=)\s+(\d+)\s+-(TDA|ABBA)-\s+([\d.Ee+-]+)\s*$",
             log,
         ):
             state = states.get(int(n))
@@ -44,6 +73,7 @@ def enrich(data, log):
                 continue
             state.setdefault("printed_components", []).append(
                 {
+                    **({"spin": "alpha" if spin == "α" else "beta"} if spin else {}),
                     "occupied": int(i),
                     "virtual": int(a),
                     "channel": "X" if direction == "=>" else "Y",

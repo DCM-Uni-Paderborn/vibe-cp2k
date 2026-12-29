@@ -79,6 +79,7 @@ def reset_choices(state):
     state.series_enabled = False
     state.series_bloch = False
     state.series_unrestricted = False
+    state.series_plane = False
     state.series_soc = False
     state.series_choices = []
     state.series_kitems = []
@@ -148,8 +149,12 @@ def update_choices(reader, state, section):
         return
     from .plane_waves import available
 
+    state.series_plane = False
     if available(reader, wf):
-        meta = reader.read_json_member("pw", "metadata")
+        from .plane_waves import identifiers
+
+        state.series_plane = True
+        meta = reader.read_json_member(identifiers(wf)[0], "metadata")
         state.series_bloch = True
         state.series_soc = meta["components"] == 2
         state.series_unrestricted = False
@@ -297,7 +302,8 @@ async def compute(viewer, whole):
         section = reader.get_section(sid)
         spinor = state.series_mode == "spinor"
         magnetic = state.series_mode in ("spinor", "mx", "my", "mz")
-        if spinor and state.series_operation and whole and state.series_md:
+        symmetry = spinor or (getattr(state, "series_plane", False) and state.series_mode == "mo")
+        if symmetry and state.series_operation and whole and state.series_md:
             raise ValueError(
                 "Select one frame for a magnetic operation. Indices can change during MD."
             )
@@ -320,8 +326,8 @@ async def compute(viewer, whole):
             path,
             axis=tuple(map(float, state.series_axis.split())) if magnetic else (0.0, 0.0, 1.0),
             angle=float(state.series_angle) if magnetic else 0.0,
-            moments=parse_moments(state.series_moments) if spinor else (),
-            operation=int(state.series_operation or 0) if spinor else 0,
+            moments=parse_moments(state.series_moments) if symmetry else (),
+            operation=int(state.series_operation or 0) if symmetry else 0,
         )
         if not math.isfinite(float(state.series_iso)) or float(state.series_iso) <= 0:
             raise ValueError("Enter a positive isovalue")
@@ -423,6 +429,7 @@ def bind(viewer):
     state.series_spin = "alpha"
     state.series_iso = 0.05
 
+    state.series_plane = False
     state.series_soc = False
     state.series_ops = []
     state.series_operation = 0
@@ -450,7 +457,9 @@ def bind(viewer):
         try:
             wf = current()
             group = analyse(viewer.reader, wf, parse_moments(state.series_moments))
-            k = viewer.reader.read_wavefunction_bloch(wf.id).kpoints[int(state.series_k) - 1]
+            from .magnetism import mesh
+
+            k = mesh(viewer.reader, wf)[int(state.series_k) - 1]
             state.series_ops = state.series_ops + list(choices(group, k))
             state.series_group = group.label
         except (ValueError, TypeError, KeyError, IndexError, RuntimeError) as exc:
@@ -478,8 +487,11 @@ def bind(viewer):
                 idx = int(state.series_k) - 1, int(state.series_mo) - 1
                 if min(idx) < 0:
                     return
-                energy = reader.read_binary_member("pw", "eigenvalues_Ha")[idx]
-                occ = reader.read_binary_member("pw", "occupations")[idx]
+                from .plane_waves import identifiers
+
+                sid = identifiers(current())[0]
+                energy = reader.read_binary_member(sid, "eigenvalues_Ha")[idx]
+                occ = reader.read_binary_member(sid, "occupations")[idx]
                 state.series_energy = (
                     f"Band {idx[1] + 1} · {energy * HARTREE_TO_EV:.5f} eV · occupation {occ:.4g}"
                 )
@@ -604,6 +616,9 @@ def controls(v, html, ctrl):
                     label="Spinor component",
                     **opts,
                 )
+            with html.Div(
+                v_if=("series_mode === 'spinor' || (series_plane && series_mode === 'mo')",)
+            ):
                 v.VTextarea(
                     v_model=("series_moments",),
                     rows=2,

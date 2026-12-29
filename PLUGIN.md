@@ -1,10 +1,12 @@
 # vibe-cp2k · desktop integration
 
+[Open Workflows and use the scientific protocols](#desktop-workflows)
+
 Install the wheel into the Python 3.12 environment shared by the two applications. Quit and restart
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-0.31.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-0.32.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -559,7 +561,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-0.31.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-0.32.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~
@@ -1323,3 +1325,120 @@ spin indexing. Otherwise it selects PySCF FCI. AVAS selects PySCF FCI
 because the projection fixes the dimension at run time. Install the chosen
 client before launching. Explicit solver choices retain their existing
 validation. Selected CI remains a separate, approximate option.
+
+## Desktop workflows
+
+Open **Workflows** in a compatible Viewer or Sketcher CP2K panel, or
+start `vibe-cp2k-workflows --jobs ./work` directly. The button takes
+a snapshot of the editor structure and settings. Reopen it after
+changing the structure. Select **Scientific workflows** for the protocol
+forms. Other commands have separate forms, including WHAM/MBAR, model
+management, fitting Hubbard parameters from converged MTLR output,
+adaptive snapshot analysis and EMBED optimization. Open an output QVF
+in Viewer for interactive inspection.
+
+The local process serves a private loopback session and can read files
+and launch calculations with your account. Keep its browser URL private.
+Use trusted inputs and models. Runs have separate job folders. Check the
+log and result files there if you close the browser. Closing the page does
+not cancel a calculation or remove a submitted job from a cluster queue.
+
+### Repeat a protocol from a file
+
+Each protocol uses `protocol`, optional CP2K `settings` and form `values`.
+Paths in a protocol file are relative to that file. Use a fresh output
+directory. This short example needs only the base wheel.
+
+```sh
+printf '%s\n' 1 4 2 3 6 8 7 5 10 9 2 5 > series.dat
+echo '{"protocol":"Statistical uncertainty","values":{"file":"series.dat","block":2,"samples":200,"seed":32}}' > stats.json
+vibe-cp2k --experiment stats.json -o stats
+```
+
+Read `stats/results.json` for the mean, effective sample count and a
+95% interval based on circular block resampling. Choose blocks long enough
+to preserve relevant correlations. Check sensitivity to their length.
+For WHAM or MBAR, optional `"bootstrap":{"samples":200,"block":5}`
+resamples each window. `"path":[[1.0],[3.0]]` finds a path of least
+maximum free energy between two sampled endpoints in collective-variable
+units. Give one coordinate per dimension. Inspect accepted replicates
+and per-bin counts before interpreting the uncertainty.
+
+For a CP2K calculation, supply an XYZ file and use the appropriate charge,
+multiplicity, cell and electronic settings. For example, save the following
+as `scan.json` next to `water.xyz`.
+
+```json
+{
+  "protocol": "Automatic convergence",
+  "settings": {"boundary": "NONE"},
+  "values": {
+    "xyz": "water.xyz", "box": "14 14 14", "axis": "cutoff",
+    "values": "200\n300\n400\n500", "stable": 2, "tolerance": 0.00001
+  }
+}
+```
+
+Run `vibe-cp2k --experiment scan.json --mpi 2 --omp 1 -o convergence`.
+The energy criterion requires consecutive differences below the specified
+tolerance in hartree. Inspect the series if the criterion is never reached.
+The dimer protocol accepts a starting direction and optional frequency
+check. Confirmation requires convergence and one mode below −20 cm⁻¹.
+Verify the mode and its connections to the intended minima.
+
+### Independent calculations and electronic trajectories
+
+For **Calculation series**, a minimal `grid.json` contains
+`{"xyz":"water.xyz","grid":{"cutoff":[200,300],"rel_cutoff":[40,60]}}`.
+Use `vibe-cp2k --series grid.json --prepare-only -o prepared` to inspect
+the four decks. Omit `--prepare-only` and change the output directory
+to execute. `--parallel 2` permits two simultaneous local jobs, each
+with its own MPI and thread allocation. Alternatively supply
+`{"decks":["first","second"]}` with clean input folders containing
+`calculation.inp` and the required files. Inspect `series.json` and the
+individual case folders. A site adapter can add `--target` profiles and
+handle scheduling, output retrieval and cluster-specific GPU mapping.
+For multiple nodes set `settings.nodes` and distribute the MPI ranks
+evenly. Remote receipts indicate submission. Check final job states
+before using the results.
+
+With a compatible SIRIUS build and the plane-wave exporter, run
+`vibe-cp2k --pw-series md.xyz --settings periodic.json --frames 1-3 -o replay`.
+Supply a periodic cell in the settings if the trajectory lacks one.
+Each selected geometry gets a fresh SCF calculation on the full grid.
+Use `replay/trajectory.qvf` to inspect bands, spinors and grids. Overlap
+tracking compares common reciprocal vectors and treats degenerate spaces
+together. The spin-summed ELF and Laplacian use spectral derivatives of
+the stored plane waves. These quantities describe the exported states.
+An independent SCF replay cannot recover a lost time-dependent phase.
+
+### Protocol choices and limits
+
+* **Coupled dynamics** integrates constrained distances with optional
+  prescribed cell matrices, one per step. A prescribed schedule imposes
+  strain without barostat dynamics. Adaptive QM/MM needs consistent
+  QM-minus-MM reference energies in hartree for every switching group.
+  The energy gradient includes derivatives of switching weights. Up to
+  six groups can switch at once. EMBED uses central differences. MiMiC
+  requires orthorhombic cells and the [partner setup](PARTNERS.md).
+* **CDFT**, **ALMO**, **Wannier**, **SCCS** and **RESP** expose charge or
+  magnetization constraints, ordered fragment sizes, orbital centres,
+  solvent response and fitted charges. Check atom indices and equivalences.
+  **Frozen density embedding** exchanges grids with a PySCF HF or PBE
+  subsystem. Place both fragments in the same coordinates and check the
+  grid charge and the density iteration history.
+* **XAS** and **RIXS** use a selected core site and a compatible all-electron
+  basis. The broadened RIXS map uses printed dipoles and relative intensity.
+  **Raman** uses finite displacements and response calculations.
+  **Nonlinear optics** handles orders two through five. **Kubo** returns
+  transport tensors. **NEGF bias sweep** expects seven ordered contact
+  and device groups. Inspect transmission and current before interpreting
+  numerical derivatives.
+* **Periodic correlation** uses a Γ reference for GW with separate
+  screening and self-energy grids, Γ-point RI-MP2 with truncated exchange,
+  or periodic RI-RPA. **Excitons** supports full and TDA BSE, natural
+  transition orbitals where available, and labelled open-shell channels.
+  Printed component weights cannot recover signed amplitudes or missing
+  unrestricted descriptors. For active spaces, **Native SCI** and
+  **PySCF SCI** use CP2K's `client-sci.py` with different backends.
+  Configure `CP2K_ACTIVE_SPACE_TOOLS` and `CP2K_SOLVER_PYTHON`.

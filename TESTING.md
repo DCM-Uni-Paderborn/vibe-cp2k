@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-0.31.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-0.32.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-0.31.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-0.32.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -48,6 +48,30 @@ The external calculation files are excluded from release archives.
 ```sh
 python integration/verify.py development --corpus /path/to/reference-root
 ```
+
+## Short workflow checks for 0.32.0
+
+The core suite checks command coverage, rejection of unauthenticated
+sessions, plane-wave derivatives, force interpolation, state assignment,
+spectral parsing and statistical resampling. Use `vibe-cp2k-workflows`
+with the desktop dependencies to exercise the forms interactively.
+For an inexpensive check of the installation, run the scalar example
+in [Desktop workflows](PLUGIN.md#desktop-workflows).
+
+Short macOS and Linux calculations covered two Si snapshots with SIRIUS,
+a constrained step with each of three coupling modes, CDFT, ALMO, Wannier
+centres, SCCS, RESP, a He subsystem in a He environment, XAS, RIXS,
+Raman, nonlinear response, Kubo and a transport sweep. Further checks
+included periodic GW, RPA and MP2, molecular BSE and selected CI.
+For H2 with two electrons in two active orbitals, both selected-CI
+clients gave −1.13229729 Ha. The short dimer run found two imaginary
+modes. The workflow correctly withheld first-order saddle confirmation.
+
+Site checks included two CPU nodes for MPI, two i-PI clients on separate
+nodes, a queued series and model runs on an A100. These checks require a
+separate scheduler adapter, CP2K binaries and model files. They are outside
+public CI. Short calculations test data flow and numerical consistency.
+Production use requires system-specific convergence and sampling checks.
 
 ## Short workflow checks for 0.31.0
 
