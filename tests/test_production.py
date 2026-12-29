@@ -11,6 +11,7 @@ from vibe_cp2k.active import block, dimensions, space_plan, worker_command
 from vibe_cp2k.core import Atom, Structure
 from vibe_cp2k.fields import AUTO_CI, FIELDS
 from vibe_cp2k.generator import build, options
+from vibe_cp2k.inputs import _index
 from vibe_cp2k.mdstats import audit_energy
 from vibe_cp2k.methods import sirius
 
@@ -88,7 +89,15 @@ class Production(unittest.TestCase):
             restart = Path(tmp) / "old state.mps"
             restart.touch()
             settings["dmrg_restart"] = str(restart)
-            with patch("vibe_cp2k.schema.catalog", return_value={"paths": {}}):
+            # Input generation needs only alias records, even before CP2K is installed.
+            data = Path(tmp)
+            (data / "BASIS_SET").write_text("H DZVP-ALL\n")
+            (data / "POTENTIAL").write_text("H ALL\n")
+            with (
+                patch("vibe_cp2k.quickstep.DATA", data),
+                patch("vibe_cp2k.quickstep._index", side_effect=lambda name: _index(data / name)),
+                patch("vibe_cp2k.schema.catalog", return_value={"paths": {}}),
+            ):
                 text = build(structure, settings, mult=2)
                 roks = build(structure, dict(settings, as_selection="Canonical ROKS"), mult=2)
             self.assertIn("UKS T", text)
