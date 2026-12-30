@@ -416,7 +416,8 @@ def worker_command(name, text):
 def worker_environment(command, env):
     """Keep the one socket client outside the CP2K MPI world."""
     worker = env | {"OMP_NUM_THREADS": "1"}
-    if Path(command[0]).name == "srun":
+    step = env.get("SLURM_STEP_ID")
+    if Path(command[0]).name == "srun" or (step is not None and not step.isdecimal()):
         # A batch shell may advertise PROCID=0 and STEP_ID=batch. Neither
         # describes this standalone Python process. Keep the allocation and
         # its CPU/GPU visibility, and pass the server its original environment.

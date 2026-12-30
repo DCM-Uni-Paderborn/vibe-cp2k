@@ -1,6 +1,7 @@
 """Correlated occupation selection and the isolated periodic CASCI worker."""
 
 import json
+import os
 import subprocess
 from contextlib import chdir
 from pathlib import Path
@@ -39,7 +40,7 @@ def select(dm, indices, ne, enter, leave, previous):
 
 
 def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
-    from .active import CLIENTS, WORKER
+    from .active import CLIENTS, WORKER, worker_environment
     from .generator import build, geometry, options
 
     if (mult != 1 and mode != "Periodic CASCI") or opts.get("spin") == "UKS":
@@ -58,7 +59,10 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
             clients=str(CLIENTS),
         )
         (folder / "periodic.json").write_text(json.dumps(spec, allow_nan=False))
-        subprocess.run([WORKER, "-IB", Path(__file__).resolve()], cwd=folder, check=True)
+        command = [WORKER, "-IB", Path(__file__).resolve()]
+        subprocess.run(
+            command, cwd=folder, env=worker_environment(command, os.environ.copy()), check=True
+        )
         return json.loads((folder / "periodic-result.json").read_text())
     from .active_path import _geometries
     from .electronic import calculate

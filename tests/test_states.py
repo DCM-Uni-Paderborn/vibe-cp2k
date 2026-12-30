@@ -94,4 +94,7 @@ class SocketWorker(unittest.TestCase):
             worker, {"OMP_NUM_THREADS": "1", "SLURM_JOB_ID": "30", "CUDA_VISIBLE_DEVICES": "2"}
         )
         self.assertEqual(batch, original)
-        self.assertEqual(worker_environment(["cp2k"], batch), original | {"OMP_NUM_THREADS": "1"})
+        for step in ("batch", "batch.0", "extern"):
+            self.assertEqual(worker_environment(["cp2k"], batch | {"SLURM_STEP_ID": step}), worker)
+        numeric = batch | {"SLURM_STEP_ID": "1"}
+        self.assertEqual(worker_environment(["cp2k"], numeric), numeric | {"OMP_NUM_THREADS": "1"})
