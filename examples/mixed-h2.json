@@ -1,0 +1,16 @@
+{
+  "protocol": "Coupled dynamics",
+  "values": {
+    "xyz": "active-h2.xyz",
+    "box": "6 6 6",
+    "driver": "Dynamic MIXED",
+    "steps": 1,
+    "cell_driver": "Isotropic",
+    "mix_models": "[{\"settings\":{\"xc\":\"PBE\"},\"switch\":[1,2,0.6,1]},{\"settings\":{\"xc\":\"BLYP\"}}]"
+  },
+  "settings": {
+    "boundary": "XYZ",
+    "cutoff": 150,
+    "wavefunction": "Off"
+  }
+}

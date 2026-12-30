@@ -5,6 +5,7 @@ import json
 import numpy as np
 
 from .generator import indices, options
+from .mixing import spin
 
 
 def components(n, bonds, charges, core, fixed):
@@ -103,6 +104,7 @@ def prepare(cfg, opts, symbols, x, cell, axes, charge, folder, point, restart):
                     "method": "QMMM",
                     "qm_atoms": " ".join(map(str, sorted(atoms))),
                     "qm_charge": q,
+                    "qm_mult": spin(cfg, atoms, opts.get("qm_mult", 1)),
                     "qm_groups": "",
                 },
             )[0]

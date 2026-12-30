@@ -153,7 +153,18 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
         )
         return dict(method=mode, mu_eV=cfg["mu"], temperature_K=cfg["temperature"], **data)
     dt = float(cfg["dt"])
-    with np.load(cfg["path"], allow_pickle=False) as a:
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from .bse_dynamics import moving, packets, vectors
+
+    path = Path(cfg["path"])
+    source = (
+        nullcontext(vectors(path.read_text(errors="replace")))
+        if mode == "Exciton dynamics" and path.suffix.lower() in (".log", ".out")
+        else np.load(path, allow_pickle=False)
+    )
+    with source as a:
         if "energies" in a and "H_eV" in a:
             raise ValueError("Choose either root energies or interval Hamiltonians")
         if "energies" in a:
@@ -168,12 +179,31 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
             )
         else:
             h = a["H_eV"]
-        c = propagate(h, [complex(v) for v in cfg["initial"].split()], dt)
+        initial = [complex(v) for v in cfg["initial"].split()]
+        extra = {}
+        if "overlap" in a:
+            if "nac_fs" in a or "energies" in a:
+                raise ValueError("Supply frame Hamiltonians with overlap only")
+            c, link, s = moving(h, initial, dt, a["overlap"])
+            extra.update(transport=link, overlap_singular_values=s)
+        else:
+            if "nac_fs" in a:
+                nac = a["nac_fs"]
+                if nac.shape != h.shape or not np.allclose(
+                    nac, -nac.conj().swapaxes(-2, -1), atol=1.0e-10, rtol=0
+                ):
+                    raise ValueError("Use anti-Hermitian derivative couplings per fs")
+                h = h - 1j * HBAR * nac
+                extra.update(nac_fs=nac)
+            c = propagate(h, initial, dt)
         time = np.arange(len(c)) * dt
         out = {"method": mode, "time_fs": time.tolist(), "populations": (abs(c) ** 2).tolist()}
-        archive = {"time_fs": time, "amplitudes": c}
+        archive = {"time_fs": time, "amplitudes": c, **extra}
         if mode == "Exciton dynamics":
-            pairs = excitons(c, a["bse"])
+            pairs = packets(c, a["bse"], a.get("backward", np.zeros_like(a["bse"])))
+            for key in ("occupied", "empty", "bse_mode"):
+                if key in a:
+                    archive[key] = a[key]
             archive.update(pairs)
             out.update(
                 participation=(1 / (pairs["weights"] ** 2).sum(axis=1)).tolist(),

@@ -9,10 +9,11 @@ from vibeviewer.qvf import QVFReader
 from vibeviewer.renderers.bloch import BlochWavefunctionRenderer
 from vibeviewer.renderers.wavefunction import WavefunctionRenderer
 
-from . import plane_waves
+from . import plane_waves, transitions
 from .spinor import COMPONENTS, orbital, projected
 
 FIELDS = {
+    **transitions.FIELDS,
     "spinor": "Pauli spinor",
     "mx": "Magnetization · x",
     "my": "Magnetization · y",
@@ -25,6 +26,9 @@ FIELDS = {
     "mo": "Orbital",
 }
 LEVELS = {
+    "transition": 0.005,
+    "nto_hole": 0.035,
+    "nto_particle": 0.035,
     "spinor": 0.015,
     "mx": 0.01,
     "my": 0.01,
@@ -55,6 +59,7 @@ class Request:
     angle: float = 0.0
     moments: tuple[tuple[float, ...], ...] = ()
     operation: int = 0
+    roots: tuple[int, int] = (0, 1)
 
     def __post_init__(self):
         if self.operation < 0 or (self.operation and self.field not in ("mo", "spinor")):
@@ -187,6 +192,8 @@ def supported_fields(reader, section, frame=None):
         return ()
     meta = reader.read_json_member(section.id, "mo_metadata")
     quantities = {"mo"}
+    if transitions.available(reader, section):
+        quantities.update(transitions.FIELDS)
     if bloch:
         from vibeviewer.renderers import bloch as renderer
 
@@ -234,6 +241,8 @@ def evaluate(reader, section, req, tracked=None):
     """Return one grid, scalar field and optional NCI colours or density integral."""
     if plane_waves.available(reader, section):
         return plane_waves.evaluate(reader, section, req, tracked)
+    if req.field in transitions.FIELDS:
+        return transitions.evaluate(reader, section, req)
     if req.operation and req.field == "mo":
         raise ValueError("For a GTO magnetic operation select a spinor")
     bloch = section.kind == "wavefunction.bloch"
@@ -360,6 +369,8 @@ def export(source, output, req):
                 if s.kind in ("wavefunction.bloch", "wavefunction.gto")
                 or plane_waves.available(reader, s)
             ]
+        if req.field in transitions.FIELDS:
+            sections = [s for s in sections if s.id == "wf" and transitions.available(reader, s)]
         if len(sections) != 1:
             raise ValueError("Choose one electronic trajectory or calculation")
         section = sections[0]

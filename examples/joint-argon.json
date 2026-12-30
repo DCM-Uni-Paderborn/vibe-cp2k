@@ -1,0 +1,15 @@
+{
+  "protocol": "Joint convergence",
+  "values": {
+    "xyz": "argon.xyz",
+    "box": "18 18 18",
+    "budget": 3,
+    "targets": "{\"Energy\":0.001,\"Forces\":0.001}"
+  },
+  "settings": {
+    "method": "FIST",
+    "boundary": "XYZ",
+    "lj": "Ar 119.8 3.405 0",
+    "potential": "Lennard-Jones"
+  }
+}

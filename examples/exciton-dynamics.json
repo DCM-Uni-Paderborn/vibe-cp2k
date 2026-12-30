@@ -1,0 +1,9 @@
+{
+  "protocol": "Exciton dynamics",
+  "values": {
+    "path": "../h2-bse/exciton.npz",
+    "initial": "0.6 0.8j",
+    "dt": 0.05,
+    "steps": 24
+  }
+}

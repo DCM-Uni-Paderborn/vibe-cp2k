@@ -11,7 +11,7 @@ from weakref import WeakKeyDictionary
 import numpy as np
 from vibeviewer.qvf import GridData, QVFReader
 
-from . import host
+from . import host, transitions
 from .evaluate import FIELDS, LEVELS, Request, field_choices, frames, resolve
 from .magnetism import analyse, choices, parse_moments
 from .spinor import COMPONENTS
@@ -83,6 +83,7 @@ def reset_choices(state):
     state.series_soc = False
     state.series_choices = []
     state.series_kitems = []
+    state.series_roots = []
     state.series_summary = state.series_energy = state.series_group = ""
     state.series_frame_error = ""
 
@@ -100,12 +101,15 @@ def activate(reader, plotter, state, section):
     if (
         not links
         and section.kind != "wavefunction.bloch"
+        and not transitions.available(reader, section)
         and not partial
         and not available(reader, section)
     ):
         return
     if links:
         state.scalar_source = "Current calculation"
+    state.series_initial = 0
+    state.series_final = 1
     state.series_md = bool(links)
     state.series_moments = ""
     state.series_group = ""
@@ -193,6 +197,13 @@ def update_choices(reader, state, section):
     else:
         state.series_k = 1
         summary = "One wavefunction per geometry" if links else "Γ · partially periodic cell"
+    if transitions.available(reader, wf):
+        e = transitions.roots(reader)
+        state.series_roots = [
+            {"title": f"Root {i} · {(v - e[0]) * 27.211386245981:.5f} eV", "value": i}
+            for i, v in enumerate(e)
+        ]
+        summary = f"Active space · {len(e)} states · energies relative to root 0"
     if links:
         summary += f" · {len(links)} frames"
     state.series_summary = summary
@@ -238,6 +249,7 @@ def _draw(plotter, state, cache, frame, section):
     else:
         signed = (
             (field == "spinor" and cache.request.component not in ("density", "magnitude"))
+            or field in transitions.FIELDS
             or field in ("spin", "mx", "my", "mz", "laplacian")
             or (field == "mo" and cache.request.component != "magnitude")
         )
@@ -257,9 +269,14 @@ def _draw(plotter, state, cache, frame, section):
         note += f" · step {frames(section)[frame]['step']}"
     if tracking_note:
         note += " · " + tracking_note
+    if field in transitions.FIELDS:
+        i, j = cache.request.roots
+        note += f" · {i} → {j}"
+        if field != "transition":
+            note += f" · pair {cache.request.orbital} · σ² {float(aux):.5g}"
     if field == "spinor":
         note += f" · {cache.request.component}"
-    if field in ("spin", "density", "mx", "my", "mz"):
+    if field in ("transition", "spin", "density", "mx", "my", "mz"):
         note += f" · integral {float(aux):.4f} e"
     if count == 0:
         note += " · no surface at this isovalue"
@@ -328,6 +345,9 @@ async def compute(viewer, whole):
             angle=float(state.series_angle) if magnetic else 0.0,
             moments=parse_moments(state.series_moments) if symmetry else (),
             operation=int(state.series_operation or 0) if symmetry else 0,
+            roots=(int(state.series_initial), int(state.series_final))
+            if state.series_mode in transitions.FIELDS
+            else (0, 1),
         )
         if not math.isfinite(float(state.series_iso)) or float(state.series_iso) <= 0:
             raise ValueError("Enter a positive isovalue")
@@ -538,6 +558,8 @@ def bind(viewer):
         "series_k",
         "series_mo",
         "series_grid",
+        "series_initial",
+        "series_final",
         "series_component",
         "series_track",
         "series_degeneracy",
@@ -583,6 +605,27 @@ def controls(v, html, ctrl):
         v.VSelect(
             v_model=("series_mode",), items=("series_choices",), label="Computed field", **opts
         )
+        with html.Div(v_if=("['transition','nto_particle','nto_hole'].includes(series_mode)",)):
+            v.VSelect(
+                v_model=("series_initial",),
+                items=("series_roots",),
+                label="Initial CI state",
+                **opts,
+            )
+            v.VSelect(
+                v_model=("series_final",), items=("series_roots",), label="Final CI state", **opts
+            )
+            v.VTextField(
+                v_if=("series_mode !== 'transition'",),
+                v_model=("series_mo",),
+                label="NTO pair",
+                type="number",
+                min=1,
+                **opts,
+            )
+            html.Div(
+                "Signs depend on state phases. Degenerate pairs can rotate.", classes="text-caption"
+            )
         with html.Div(v_if=("['spinor','mo'].includes(series_mode)",)):
             v.VSelect(
                 v_if=("series_bloch",),
@@ -670,7 +713,9 @@ def controls(v, html, ctrl):
                 classes="text-caption mb-1",
             )
         v.VSelect(
-            v_if=("series_unrestricted && ['elf','mo'].includes(series_mode)",),
+            v_if=(
+                "series_unrestricted && ['elf','mo','nto_particle','nto_hole'].includes(series_mode)",
+            ),
             v_model=("series_spin",),
             items=("series_spins", ["alpha", "beta"]),
             label="Spin channel",

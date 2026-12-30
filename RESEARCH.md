@@ -1,4 +1,4 @@
-# Scientific workflows in 1.4
+# Scientific workflows in 1.5
 
 In the desktop workbench choose **Scientific workflows**, then a protocol.
 Structure forms start from the current structure. Wavefunction forms use a
@@ -76,6 +76,36 @@ stores restartable integration steps in steps.sqlite. For example,
   translation is allowed. Check core conventions, total electrons and grid
   convergence. Choose 8 to 160 nodes per axis.
 
+## Optional CP2K response build
+
+The analytical socket and projected DFET gradients and the export of signed
+BSE amplitudes use a separate CP2K build. Reading existing archives,
+ordinary energies, finite differences and the other workflows do not need
+this extension. The [release](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.5.0)
+contains the CP2K source patch separately under GPL-2.0-or-later.
+The Python wheel does not contain CP2K source or binaries.
+
+Start in a clean CP2K source tree at commit
+`c9a0c4545c851bbd615c90b0c797340a67e0b904`, including the matching
+submodules. Verify the patch against SHA256SUMS. Apply it in the source
+tree, then configure a new build with your usual CP2K CMake options.
+Use the same data files and numerical libraries as for the reference run.
+
+```sh
+git apply --check /path/to/cp2k-response-c9a0c45.patch
+git apply /path/to/cp2k-response-c9a0c45.patch
+cmake -S . -B response-build -DCMAKE_BUILD_TYPE=Release
+cmake --build response-build --target cp2k-bin --parallel 4
+export CP2K_RESPONSE_EXECUTABLE="$PWD/response-build/bin/cp2k.psmp"
+```
+
+The Python driver selects this executable only when requested. Each response
+probe runs in a separate directory. Keep the unformatted AO records local to
+that build. For a standalone full-diagonalization BSE run, set
+`CP2K_BSE_VECTORS=1` for that process to print signed `BSE_VECTOR|` records
+alongside the regular summary. The extra output scales with the product of
+the number of printed states, occupied states and virtual states.
+
 ## Active spaces
 
 For the socket workflows use the [CP2K clients at a0f3fc939e](https://github.com/cp2k/cp2k/tree/a0f3fc939e1805aa28f93fc52651bc962dcf38f9/tools/active_space)
@@ -86,12 +116,30 @@ paths take precedence. No CP2K sources or external solvers ship in this wheel.
 * Both **vibe-qc FCI** and **PySCF FCI** support separate spin orbitals.
   Use as_roots and as_average=On for equal weights. For restricted vibe-qc
   FCI, as_search sets the singlet search size. Track spin and residuals.
-  With as_transitions=On and at least two states, a separate PySCF FCI
-  diagonalization verifies the energies and averaged 1-RDM before export.
-  Budget for that extra exact solution. Rotations within degenerate spaces
+  With as_transitions=On and at least two states, PySCF FCI, vibe-qc FCI
+  and block2 DMRG return transition matrices directly from their own states.
+  Use as_weights, for example `3 1`, for normalized relative weights.
+  DMRG requires positive weights on every optimized root. With averaging
+  disabled the client returns the ground-state density and keeps all roots
+  in an equally weighted MPS basis. Rotations within degenerate spaces
   and phases affect individual matrix elements. Inspect root_0, root_1, …
   in embedded.qvf. The extension x_cp2k.states holds active MO coefficients,
   root 1-RDMs and transition matrices in lexicographic bra < ket order.
+
+In the Viewer select an embedded wavefunction under **Current calculation**,
+then **Transition density**, **NTO · hole** or **NTO · particle**. Choose
+two different zero-based CI roots. For NTOs choose a one-based singular
+pair and, for unrestricted orbitals, a spin. The display reports σ².
+The density sums spin channels. Exchanging the roots transposes the real
+transition matrix and swaps hole and particle. Relative state phases set
+the sign of the field. Degenerate NTOs are defined only up to rotations
+of the degenerate subspace. To export a Cube, use e.g.
+
+```sh
+vibe-cp2k --evaluate-frames embedded.qvf --field transition --root-pair 0 1 --grid-size 64 -o transition
+vibe-cp2k --evaluate-frames embedded.qvf --field nto_hole --root-pair 0 1 --orbital 1 -o hole
+```
+
 * **Qiskit SQD** takes shots and seed or an absolute path to a measured
   counts JSON file. Specify sqd_complete for a spin-complete budget and
   sqd_adaptive for expansion iterations. Follow the upstream bit ordering.
@@ -115,8 +163,8 @@ The archive casscf.npz contains the optimised MO coefficients and active
 integrals and densities. Use natural.molden to inspect natural orbitals.
 The same solver under **Coupled dynamics** projects the previous orbitals
 onto the new geometry. Monitor changes of state near crossings. This
-molecular calculation is independent of the CP2K socket. The latter still
-uses energy differences for nuclear forces.
+molecular calculation is independent of the CP2K socket. See below for the two
+socket force modes.
 
 ```sh
 vibe-cp2k --experiment examples/casscf.json -o relaxed
@@ -132,10 +180,55 @@ and changes before interpreting energy differences. This follows canonical
 indices. For fixed-size overlap tracking across crossings use
 `--solve-active-path`.
 
-**Coupled dynamics → Active space** runs velocity Verlet with central
-differences of converged socket energies in a fixed orbital window.
-Each force evaluation costs 6N+1 single points. Check state continuity,
-energy tolerances and the displacement. No analytic gradient is assumed.
+**Coupled dynamics → Active space** and **EMBED** offer analytical
+forces with a response-enabled CP2K. Use zero integration steps for a
+single gradient. Central differences on standard CP2K remain available
+(6N+1 single points for N atoms). Check state continuity and convergence.
+For a socket single point select **Analytical nuclear gradient**. Use
+one MPI rank and set CP2K_RESPONSE_EXECUTABLE to the response binary.
+The HF reference must have integer occupations and a differentiable
+canonical window. Select manual orbitals and converge both densities.
+The driver contracts the spin-resolved CI cumulant with differentiated
+FULL_GPW products, solves the orbital adjoint including occupied–occupied
+and virtual–virtual rotations, and contracts the relaxed density and
+energy-weighted overlap with CP2K forces at fixed geometry. It saves
+gradient.npy in Ha/bohr and a QVF forces section. The transient orbital
+grid file can require significant local scratch.
+
+For analytical EMBED the driver reads the four roles and atom maps of
+the generated input and optimizes a local GPW potential in a fixed
+Fourier basis. Each row specifies integer reciprocal indices and a phase
+in radians. The stationarity condition is the projected sum of the two
+low-level fragment densities minus the reference density and the
+quadratic penalty times the field coefficients. The energy is the full
+reference energy plus the difference between high and low cluster
+energies in the same optimal potential. The adjoint uses CP2K's analytical
+XC kernel and the response of both fragments and the reference. Choose
+paired-spin GPW systems at fixed cell, a common grid, and check convergence
+in modes and penalty. This projected DFET functional differs from the native
+moving RI_AUX fit with kinetic regularization. For that fit use central
+differences with the original EMBED input. See dfet.json for coefficients,
+stationarity residuals, subsystem energies, atom maps and gradients.
+
+**Bloch CASCI** starts directly from a full, uniform, three-dimensional
+CP2K Bloch QVF. Use restricted spatial orbitals with integer occupations.
+Select occupied and empty states by one-based k-point and band indices, e.g.
+`1:4 1:5 2:4 2:5`. The plugin evaluates complex AO sums on a primitive
+cell grid and Fourier transforms pair densities separately for each momentum
+transfer. The Coulomb kernel uses 4π/|G+q|², omits the zero mode and divides
+by the number of cells. Check convergence with odd grid sizes and k meshes.
+
+This is an effective frozen-band Hamiltonian. Its one-body term is the CP2K
+band energy matrix minus the active Hartree–Fock contraction of the bare
+interaction. The reported correction subtracts the reference determinant
+and divides by the mesh size. For Kohn–Sham input this prescription does
+not define a unique exchange-correlation double-counting correction.
+Do not interpret the correction as a first-principles total energy.
+CASCI selects the reference crystal-momentum sector at zero spin projection.
+Complex block2 uses cyclic quantum numbers for the nontrivial mesh axes.
+Compare the same sector and orbital window. Inspect `bloch-integrals.npz`
+and `bloch-density.npz` for the projected integrals and ⟨a†ᵢaⱼ⟩.
+Dense integral storage scales as the fourth power of the window size.
 
 **Periodic CASCI** uses PySCF PBC with exxdiv=None for a neutral crystal.
 Set cas_kmesh to three positive counts for a uniform Γ-centred mesh.
@@ -154,7 +247,32 @@ embedding** select a complete neutral, closed-shell fragment of an isolated
 singlet. The outer integrator combines CP2K forces for the whole system at
 the base functional and the fragment at both functionals, adding high
 minus low at the selected atoms. There are no link atoms in this mode.
-Native CP2K EMBED and the CP2K socket still use numerical differentiation.
+Analytical projected DFET retains an optimized density-dependent potential.
+
+**Dynamic MIXED** runs complete CP2K energy and force models at the
+same geometry. The JSON array in `mix_models` specifies ordered settings
+overrides. Each switch gives two one-based atom selections and inner and
+outer distances in Å. Its quintic weight is applied to the remaining
+fraction. Leave the last model without a switch. Set `offset_Ha` per model
+to align energy zeros. The force includes derivatives of all weights.
+Inspect the individual terms and check that switching does not introduce
+large artificial forces. See [the two-model example](examples/mixed-h2.json).
+
+For MIXED and adaptive QM/MM, a positive `smooth_distance` (Å) replaces
+the closest pair distance by the unnormalized soft minimum
+−s log Σ exp(−rᵢⱼ/s). It smooths pair changes and shifts the switching
+surface. Set zero for the original distance. In adaptive QM/MM use
+`qm_spins`, e.g. `{"1 2 3":2}`, for explicit multiplicities of whole
+QM selections. Other selections inherit the base QM multiplicity.
+
+For unconstrained periodic MIXED, adaptive QM/MM and CP2K force runs choose
+isotropic or anisotropic weak cell coupling. Pressure combines the kinetic
+tensor and a central homogeneous strain derivative at fixed reduced
+coordinates. This adds two or twelve evaluations per integration step.
+The previous pressure tensor (GPa) and components accompany the new frame
+in the QVF coupling metadata. Check the strain increment, compressibility
+and relaxation time. The algorithm relaxes pressure and does not sample a
+rigorous NPT ensemble. Prescribed cells remain a separate mode.
 
 Adaptive QM/MM accepts a partition_cutoff below 0.5. Zero keeps all partitions.
 Positive values drop weights below the cutoff, smoothly restore them between
@@ -163,7 +281,8 @@ error against zero cutoff, especially when many groups exchange at once.
 
 For **block2 DMRG** embedding, point `CP2K_ACTIVE_SPACE_TOOLS` at CP2K's
 `tools/active_space` with `client-dmrg.py` and install block2 in
-`CP2K_SOLVER_PYTHON`. The plugin launches the CP2K socket client directly.
+`CP2K_SOLVER_PYTHON`. The plugin launches the CP2K client for one root and
+uses its socket protocol and checks with a multistate driver for more roots.
 This calculation needs neither PySCF nor vibe-qc. The separate molecular
 CASSCF workflow above still uses PySCF for orbital optimization.
 
@@ -338,19 +457,36 @@ uses the channel count for radial resolution and a seeded grid for each
 member. It refits from scratch and saves JSON. It cannot represent angular
 or long-range physics. Validate against independent reference data.
 
-DeepMD, NequIP and Allegro require a trusted Python module installed in
-the worker environment. Set CP2K_ML_PROVIDER to its import name and set
-CP2K_TRUST_ML=1 only after reviewing the module and model files. The
+DeepMD, NequIP and Allegro have built-in training and ASE prediction adapters.
+In an isolated Python environment install the wheel with the `[training]`
+extra. Point CP2K_ML_PYTHON at that interpreter. Select the PyTorch build
+required by DeePMD-kit and the device. Only set CP2K_TRUST_ML=1 for trusted
+models. The NequIP and Allegro adapters train the respective networks with
+an energy-per-atom and force loss. They store a model specification and
+PyTorch weights for reloading in this adapter. DeePMD-kit trains on grouped
+NumPy systems, then freezes a PyTorch model. All three use eV and Å,
+support warm starts from their matching potential.model and test a prediction
+after saving. Native engine deployment can require a separate conversion.
+Validate held-out forces before using any fit for dynamics.
+
+For a custom backend, set CP2K_ML_PROVIDER to its import name. The
 module must implement train(family, path, output, cfg) for labelled
 extxyz, writing one model to output, and calculator(family, path, device)
 returning an ASE calculator in eV and Å. Paths are pathlib objects.
 The configuration supplies family, device, channels, epochs, foundation
-and seed. These site trainers are external. Keep both committee members
+and seed. Keep both committee members
 in the same family. Only MACE uses CP2K_TRUST_MACE.
 
 ## Electronic dynamics, excitons and transport
 
-* **Electronic dynamics** reads roots.npz from the FCI replay. Give
+With the response build, run these two commands from the source root.
+
+```sh
+vibe-cp2k --experiment examples/signed-excitons.json -o h2-bse
+vibe-cp2k --experiment examples/exciton-dynamics.json -o h2-dynamics
+```
+
+* **Electronic dynamics** reads roots.npz from a multistate client. Give
   normalized complex initial amplitudes separated by spaces, e.g. 0.6 0.8j.
   The static spectrum in Ha generates relative phases. With all transition
   densities present the workflow reconstructs the complex active 1-RDM
@@ -359,7 +495,18 @@ in the same family. Only MACE uses CP2K_TRUST_MACE.
   The interval count determines the trajectory length. Each step uses the
   exact exponential for a constant Hamiltonian over dt in fs. This is
   closed subspace evolution without nuclear or self-consistent field updates.
-* **Exciton dynamics** also requires bse[state,occupied,empty] in the NPZ.
+  With `nac_fs`, supply an anti-Hermitian derivative coupling per interval
+  in inverse fs. The effective Hamiltonian is H − iℏD. Alternatively
+  provide one H_eV per frame and `overlap[t] = ⟨states(t)|states(t+dt)⟩`.
+  Unitary polar transport between electronic half steps handles changing
+  phases and rotated subspaces. Singular overlaps fail. Both options
+  require consistent input couplings or overlaps from the trajectory.
+* **Exciton dynamics** reads signed CP2K .out/.log files or the exciton.npz
+  created by **Excitons → Signed BSE archive**. The full BSE checks the
+  indefinite X,Y metric, reports backward norm and uses normalized X
+  for positive conditional populations. State energies use the precision
+  of the printed eV table. For a custom NPZ use bse[state,occupied,empty]
+  and optional backward amplitudes. Both can carry a leading frame index.
   Supply orthonormal signed or complex resonant electron–hole amplitudes.
   Squared weights printed by a solver cannot recover the relative phases.
   The singular values squared, participation ratio and marginal populations
@@ -370,6 +517,31 @@ in the same family. Only MACE uses CP2K_TRUST_MACE.
   symmetric biases in volts. Include at least 30 kBT beyond both chemical
   potentials. Current and differential conductance assume fixed transmission.
   Use NEGF bias sweep for self-consistent calculations at each voltage.
+
+## Joint convergence
+
+Choose a model in the editor or supply the complete baseline in the
+experiment's `settings`. Set individual absolute tolerances in the JSON
+`targets` object. Energy, Active energy, RPA and MP2 use Ha, Forces use
+Ha/bohr, Stress uses bar and Gap, GW gap and BSE use eV. Compare like
+states across successive levels. The largest component change of every
+requested observable must pass in the same interval. Two consecutive
+passing intervals are required by default.
+
+Automatic levels tighten the numerical controls for the chosen model,
+including the Quickstep SCF, grids, optional k mesh, DMRG bond dimension,
+RI quadrature, QM/MM grid, SIRIUS plane-wave cutoffs or supported FIST
+pair cutoffs. Supply an explicit JSON array of overrides in `levels` to
+choose other numerical increments. Keep the same keys at every level.
+Each point gets a physical review and a native CP2K syntax check.
+A repeated input, missing observable or changing result dimension fails
+the scan. Inspect diagnosis.json for the complete history. Only a
+converged scan produces recommended.inp. One joint scan cannot rule out
+error cancellation or validate the physical model.
+
+```sh
+vibe-cp2k --experiment examples/joint-argon.json -o argon-check
+```
 
 ## Automatic calculation
 

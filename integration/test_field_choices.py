@@ -20,6 +20,36 @@ from vibe_cp2k.extensions import LEGACY_SPINOR_KIND, SPINOR_KIND
 
 
 class FieldChoices(unittest.TestCase):
+    def test_ci_transitions(self):
+        from vibe_cp2k.transitions import nto, pair
+
+        coeff = np.eye(2)[None]
+        transitions = np.zeros((3, 1, 2, 2))
+        transitions[:, 0, 1, 0] = [0.1, 0.2, -0.5]
+        reader = SimpleNamespace(
+            read_binary_member=lambda sid, key: {
+                "active_coefficients": coeff,
+                "transition_rdm1": transitions,
+            }[key],
+            read_json_member=lambda sid, key: {
+                "energies_Ha": [-2, -1, 0],
+                "pairs": "bra < ket, lexicographic",
+                "convention": "D[p,q] = <bra|a†_q a_p|ket>",
+            },
+        )
+        _, t = pair(reader, 1, 2)
+        np.testing.assert_array_equal(pair(reader, 2, 1)[1][0], t[0].T)
+        p, h, w = nto(t[0], 1)
+        self.assertAlmostEqual(w, 0.25)
+        np.testing.assert_allclose(np.outer(p, h) * w**0.5, t[0])
+        with self.assertRaises(ValueError):
+            pair(reader, 2, 2)
+        with self.assertRaises(ValueError):
+            nto(t[0], 2)
+        transitions[0, 0, 1, 1] = 1
+        with self.assertRaisesRegex(ValueError, "trace"):
+            pair(reader, 0, 1)
+
     def test_legacy_electronic_playback(self):
         from vibeviewer.engine_plugins import frame_fields
 

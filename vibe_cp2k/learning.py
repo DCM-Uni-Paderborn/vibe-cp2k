@@ -57,10 +57,25 @@ def extxyz(symbols, r, cell, pbc, e, f):
     return "\n".join(rows) + "\n"
 
 
-def worker():
+def worker(family="MACE"):
     from .runtime import SUITE
 
+    if family in ("NequIP", "Allegro", "DeepMD") and not os.environ.get("CP2K_ML_PROVIDER"):
+        return Path(os.environ.get("CP2K_ML_PYTHON", SUITE / "ml-potentials/bin/python"))
     return Path(os.environ.get("CP2K_MACE_PYTHON", SUITE / "qc/bin/python"))
+
+
+def worker_env(family):
+    """Use the MPICH wheel's matching fabric libraries only in the DeepMD process."""
+    if family != "DeepMD" or os.environ.get("CP2K_ML_PROVIDER"):
+        return None
+    libs = worker(family).absolute().parent.parent / "lib" / "mpich"
+    if not (libs / "libfabric.so.1").is_file():
+        return None
+    paths = [str(libs)]
+    if os.environ.get("LD_LIBRARY_PATH"):
+        paths.append(os.environ["LD_LIBRARY_PATH"])
+    return os.environ | {"LD_LIBRARY_PATH": os.pathsep.join(paths)}
 
 
 def train(folder, path, cfg):
@@ -83,8 +98,9 @@ def train(folder, path, cfg):
         (folder / "fit.json").write_text(json.dumps(spec))
         with (folder / "train.log").open("w") as log:
             subprocess.run(
-                [worker(), "-IB", Path(__file__).with_name("ml_backend.py").resolve()],
+                [worker(family), "-IB", Path(__file__).with_name("ml_backend.py").resolve()],
                 cwd=folder,
+                env=worker_env(family),
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 check=True,
@@ -138,14 +154,8 @@ def trusted(family="MACE"):
     if family == "Radial ridge":
         return
     if family != "MACE":
-        if (
-            family not in ("NequIP", "Allegro", "DeepMD")
-            or not os.environ.get("CP2K_ML_PROVIDER")
-            or os.environ.get("CP2K_TRUST_ML") != "1"
-        ):
-            raise ValueError(
-                "Configure a trusted site module via CP2K_ML_PROVIDER and set CP2K_TRUST_ML=1"
-            )
+        if family not in ("NequIP", "Allegro", "DeepMD") or os.environ.get("CP2K_TRUST_ML") != "1":
+            raise ValueError("Set CP2K_TRUST_ML=1 only for trusted local models")
         return
     if os.environ.get("CP2K_TRUST_MACE") != "1":
         raise ValueError(
@@ -160,6 +170,8 @@ def predict():
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ml_backend import calculator
+
+    sys.path.pop(0)
 
     args = json.loads(Path("committee.json").read_text())
     models = [
@@ -230,7 +242,12 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
                     )
                     + "\n"
                 )
-        subprocess.run([worker(), "-IB", Path(__file__).resolve()], cwd=folder, check=True)
+        subprocess.run(
+            [worker(family), "-IB", Path(__file__).resolve()],
+            cwd=folder,
+            env=worker_env(family),
+            check=True,
+        )
     labels = folder / "training.extxyz"
     rows = []
     with (

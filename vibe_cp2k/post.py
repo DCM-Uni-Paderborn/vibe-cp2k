@@ -148,8 +148,18 @@ def run(mode, xyz, cfg, opts, dest, plan, charge, mult):
         )
     xc.children.extend(parse(wf).children)
     with chdir(dest):
-        log = calculate("\n".join(tree.lines()) + "\n", plan)
-        return summarize(mode, theory, log)
+        export = mode == "Excitons" and cfg.get("vectors") == "On"
+        marker = "# VIBE_CP2K BSE_VECTORS\n" if export else ""
+        log = calculate(marker + "\n".join(tree.lines()) + "\n", plan)
+        result = summarize(mode, theory, log)
+        if export:
+            import numpy as np
+
+            from .bse_dynamics import vectors
+
+            np.savez_compressed("exciton.npz", **vectors(log))
+            result["signed_amplitudes"] = "exciton.npz"
+        return result
 
 
 def summarize(mode, theory, log):
@@ -168,7 +178,7 @@ def summarize(mode, theory, log):
                         [
                             c
                             for c in state["printed_components"]
-                            if c["channel"] == channel and c["spin"] == spin
+                            if c["channel"] == channel and c.get("spin", "restricted") == spin
                         ]
                         for state in states
                     ]

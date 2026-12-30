@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibe-cp2k"
-version = "1.4.0"
+version = "1.5.0"
 description = "Optional CP2K editor, parallel launches and electronic fields for Vibyverse"
 requires-python = ">=3.12"
 readme = "README.md"
@@ -18,6 +18,7 @@ Issues = "https://github.com/DCM-Uni-Paderborn/vibe-cp2k/issues"
 [project.optional-dependencies]
 crystal = ["ase>=3.23", "pyvista>=0.44"]
 dmrg = ["block2>=0.5.4"]
+training = ["ase>=3.23","nequip>=0.19,<0.20","nequip-allegro>=0.8,<0.9","deepmd-kit[torch]>=3.2,<3.3"]
 amber = ["openmm>=8.2", "ParmEd>=4.3"]
 ligand = ["openmm>=8.2", "ParmEd>=4.3", "rdkit>=2024.9", "openff-toolkit>=0.19.1", "openff-forcefields>=2026.11.0", "openff-interchange>=0.5.5", "openff-nagl>=0.6.1", "openff-nagl-models>=2025.9.0"]
 ipi = ["ipi>=3.3"]

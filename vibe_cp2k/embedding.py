@@ -75,15 +75,24 @@ def spectrum(a):
     s = a["root_spin_square"]
     r = a["root_residuals"]
     w = int(a["averaged_roots"])
+    weights = (
+        np.asarray(a["root_weights"])
+        if "root_weights" in a
+        else np.r_[np.ones(w) / max(w, 1), np.zeros(max(len(e) - w, 0))]
+    )
     if (
         e.ndim != 1
         or not 1 <= w <= len(e)
+        or weights.shape != e.shape
+        or np.count_nonzero(weights) != w
+        or min(weights) < 0
+        or not np.isclose(weights.sum(), 1.0, rtol=0, atol=1.0e-12)
         or s.shape != e.shape
         or r.shape != e.shape
         or not np.isfinite([e, s, r]).all()
         or np.any(r < 0)
-        or not np.isclose(e[:w].mean(), a["energy"], atol=1e-8, rtol=0)
-        or not np.isclose(s[:w].mean(), a["spin_square"], atol=1e-8, rtol=0)
+        or not np.isclose(weights @ e, a["energy"], atol=1e-8, rtol=0)
+        or not np.isclose(weights @ s, a["spin_square"], atol=1e-8, rtol=0)
     ):
         raise ValueError("Inconsistent FCI root energies, spins or weights")
     return {
@@ -92,6 +101,7 @@ def spectrum(a):
         "root_spin2": s.tolist(),
         "root_residuals_Ha": r.tolist(),
         "averaged_roots": w,
+        "root_weights": weights.tolist(),
     }
 
 
@@ -104,6 +114,7 @@ def add_roots(folder, builder, meta, summary, mos, inactive, shells):
         np.load(folder / "casci.npz", allow_pickle=False) as a,
     ):
         d, t, e = f["density"], f["transition"], f["energies"]
+        source = str(f["source"]) if "source" in f else "PySCF FCI replay"
         n = summary["active_orbitals"]
         ns = len(mos)
         ref = a["rdm1"].reshape(ns, n, n)
@@ -111,7 +122,9 @@ def add_roots(folder, builder, meta, summary, mos, inactive, shells):
             d.shape != (len(e), ns, n, n)
             or t.shape != (len(e) * (len(e) - 1) // 2, ns, n, n)
             or not np.allclose(e, a["root_energies"], atol=1.0e-8, rtol=0)
-            or not np.allclose(d[: summary["averaged_roots"]].mean(axis=0), ref, atol=1e-7, rtol=0)
+            or not np.allclose(
+                np.tensordot(summary["root_weights"], d, axes=1), ref, atol=1e-7, rtol=0
+            )
             or not np.allclose(
                 d.trace(axis1=-2, axis2=-1), ref.trace(axis1=-2, axis2=-1), atol=1.0e-7, rtol=0
             )
@@ -122,7 +135,7 @@ def add_roots(folder, builder, meta, summary, mos, inactive, shells):
         h = a["h1"].reshape(ns, n, n)
     summary.update(
         transition_singular_values=np.linalg.svd(t, compute_uv=False).tolist(),
-        transition_reference="PySCF FCI replay, root pairs i < j in lexicographic order, real MO basis. Degenerate states can rotate.",
+        transition_reference=f"{source}, root pairs i < j in lexicographic order, real MO basis. Degenerate states can rotate.",
     )
     # Retain the transition matrices in the original active basis and its AO coefficients.
     kind = "x_cp2k.states"
@@ -136,6 +149,8 @@ def add_roots(folder, builder, meta, summary, mos, inactive, shells):
             "pairs": "bra < ket, lexicographic",
             "convention": "D[p,q] = <bra|a†_q a_p|ket>",
             "energies_Ha": e.tolist(),
+            "weights": summary["root_weights"],
+            "source": source,
         },
         section_extra={"structure_ref": "structure", "critical": False},
     )
@@ -163,7 +178,7 @@ def add_roots(folder, builder, meta, summary, mos, inactive, shells):
             {"n_ao": meta["n_ao"], "structure_ref": "structure", "pure": True, "shells": shells},
             section_extra={
                 "structure_ref": "structure",
-                "label": f"FCI root {j} · {summary['root_gaps_eV'][j]:.5f} eV",
+                "label": f"{source} root {j} · {summary['root_gaps_eV'][j]:.5f} eV",
             },
         )
         for i, mo in enumerate(mos):
@@ -319,6 +334,11 @@ def result(folder):
         return {
             **validate_state(a, data, (folder / "calculation.out").read_text(errors="replace")),
             "solver": info["solver"],
+            **(
+                {"gradient_Ha_bohr": np.load(folder / "gradient.npy", allow_pickle=False).tolist()}
+                if info.get("analytical_gradient")
+                else {}
+            ),
             "reference": hashlib.sha256(ref.encode()).hexdigest(),
         }
 
@@ -410,6 +430,15 @@ def embedded(folder):
             builder.add_binary("wf", kind, key, coeff, "float64")
         from .observables import attach
 
+        if "gradient_Ha_bohr" in summary:
+            builder.add_binary(
+                "forces",
+                "forces",
+                "gradient",
+                np.array(summary["gradient_Ha_bohr"]),
+                "float64",
+                section_extra={"structure_ref": "structure"},
+            )
         attach(builder, {"method": "Active space", **summary})
         out = Path(work) / dest.name
         out.write_bytes(builder.to_bytesio().getvalue())

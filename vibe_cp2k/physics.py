@@ -103,6 +103,25 @@ def inspect(text):
         sub = child(fe, "SUBSYS")
         scf = child(dft, "SCF")
         k = child(dft, "KPOINTS")
+        space = child(dft, "ACTIVE_SPACE")
+        nel = first(space, "ACTIVE_ELECTRONS")
+        norb = first(space, "ACTIVE_ORBITALS")
+        if nel.isdigit() and norb.isdigit() and not 0 < int(nel) <= 2 * int(norb):
+            raise ValueError(prefix + ": invalid electron count for the active orbitals")
+        if space.name and k.name:
+            notes.append(
+                prefix + ": check socket k-point support or use Bloch CASCI on a full mesh."
+            )
+        if first(dft, "MULTIPLICITY") == "0":
+            notes.append(
+                prefix + ": check whether automatic spin selection matches the intended state."
+            )
+        if child(scf, "SMEAR").name and not first(scf, "ADDED_MOS"):
+            notes.append(prefix + ": check empty-state coverage for the smearing tail.")
+        if first(scf, "IGNORE_CONVERGENCE_FAILURE") in ("TRUE", "ON", "T", ".TRUE."):
+            notes.append(
+                prefix + ": unconverged energies and forces may be returned. Check each SCF cycle."
+            )
         soc = child(dft, "SOC").name or child(dft, "QS", "SOC").name
         qvf = child(dft, "PRINT", "QVF")
         if qvf.name:

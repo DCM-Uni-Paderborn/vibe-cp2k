@@ -18,7 +18,7 @@ ACTIVE = [
 TRAIN = [
     (
         "family",
-        "Potential · last three require site provider",
+        "Potential family",
         ["MACE", "Radial ridge", "NequIP", "Allegro", "DeepMD"],
         "MACE",
     ),
@@ -37,7 +37,7 @@ PROTOCOLS = {
     "wavepacket": {
         "Electronic dynamics": PACKET,
         "Exciton dynamics": [
-            ("path", "Hamiltonians and signed electron–hole amplitudes · NPZ", "file", ""),
+            ("path", "Signed CP2K output or exciton NPZ", "file", ""),
             *PACKET[1:],
         ],
         "Landauer transport": [
@@ -45,6 +45,26 @@ PROTOCOLS = {
             ("bias", "Symmetric biases · V", "text", "-0.1 0 0.1"),
             ("mu", "Fermi energy on file grid · eV", "number", 0.0),
             ("temperature", "Temperature · K", "number", 300.0),
+        ],
+    },
+    "convergence": {
+        "Joint convergence": [
+            XYZ,
+            BOX,
+            (
+                "targets",
+                "Maximum changes · Energy in Ha, Forces in Ha/bohr, Stress in bar, Gap in eV",
+                "area",
+                '{"Energy":1e-5,"Forces":1e-4}',
+            ),
+            ("stable", "Successive passing intervals", "number", 2),
+            ("budget", "Maximum levels", "number", 4),
+            (
+                "levels",
+                "Numerical settings per level · JSON array or blank for automatic",
+                "area",
+                "",
+            ),
         ],
     },
     "advice": {
@@ -280,6 +300,16 @@ PROTOCOLS = {
             ("weight", "Log weight column · zero for unbiased", "number", 0),
             ("bins", "Bins per CV", "number", 40),
             ("temperature", "Temperature · K", "number", 300),
+        ],
+    },
+    "bloch_cas": {
+        "Bloch CASCI": [
+            QVF,
+            ("pairs", "k:band pairs · one-based", "text", "1:4 1:5 2:4 2:5"),
+            ("grid", "Odd FFT grid per axis", "number", 31),
+            ("bloch_solver", "Complex solver", ["CASCI", "block2 DMRG"], "CASCI"),
+            ("periodic_bond", "Bond dimension", "number", 128),
+            ("sweeps", "Sweeps", "number", 10),
         ],
     },
     "correlated": {

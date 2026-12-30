@@ -181,6 +181,8 @@ def _sample(reader, section, request, tracked):
     grid, values, aux = evaluate(reader, section, request, tracked)
     unit = {
         "mo": "bohr^(-3/2)",
+        "nto_hole": "bohr^(-3/2)",
+        "nto_particle": "bohr^(-3/2)",
         "elf": "1",
         "laplacian": "bohr^-5",
         "nci": "1",

@@ -343,6 +343,11 @@ class Plan:
         if re.search(r"(?im)^[ \t]*#[ \t]*VIBE_CP2K[ \t]+NODES[ \t]+(?!1[ \t]*$)\d+", text):
             raise ValueError("Submit a multi-node input through a cluster queue")
         cmd = [str(engine(inp)), "-i", inp, "-o", out]
+        if "# VIBE_CP2K BSE_VECTORS" in text:
+            from .socket_gradient import binary
+
+            cmd[0] = str(binary())
+            env["CP2K_BSE_VECTORS"] = "1"
         from . import pw_fields
 
         if pw_fields.DIRECTIVE in text:
@@ -736,7 +741,29 @@ def arguments():
     parser.add_argument(
         "--field",
         default="density",
-        choices=["density", "spin", "elf", "laplacian", "nci", "mo", "spinor", "mx", "my", "mz"],
+        choices=[
+            "density",
+            "spin",
+            "elf",
+            "laplacian",
+            "nci",
+            "mo",
+            "spinor",
+            "mx",
+            "my",
+            "mz",
+            "transition",
+            "nto_hole",
+            "nto_particle",
+        ],
+    )
+    parser.add_argument(
+        "--root-pair",
+        nargs=2,
+        type=int,
+        default=(0, 1),
+        metavar=("INITIAL", "FINAL"),
+        help="CI roots starting from zero. Use --orbital for the one-based NTO pair.",
     )
     parser.add_argument("--grid-size", type=int, default=32)
     parser.add_argument("--elf-convention", choices=["cp2k", "becke"], default="becke")
@@ -1260,6 +1287,7 @@ def main():
                     angle=args.spin_angle,
                     moments=moments,
                     operation=args.operation,
+                    roots=tuple(args.root_pair),
                 ),
             )
             return

@@ -13,9 +13,19 @@ def provider(family):
     if family not in ("NequIP", "DeepMD", "Allegro"):
         raise ValueError("Unsupported model family")
     name = os.environ.get("CP2K_ML_PROVIDER")
-    if not name or os.environ.get("CP2K_TRUST_ML") != "1":
-        raise ValueError("Configure CP2K_ML_PROVIDER and CP2K_TRUST_ML for site models")
-    return import_module(name)
+    if os.environ.get("CP2K_TRUST_ML") != "1":
+        raise ValueError("Set CP2K_TRUST_ML=1 for trusted models")
+    if name:
+        return import_module(name)
+    if __package__:
+        return import_module(".trainers", __package__)
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        return import_module("trainers")
+    finally:
+        sys.path.pop(0)
 
 
 def features(atoms, model):

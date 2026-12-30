@@ -72,7 +72,9 @@ class Journal:
             "kinetic_Ha": "k",
             "volume_A3": "vol",
         }
-        if static["method"] == "Adaptive QM/MM":
+        if static.get("cell_relaxation") or static["method"] == "Dynamic MIXED":
+            cols["coupling"] = "part"
+        elif static["method"] == "Adaptive QM/MM":
             cols["partitions"] = "part"
 
         def column(k):
@@ -149,7 +151,7 @@ class Journal:
                             "qvf_version": 1,
                             "source": {
                                 "program": "vibe-cp2k",
-                                "version": "1.4.0",
+                                "version": "1.5.0",
                                 "calculation": "Coupled dynamics",
                             },
                             "extensions": {"x_cp2k": {"critical": False, "version": "1.0"}},

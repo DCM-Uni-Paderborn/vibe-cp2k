@@ -77,7 +77,7 @@ CATEGORIES = {
     "Files & fields": {
         "wavefunction": "i o basis_file density_matrix",
         "density_points": "i wf_section o",
-        "evaluate_frames": "o field grid_size elf_convention spin orbital kpoint track_orbitals k_path degeneracy component spin_axis spin_angle moments operation",
+        "evaluate_frames": "o field grid_size elf_convention spin orbital root_pair kpoint track_orbitals k_path degeneracy component spin_axis spin_angle moments operation",
         "magnetic_group": "moments kpoint",
         "validate_md": "",
         "index_md": "settings",

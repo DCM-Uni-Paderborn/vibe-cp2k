@@ -178,7 +178,7 @@ def block(o, total, axes, mult, natoms=None):
         raise ValueError("Check the active electron count or determinant target")
     solver = "# vibe-cp2k solver = " + chosen
     controls = {}
-    if chosen in ("vibe-qc FCI", "PySCF FCI"):
+    if chosen in ("vibe-qc FCI", "PySCF FCI", "block2 DMRG"):
         if o.as_roots < 1 or (
             o.as_selection != "AVAS" and o.as_roots > dimensions(n, nel, chosen, mult, unrestricted)
         ):
@@ -189,7 +189,21 @@ def block(o, total, axes, mult, natoms=None):
             "transitions": o.as_transitions == "On",
         }
         if controls["transitions"] and o.as_roots < 2:
-            raise ValueError("Transition densities require at least two FCI states")
+            raise ValueError("Transition densities require at least two states")
+        if o.as_weights:
+            w = list(map(float, o.as_weights.replace(",", " ").split()))
+            if (
+                len(w) != o.as_roots
+                or o.as_roots < 2
+                or not all(math.isfinite(x) and x >= 0 for x in w)
+                or not 0 < sum(w) < math.inf
+            ):
+                raise ValueError(
+                    "Provide one nonnegative finite weight per state with a positive sum"
+                )
+            if chosen == "block2 DMRG" and min(w) <= 0:
+                raise ValueError("Set positive MPS optimization weights for all roots")
+            controls.update(average=True, weights=[x / sum(w) for x in w])
         if chosen == "vibe-qc FCI" and o.as_search:
             if unrestricted or int(o.as_search) < o.as_roots:
                 raise ValueError(
@@ -207,6 +221,17 @@ def block(o, total, axes, mult, natoms=None):
                 if int(value) < 1:
                     raise ValueError("Use positive integers for SQD")
                 controls[key] = int(value)
+    if o.as_gradient == "On":
+        if o.as_selection != "Manual" or chosen not in (
+            "vibe-qc CASCI",
+            "vibe-qc FCI",
+            "PySCF FCI",
+            "block2 DMRG",
+        ):
+            raise ValueError(
+                "Select canonical indices and a variational FCI or DMRG solver for gradients"
+            )
+        controls["gradient"] = True
     if controls:
         solver += "\n# vibe-cp2k controls = " + json.dumps(controls, separators=(",", ":"))
     if chosen == "block2 DMRG":
@@ -258,8 +283,8 @@ def block(o, total, axes, mult, natoms=None):
         if "FORCE_EVAL/DFT/ACTIVE_SPACE/&MOLDEN" in schema["paths"]
         else "",
         "AS_SOLVER SOCKET" if modern else "AS_SOLVER QISKIT",
-        "EPS_ITER 1E-8",
-        "EPS_RDM 1E-6",
+        "EPS_ITER 1E-11" if o.as_gradient == "On" else "EPS_ITER 1E-8",
+        "EPS_RDM 1E-9" if o.as_gradient == "On" else "EPS_RDM 1E-6",
         f"MAX_ITER {o.as_steps}",
         "SCF_EMBEDDING T",
         section("SOCKET", "INET F", "HOST embedding_socket"),
@@ -386,7 +411,9 @@ def worker_command(name, text):
             "--symmetry",
             settings.get("symmetry", "auto"),
         ]
-        if settings.get("schedule"):
+        if cfg.get("roots", 1) > 1:
+            cfg["schedule"] = settings.get("schedule", [])
+        elif settings.get("schedule"):
             args[2:6] = [
                 Path(__file__).with_name("staged_dmrg.py"),
                 client.parent,
@@ -410,6 +437,13 @@ def worker_command(name, text):
         if not m:
             raise ValueError("Missing SCI determinant target")
         args += ["--determinants", m[1]]
+    if name in ("PySCF FCI", "vibe-qc FCI", "block2 DMRG") and cfg.get("roots", 1) > 1:
+        args[2:6] = [
+            Path(__file__).with_name("multistate.py"),
+            client.parent,
+            "dmrg" if name == "block2 DMRG" else "fci",
+            json.dumps(cfg),
+        ]
     return args + suffix
 
 
@@ -429,6 +463,19 @@ def worker_environment(command, env):
 def launch(command, env, out, text):
     name = selected(text)
     args = worker_command(name, text)
+    gradient = solver_controls(text).get("gradient", False)
+    if gradient:
+        from .socket_gradient import binary
+
+        if len(command) != 5 or command[1] != "-i" or command[3] != "-o":
+            raise ValueError("Analytical response requires one CP2K MPI rank")
+        if any(
+            Path(f).exists() or Path(f).is_symlink()
+            for f in ("response-grid.bin", "response-ao.bin", "gradient.npy")
+        ):
+            raise ValueError("Start a gradient calculation in a fresh directory")
+        command = [str(binary()), *command[1:]]
+        env = env | {"CP2K_AO_RESPONSE": "EXPORT"}
     if name == "block2 DMRG" and int(args[args.index("--threads") + 1]) > int(
         env.get("SLURM_CPUS_PER_TASK") or env.get("OMP_NUM_THREADS") or 1
     ):
@@ -476,13 +523,24 @@ def launch(command, env, out, text):
             or "PROGRAM ENDED AT" not in log
         ):
             raise ValueError("Active-space embedding did not converge")
-        if name in ("vibe-qc FCI", "PySCF FCI") and solver_controls(text).get("transitions"):
-            subprocess.run(
-                [WORKER, "-IB", Path(__file__).with_name("fci_states.py")],
-                env=worker_environment(command, env),
-                check=True,
-            )
-        Path("solver.json").write_text(json.dumps({"solver": name, "converged": True}) + "\n")
+        if solver_controls(text).get("transitions") and not Path("roots.npz").is_file():
+            raise ValueError("The solver did not return transition densities")
+        if gradient:
+            import numpy as np
+
+            from .socket_gradient import response
+
+            if not Path("response-grid.bin").is_file():
+                raise RuntimeError("The selected CP2K build has no AO response extension")
+            g = response(Path.cwd(), command[0], env)
+            with Path("gradient.npy").open("xb") as file:
+                np.save(file, g, allow_pickle=False)
+            Path("response-grid.bin").unlink()
+            Path("response-ao.bin").unlink()
+        Path("solver.json").write_text(
+            json.dumps({"solver": name, "converged": True, "analytical_gradient": bool(gradient)})
+            + "\n"
+        )
     finally:
         for process in reversed(processes):
             if process.poll() is None:

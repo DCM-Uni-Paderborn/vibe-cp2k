@@ -52,6 +52,8 @@ def serve():
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from ml_backend import calculator
 
+        sys.path.pop(0)
+
         for line in sys.stdin:
             cfg = json.loads(line)
             if "models" in cfg:
@@ -71,14 +73,15 @@ def serve():
 
 
 @contextmanager
-def evaluator(folder):
-    from .learning import worker
+def evaluator(folder, family="MACE"):
+    from .learning import worker, worker_env
 
     with (
         (folder / "prediction.log").open("a") as logfile,
         subprocess.Popen(
-            [worker(), "-IBu", Path(__file__).resolve()],
+            [worker(family), "-IBu", Path(__file__).resolve()],
             cwd=folder,
+            env=worker_env(family),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=logfile,
@@ -177,7 +180,7 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
             models.append(wd / "potential.model")
         return models
 
-    with closing(journal.db), evaluator(folder) as call:
+    with closing(journal.db), evaluator(folder, family) as call:
 
         def load(paths):
             return call(

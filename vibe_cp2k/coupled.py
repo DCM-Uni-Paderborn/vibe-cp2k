@@ -12,9 +12,10 @@ from .core import SYMBOL_TO_Z, Atom, Structure
 from .coupling import AU_FS, BOHR
 from .dynamics import image
 from .generator import build, geometry, indices, options
+from .mixing import distance, mixed, pressure_step, spin, switch
 
 
-def partitions(x, cell, pbc, core, groups, inner, outer, charge, floor=0.0):
+def partitions(x, cell, pbc, core, groups, inner, outer, charge, floor=0.0, soft=0.0):
     """Quintic switch per whole group, including gradients of the mixing weights."""
     seen = set(core)
     active = list(core)
@@ -31,19 +32,12 @@ def partitions(x, cell, pbc, core, groups, inner, outer, charge, floor=0.0):
         seen.update(group)
         a = np.array(group) - 1
         b = np.array(core) - 1
-        d = image(x[a, None, :] - x[b], cell, pbc)
-        radii = np.linalg.norm(d, axis=-1)
-        i, j = np.unravel_index(radii.argmin(), radii.shape)
-        r = radii[i, j]
+        r, derivative = distance(x, a, b, cell, pbc, soft)
         if r <= inner:
             active += group
             charge += int(q)
         elif r < outer:
-            t = (r - inner) / (outer - inner)
-            w = (1 - t) ** 3 * (1 + 3 * t + 6 * t * t)
-            grad = np.zeros_like(x, float)
-            grad[a[i]] = -30 * t * t * (1 - t) ** 2 / (outer - inner) * d[i, j] / r
-            grad[b[j]] = -grad[a[i]]
+            w, grad = switch(r, derivative, inner, outer)
             transitions.append(((group, int(q), w, grad), ([], 0, 1 - w, -grad)))
     if not 0 <= floor < 0.5:
         raise ValueError("Choose a partition weight cutoff in [0,0.5)")
@@ -197,7 +191,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
         raise ValueError("Changing cells require XYZ periodicity")
     steps = int(cfg["steps"])
     dt = float(cfg["dt"])
-    if not (0 < steps == cfg["steps"] and 0 < dt < np.inf):
+    if not (0 <= steps == cfg["steps"] and 0 < dt < np.inf) or (steps == 0 and mode == "MiMiC"):
         raise ValueError("Check step count and time step")
     cells = [cell]
     for line in cfg["cells"].splitlines():
@@ -210,6 +204,20 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
         cells.append(a)
     if len(cells) not in (1, steps + 1):
         raise ValueError("One cell per integration step required")
+    relax = cfg.get("cell_driver", "Fixed or prescribed") != "Fixed or prescribed"
+    if relax and (
+        len(cells) > 1
+        or not all(pbc)
+        or mode not in ("Dynamic MIXED", "Adaptive QM/MM", "CP2K energy and forces")
+        or cfg["constraints"].strip()
+    ):
+        raise ValueError(
+            "Pressure relaxation requires an unconstrained fully periodic force, QM/MM or MIXED system without prescribed cells"
+        )
+    if relax and (
+        cfg["cell_driver"] not in ("Isotropic", "Anisotropic") or not cfg["cell_tau"] > 0
+    ):
+        raise ValueError("Invalid pressure coupling")
     masses = np.array([standard_atomic_weight(SYMBOL_TO_Z[s]) for s in symbols], float)
     if not np.all(np.isfinite(masses) & (masses > 0)):
         raise ValueError("Missing mass")
@@ -237,6 +245,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             as_selection="Manual",
             as_electrons=int(cfg["electrons"]),
             as_indices=cfg["indices"],
+            as_gradient="On" if cfg.get("gradient") == "Analytical" else "Off",
         )
     if mode == "EMBED":
         opts.update(method="EMBED", run="ENERGY")
@@ -289,7 +298,10 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             if mode == "Active space":
                 from .embedding import result
 
-                return result(wd)["energy"], None
+                report = result(wd)
+                return report["energy"], -np.asarray(
+                    report["gradient_Ha_bohr"]
+                ) / BOHR if "gradient_Ha_bohr" in report else None
             if mode == "MiMiC":
                 ((box, _, energy, _, data),) = frames(
                     Path("mimic.frames"), (0, float(values.get("mimic_dt", 0.1)))
@@ -353,6 +365,24 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             energy, force = subtractive(r, symbols, indices(cfg["qm_atoms"], len(r)), calc)
             return energy, force / BOHR
         if mode in ("EMBED", "Active space"):
+            if cfg.get("gradient") == "Analytical":
+                if mode == "Active space":
+                    return point(r, opts)
+                from .dfet_gradient import run as projected
+
+                if any(pbc) or len(cells) > 1:
+                    raise ValueError("Projected DFET needs a fixed molecular cell")
+                while (dest / f"call-{calls:06d}").exists():
+                    calls += 1
+                wd = dest / f"call-{calls:06d}"
+                wd.mkdir()
+                calls += 1
+                system = Structure(
+                    [Atom(s, z) for s, z in zip(symbols, r, strict=True)], tuple(pbc), cell
+                )
+                data = projected(system, opts, cfg, wd, plan, charge, mult)
+                records.append([data])
+                return data["energy_Ha"], -np.asarray(data["gradient_Ha_bohr"]) / BOHR
             delta = cfg["delta"]
             if not 1e-5 <= delta <= 0.1:
                 raise ValueError("Check finite displacement in Å")
@@ -362,6 +392,10 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                 d[ij] = delta
                 f[ij] = (point(r - d, opts)[0] - point(r + d, opts)[0]) / (2 * delta)
             return point(r, opts)[0], f
+        if mode == "Dynamic MIXED":
+            energy, force, parts = mixed(r, cell, pbc, cfg, opts, point)
+            records.append(parts)
+            return energy, force
         if mode == "Adaptive QM/MM":
             core = indices(cfg["qm_atoms"], len(r))
             entries = [
@@ -384,6 +418,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                 cfg["qm_leave"],
                 int(opts.get("qm_charge", 0)),
                 float(cfg.get("partition_cutoff", 0)),
+                cfg.get("smooth_distance", 0),
             ):
                 value, force = point(
                     r,
@@ -392,6 +427,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                         "method": "QMMM",
                         "qm_atoms": " ".join(map(str, atoms)),
                         "qm_charge": q,
+                        "qm_mult": spin(cfg, atoms, opts.get("qm_mult", 1)),
                         "qm_groups": "",
                     },
                 )
@@ -403,6 +439,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                         "atoms": atoms,
                         "weight": w,
                         "charge": q,
+                        "multiplicity": spin(cfg, atoms, opts.get("qm_mult", 1)),
                         "energy_Ha": value,
                         "aligned_Ha": adjusted,
                     }
@@ -433,11 +470,27 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             from .exchange import prepare
 
             exchange = prepare(cfg, opts, symbols, x, cell, axes, charge, dest, point, bool(last))
+
+        def strained(change):
+            nonlocal cell
+            old = cell
+            try:
+                cell = old @ change
+                return evaluate(x @ change)[0]
+            finally:
+                cell = old
+                records.clear()
+
         for i in range(start, steps + 1):
+            pressure = None
             if i:
-                v += 0.5 * dt * f / mass
                 before = cell
-                cell = cells[i] if len(cells) > 1 else cells[0]
+                if relax:
+                    change, pressure = pressure_step(strained, cell, v.T @ (mass * v), dt, cfg)
+                    cell = before @ change
+                else:
+                    cell = cells[i] if len(cells) > 1 else cells[0]
+                v += 0.5 * dt * f / mass
                 x = (x + dt * v) @ np.linalg.solve(before, cell)
                 project(x, v, masses, bonds, cell, pbc)
             records.clear()
@@ -445,6 +498,12 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             if i:
                 v += 0.5 * dt * f / mass
                 project(x, v, masses, bonds, cell, pbc)
+            parts = records[-1] if records else []
+            if relax:
+                parts = {
+                    "components": parts,
+                    "previous_pressure_GPa": pressure.tolist() if pressure is not None else None,
+                }
             history.append(
                 i,
                 i * dt,
@@ -454,7 +513,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                 v,
                 f,
                 cell,
-                records[-1] if records else [],
+                parts,
                 calls,
             )
         return history.publish(
@@ -465,6 +524,12 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                 "method": mode,
                 "run_type": "MD",
                 "constraints": len(bonds),
+                **(
+                    {"gradient": cfg.get("gradient", "Central differences")}
+                    if mode in ("EMBED", "Active space")
+                    else {}
+                ),
+                **({"cell_relaxation": cfg["cell_driver"]} if relax else {}),
                 "evaluations": calls,
                 **exchange,
             },
