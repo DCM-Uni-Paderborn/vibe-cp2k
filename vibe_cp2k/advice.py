@@ -33,6 +33,8 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
     from .inputs import _index
     from .runtime import preflight
 
+    if mode == "Automatic calculation":
+        return automatic(xyz, cfg, opts, folder, plan, charge, mult)
     level = ["Fast", "Balanced", "Tight"].index(cfg["quality"])
     boundary = keyword(cfg["periodic"])
     selected = choose(cfg, opts)
@@ -227,3 +229,121 @@ def classical(cfg, opts, symbols, cell, axes):
             raise ValueError("Enlarge the MM box for a 6 Å cutoff")
         model.update(rcut=min(10.0, 0.48 * h))
     return model
+
+
+def diagnose(text):
+    lower = text.lower()
+    for markers, hint in [
+        (
+            ("scf run not converged", "scf convergence", "scf not converged"),
+            "Inspect the SCF residuals, occupations, gap and mixing. Check MAX_SCF before retrying.",
+        ),
+        (
+            ("cholesky", "linear depend"),
+            "Inspect short contacts and near-linear dependencies of the orbital basis.",
+        ),
+        (
+            ("k-point", "kpoint", "kmesh"),
+            "Check periodic directions, mesh and support for the requested solver.",
+        ),
+        (
+            ("basis", "potential", "library"),
+            "Check element coverage, library paths and matching pseudopotentials.",
+        ),
+        (
+            ("out of memory", "cannot allocate", "oom-kill"),
+            "Check memory per rank and grid size before increasing the resource budget.",
+        ),
+        (("multiplicity", "parity"), "Review total charge and spin multiplicity."),
+    ]:
+        if any(m in lower for m in markers):
+            return hint
+    return "Review the last input, CP2K output and launcher log before retrying."
+
+
+def automatic(xyz, cfg, opts, folder, plan, charge, mult):
+    from contextlib import chdir
+
+    from .automation import convergence
+    from .generator import build
+
+    def audit(data):
+        (folder / "diagnosis.json").write_text(json.dumps(data, indent=2, allow_nan=False))
+
+    report = {"method": "Automatic calculation", "scans": [], "converged": False}
+    try:
+        job = cfg | {
+            "task": "ENERGY_FORCE" if cfg["observable"] == "Forces" else "ENERGY",
+            "model_choice": "Automatic",
+            "cores": plan.ranks * plan.threads,
+        }
+        result = run("Input advisor", xyz, job, opts, folder, plan, charge, mult)
+        settings = result["settings"].copy()
+        report.update(result)
+        budget = int(cfg["budget"])
+        if budget != cfg["budget"] or not 3 <= budget <= 20:
+            raise ValueError("Choose 3–20 evaluations per scan")
+        axes = ["eps", "rel_cutoff", "cutoff"]
+        if settings["electronic"] == "GPW" and cfg["periodic"] != "NONE":
+            axes.append("kmesh")
+        for axis in axes:
+            scan = folder / axis
+            scan.mkdir()
+            if axis == "kmesh":
+                values = [
+                    " ".join(
+                        str(v + (i if d in cfg["periodic"] else 0))
+                        for d, v in zip("XYZ", result["mesh"], strict=True)
+                    )
+                    for i in range(3)
+                ]
+            elif axis == "eps":
+                values = [str(settings.get("eps", 1.0e-6) * 10 ** (-i)) for i in range(3)]
+            else:
+                values = [
+                    str(settings[axis] + i * (100 if axis == "cutoff" else 10)) for i in range(3)
+                ]
+            with chdir(scan):
+                trace = convergence(
+                    xyz,
+                    {
+                        "axis": axis,
+                        "values": "\n".join(values),
+                        "stable": 2,
+                        "tolerance": cfg["tolerance"],
+                        "observable": cfg["observable"],
+                        "extend": budget - 3,
+                    },
+                    settings,
+                    plan,
+                    charge,
+                    mult,
+                )
+            report["scans"].append(trace)
+            if not trace["converged"]:
+                report["action"] = (
+                    f"Budget exhausted for {axis}. Review the trend and increase the budget before production."
+                )
+                audit(report)
+                return report
+            settings[axis] = trace["recommended"]
+            audit(report)
+        (folder / "recommended.inp").write_text(
+            build(xyz, settings, charge, mult, ranks=plan.ranks)
+        )
+        report.update(
+            converged=True,
+            recommended_settings=settings,
+            action="Review the sequential scans and verify basis and physical model independently.",
+        )
+        audit(report)
+        return report
+    except Exception as exc:
+        logs = [p for p in folder.glob("*/point-*/calculation.out") if p.is_file()]
+        message = str(exc)
+        if logs:
+            latest = max(logs, key=lambda p: p.stat().st_mtime_ns)
+            message = latest.read_text(errors="replace")[-6000:] + "\n" + message
+        report.update(action=diagnose(message), error=str(exc))
+        audit(report)
+        raise

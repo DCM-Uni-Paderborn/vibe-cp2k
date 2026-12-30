@@ -72,7 +72,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cp2k/cp2k
-          ref: 84e4e93724ad2e6b4bddf9f5906c5196ec2eb6fa # CP2K PR 7547
+          ref: a0f3fc939e1805aa28f93fc52651bc962dcf38f9 # CP2K master with PRs 7544–7547
           path: cp2k-client
           sparse-checkout: tools/active_space
           persist-credentials: false

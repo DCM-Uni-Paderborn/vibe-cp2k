@@ -1,0 +1,10 @@
+{
+  "protocol": "Molecular CASSCF",
+  "values": {
+    "xyz": "active-h2.xyz",
+    "indices": "1 2 3",
+    "electrons": 2,
+    "cas_basis": "6-31g",
+    "cas_charges": "2.0 0.3 0.2 -0.5"
+  }
+}

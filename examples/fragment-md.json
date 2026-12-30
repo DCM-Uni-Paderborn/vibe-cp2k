@@ -1,0 +1,13 @@
+{
+  "protocol": "Coupled dynamics",
+  "values": {
+    "xyz": "dmrg-h4.xyz",
+    "driver": "Subtractive embedding",
+    "qm_atoms": "1 2",
+    "cluster_xc": "BLYP",
+    "box": "7 7 7",
+    "steps": 1,
+    "dt": 0.1
+  },
+  "settings": {"xc": "PBE", "boundary": "NONE", "cutoff": 200}
+}

@@ -16,7 +16,15 @@ from .runtime import SOURCE, SUITE
 DENSE_LIMIT = 2500
 
 MARKER = "# vibe-cp2k solver = vibe-qc CASCI"
-CLIENTS = Path(os.environ.get("CP2K_ACTIVE_SPACE_TOOLS", SOURCE / "tools/active_space"))
+_installed = SUITE / "libexec/cp2k-active-space"
+CLIENTS = Path(
+    os.environ.get(
+        "CP2K_ACTIVE_SPACE_TOOLS",
+        _installed
+        if (_installed / "embedding.py").is_file() and not os.getenv("CP2K_SOURCE_DIR")
+        else SOURCE / "tools/active_space",
+    )
+)
 QC = Path(os.environ.get("VIBE_QC_PYTHON", SUITE / "qc/bin/python"))
 
 
@@ -67,6 +75,20 @@ def space_plan(n, nel, mult=1, unrestricted=False):
     }
 
 
+def schedule(text, final):
+    stages = []
+    for row in text.splitlines():
+        if not row.strip():
+            continue
+        bond, sweeps = map(int, row.split())
+        if not 2 <= bond <= final or sweeps < 4 or (stages and stages[-1][0] > bond):
+            raise ValueError(
+                "Use nondecreasing DMRG bonds up to the final dimension and at least four sweeps per stage"
+            )
+        stages.append([bond, sweeps])
+    return stages
+
+
 def block(o, total, axes, mult, natoms=None):
     from .quickstep import section
 
@@ -82,17 +104,20 @@ def block(o, total, axes, mult, natoms=None):
     if unrestricted and chosen not in (
         AUTO_CI,
         SOLVERS[0],
+        "vibe-qc FCI",
         "PySCF FCI",
         "Qiskit VQE",
         "block2 DMRG",
     ):
         raise ValueError(
-            "Choose vibe-qc CASCI, PySCF FCI, block2 DMRG or Qiskit VQE for separate spin orbitals"
+            "Choose vibe-qc CASCI or FCI, PySCF FCI, block2 DMRG or Qiskit VQE for separate spin orbitals"
         )
     nel = o.as_electrons
     if o.as_selection == "Canonical ROKS":
-        if mult <= 1 or chosen not in ("block2 DMRG", "PySCF FCI"):
-            raise ValueError("Canonical ROKS requires high spin and block2 DMRG or PySCF FCI")
+        if mult <= 1 or chosen not in ("block2 DMRG", "PySCF FCI", "vibe-qc FCI", SOLVERS[0]):
+            raise ValueError(
+                "Canonical ROKS requires high spin and a spin-resolved FCI, CASCI or DMRG solver"
+            )
         n = o.as_orbitals
         dimensions(n, nel, chosen, mult, True)
         if (total - nel) % 2:
@@ -152,7 +177,41 @@ def block(o, total, axes, mult, natoms=None):
     ):
         raise ValueError("Check the active electron count or determinant target")
     solver = "# vibe-cp2k solver = " + chosen
+    controls = {}
+    if chosen in ("vibe-qc FCI", "PySCF FCI"):
+        if o.as_roots < 1 or (
+            o.as_selection != "AVAS" and o.as_roots > dimensions(n, nel, chosen, mult, unrestricted)
+        ):
+            raise ValueError("Choose a positive root count within the determinant space")
+        controls = {
+            "roots": o.as_roots,
+            "average": o.as_average == "On",
+            "transitions": o.as_transitions == "On",
+        }
+        if controls["transitions"] and o.as_roots < 2:
+            raise ValueError("Transition densities require at least two FCI states")
+        if chosen == "vibe-qc FCI" and o.as_search:
+            if unrestricted or int(o.as_search) < o.as_roots:
+                raise ValueError(
+                    "Singlet search requires restricted FCI and at least as many search roots as requested states"
+                )
+            controls["search"] = int(o.as_search)
+    if chosen == "PyBEST":
+        controls["method"] = o.pair_method
+    if chosen == "Qiskit SQD":
+        controls = {"seed": o.sqd_seed, "shots": o.sqd_shots, "counts": o.sqd_counts}
+        if o.sqd_adaptive and not o.sqd_complete:
+            raise ValueError("Set the spin-complete determinant budget for adaptive SQD")
+        for key, value in (("spin_complete", o.sqd_complete), ("adaptive", o.sqd_adaptive)):
+            if value:
+                if int(value) < 1:
+                    raise ValueError("Use positive integers for SQD")
+                controls[key] = int(value)
+    if controls:
+        solver += "\n# vibe-cp2k controls = " + json.dumps(controls, separators=(",", ":"))
     if chosen == "block2 DMRG":
+        if o.dmrg_threads < 1:
+            raise ValueError("Allocate positive block2 threads")
         if o.dmrg_bond < 2 or o.dmrg_sweeps < 4:
             raise ValueError("DMRG needs a bond dimension of at least two and at least four sweeps")
         if o.dmrg_symmetry == "SZ" and not unrestricted:
@@ -161,6 +220,8 @@ def block(o, total, axes, mult, natoms=None):
         if weight is not None and not 0 < weight <= 1:
             raise ValueError("Check the maximum DMRG discarded weight")
         settings = {
+            "threads": o.dmrg_threads,
+            "schedule": schedule(o.dmrg_schedule, o.dmrg_bond),
             "symmetry": o.dmrg_symmetry.lower(),
             "bond": o.dmrg_bond,
             "sweeps": o.dmrg_sweeps,
@@ -225,12 +286,7 @@ def worker_python(name):
 
 
 def client_path(name):
-    client = CLIENTS / ("client-" + name.split()[-1].lower() + ".py")
-    if name == "block2 DMRG" and not client.is_file() and not os.getenv("CP2K_ACTIVE_SPACE_TOOLS"):
-        installed = SUITE / "libexec/cp2k-active-space" / client.name
-        if installed.is_file():
-            return installed
-    return client
+    return CLIENTS / ("client-" + name.split()[-1].lower() + ".py")
 
 
 def selected(text):
@@ -246,12 +302,19 @@ def selected(text):
     ):
         raise ValueError("The local client requires the CP2K Unix embedding_socket")
     name = matches[0]
-    tools = client_path(name).parent if name == "block2 DMRG" else CLIENTS
-    if not (tools / "embedding.py").is_file() or not worker_python(name).is_file():
+    if not (CLIENTS / "embedding.py").is_file() or not worker_python(name).is_file():
         raise ValueError("Configure CP2K_ACTIVE_SPACE_TOOLS and the solver Python environment")
     if name not in (SOLVERS[0], "External RDM") and not client_path(name).is_file():
         raise ValueError(f"{name} requires the corresponding CP2K active-space client")
     return name
+
+
+def solver_controls(text):
+    controls = re.search(r"(?m)^[ \t]*# vibe-cp2k controls = (.+)$", text)
+    cfg = json.loads(controls[1]) if controls else {}
+    if not isinstance(cfg, dict):
+        raise TypeError("Invalid solver settings")
+    return cfg
 
 
 def worker_command(name, text):
@@ -283,12 +346,35 @@ def worker_command(name, text):
         "--output",
         "casci.npz",
     ]
+    cfg = solver_controls(text)
+    if name in ("PySCF FCI", "vibe-qc FCI"):
+        args += ["--nroots", str(int(cfg.get("roots", 1)))]
+        if cfg.get("average"):
+            args.append("--state-avg")
+        if cfg.get("search"):
+            args += ["--search-roots", str(int(cfg["search"]))]
+    if name == "PyBEST":
+        args += ["--method", cfg.get("method", "pccd")]
+    if name == "Qiskit SQD":
+        args += ["--seed", str(int(cfg.get("seed", 42)))]
+        if cfg.get("counts"):
+            path = Path(cfg["counts"]).expanduser()
+            if not path.is_absolute() or not path.is_file():
+                raise ValueError("Select an absolute path to the measured SQD counts")
+            args += ["--counts", path]
+        else:
+            args += ["--shots", str(int(cfg.get("shots", 4096)))]
+        for key in ("spin_complete", "adaptive"):
+            if key in cfg:
+                args += ["--" + key.replace("_", "-"), str(int(cfg[key]))]
     if name == "block2 DMRG":
         match = re.search(r"(?m)^[ \t]*# vibe-cp2k dmrg = (.+)$", text)
         settings = json.loads(match[1]) if match else {}
         if not isinstance(settings, dict):
             raise ValueError("Invalid DMRG settings")
         args += [
+            "--threads",
+            str(int(settings.get("threads", 1))),
             "--backend",
             "block2",
             "--bond-dimension",
@@ -300,6 +386,12 @@ def worker_command(name, text):
             "--symmetry",
             settings.get("symmetry", "auto"),
         ]
+        if settings.get("schedule"):
+            args[2:6] = [
+                Path(__file__).with_name("staged_dmrg.py"),
+                client.parent,
+                json.dumps(settings["schedule"]),
+            ]
         if settings.get("weight") is not None:
             args += ["--max-discarded-weight", str(settings["weight"])]
         if settings.get("checkpoint"):
@@ -336,11 +428,18 @@ def worker_environment(command, env):
 def launch(command, env, out, text):
     name = selected(text)
     args = worker_command(name, text)
+    if name == "block2 DMRG" and int(args[args.index("--threads") + 1]) > int(
+        env.get("SLURM_CPUS_PER_TASK") or env.get("OMP_NUM_THREADS") or 1
+    ):
+        raise ValueError("Allocate at least as many threads per CP2K rank as requested for block2")
     socket = Path("embedding_socket")
     state = Path("casci.npz")
     if "--checkpoint" in args and (Path("dmrg.mps").exists() or Path("dmrg.mps").is_symlink()):
         raise ValueError("Start DMRG in a new job directory to preserve the existing checkpoint")
-    if any(p.exists() or p.is_symlink() for p in (socket, state, Path("solver.json"))):
+    if any(
+        p.exists() or p.is_symlink()
+        for p in (socket, state, Path("solver.json"), Path("roots.npz"))
+    ):
         raise ValueError(
             "Start CASCI in a clean job directory. Existing socket or CASCI results are preserved."
         )
@@ -376,6 +475,12 @@ def launch(command, env, out, text):
             or "PROGRAM ENDED AT" not in log
         ):
             raise ValueError("Active-space embedding did not converge")
+        if name in ("vibe-qc FCI", "PySCF FCI") and solver_controls(text).get("transitions"):
+            subprocess.run(
+                [WORKER, "-IB", Path(__file__).with_name("fci_states.py")],
+                env=worker_environment(command, env),
+                check=True,
+            )
         Path("solver.json").write_text(json.dumps({"solver": name, "converged": True}) + "\n")
     finally:
         for process in reversed(processes):

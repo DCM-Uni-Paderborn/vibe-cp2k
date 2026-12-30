@@ -71,6 +71,18 @@ def worker(cfg):
 
     mol = molecule(cfg["xyz"])
     mf = scf.RHF(mol)
+    charges = cfg.get("charges", [])
+    if charges:
+        from pyscf import qmmm
+
+        sites = np.asarray(charges, float)
+        if (
+            sites.shape != (len(charges), 4)
+            or not np.isfinite(sites).all()
+            or np.min(np.linalg.norm(sites[:, None, :3] - np.asarray(cfg["xyz"]), axis=2)) < 1.0e-6
+        ):
+            raise ValueError("Use finite x y z q point charges away from QM nuclei")
+        mf = qmmm.mm_charge(mf, sites[:, :3], sites[:, 3], unit="Angstrom")
     mf.conv_tol = 1e-11
     mf.kernel()
     if not mf.converged:
@@ -111,6 +123,13 @@ def worker(cfg):
     eri = ao2mo.restore(1, mc.get_h2eff(), mc.ncas)
     verify(d, g, mc.nelecas, h, eri, mc.e_tot - core)
     grad = mc.nuc_grad_method().kernel()
+    environment = {}
+    if charges:
+        derivative = mf.nuc_grad_method()
+        mm = derivative.grad_nuc_mm() + derivative.grad_hcore_mm(mc.make_rdm1())
+        if not np.allclose(grad.sum(0) + mm.sum(0), 0, atol=1.0e-6, rtol=0):
+            raise ValueError("Embedded forces violate translation invariance")
+        environment = {"sites_A_e": charges, "site_gradient_Ha_bohr": mm.tolist()}
     occ, u = np.linalg.eigh(d)
     sl = slice(mc.ncore, mc.ncore + mc.ncas)
     natural = mc.mo_coeff.copy()
@@ -131,6 +150,7 @@ def worker(cfg):
         gradient=grad,
     )
     return {
+        **environment,
         "method": "Molecular CASSCF",
         "solver": cfg["cas_solver"],
         "basis": cfg["cas_basis"],
@@ -156,6 +176,11 @@ def run(symbols, r, cfg, folder, charge, mult, previous=None):
     if options["cas_solver"] not in ("FCI", "block2 DMRG"):
         raise ValueError("Unknown variational solver")
     options.update(
+        charges=[
+            list(map(float, row.split()))
+            for row in cfg.get("cas_charges", "").splitlines()
+            if row.strip()
+        ],
         xyz=np.asarray(r).tolist(),
         orbitals=indices(cfg["indices"], 100000),
         symbols=list(symbols),

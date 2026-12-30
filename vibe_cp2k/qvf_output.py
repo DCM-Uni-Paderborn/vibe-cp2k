@@ -35,7 +35,7 @@ def write(target, report, structure=None, *, source=None, extra=()):
         "source": source
         or {
             "program": "vibe-cp2k",
-            "version": "1.3.0",
+            "version": "1.4.0",
             "calculation": report.get("protocol", "CP2K"),
         },
         "extensions": {"x_cp2k": {"critical": False, "version": "1.0"}},

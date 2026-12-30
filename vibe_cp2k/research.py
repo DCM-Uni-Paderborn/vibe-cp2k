@@ -16,13 +16,55 @@ ACTIVE = [
     ("electrons", "Active electrons", "number", 2),
 ]
 TRAIN = [
+    (
+        "family",
+        "Potential · last three require site provider",
+        ["MACE", "Radial ridge", "NequIP", "Allegro", "DeepMD"],
+        "MACE",
+    ),
     ("epochs", "Epochs", "number", 10),
-    ("channels", "Hidden channels", "number", 32),
+    ("channels", "Hidden or radial channels", "number", 32),
     ("device", "Device", ["cpu", "cuda"], "cpu"),
-    ("foundation", "Trusted MACE foundation model · optional", "file", ""),
+    ("foundation", "Trusted foundation model · optional", "file", ""),
+]
+PACKET = [
+    ("path", "FCI roots or Hamiltonians · NPZ", "file", ""),
+    ("initial", "Initial amplitudes · space-separated, e.g. 1 0", "text", "1 0"),
+    ("dt", "Time step · fs", "number", 0.05),
+    ("steps", "Steps for a static spectrum", "number", 100),
 ]
 PROTOCOLS = {
+    "wavepacket": {
+        "Electronic dynamics": PACKET,
+        "Exciton dynamics": [
+            ("path", "Hamiltonians and signed electron–hole amplitudes · NPZ", "file", ""),
+            *PACKET[1:],
+        ],
+        "Landauer transport": [
+            ("path", "CP2K transmission · .trans", "file", ""),
+            ("bias", "Symmetric biases · V", "text", "-0.1 0 0.1"),
+            ("mu", "Fermi energy on file grid · eV", "number", 0.0),
+            ("temperature", "Temperature · K", "number", 300.0),
+        ],
+    },
     "advice": {
+        "Automatic calculation": [
+            XYZ,
+            BOX,
+            (
+                "periodic",
+                "Boundary conditions",
+                ["NONE", "XYZ", "XY", "X", "YZ", "XZ", "Y", "Z"],
+                "NONE",
+            ),
+            ("intent", "Physics", ["Valence", "All electron"], "Valence"),
+            ("quality", "Initial resolution", ["Fast", "Balanced", "Tight"], "Balanced"),
+            ("system", "Electronic character", ["Insulator", "Metal"], "Insulator"),
+            ("spacing", "Initial reciprocal spacing · Å⁻¹", "number", 0.30),
+            ("observable", "Converge", ["Energy", "Forces"], "Energy"),
+            ("budget", "Maximum evaluations per scan", "number", 4),
+            ("tolerance", "Max change · Ha or Ha/bohr", "number", 1.0e-5),
+        ],
         "Input advisor": [
             XYZ,
             BOX,
@@ -167,8 +209,8 @@ PROTOCOLS = {
         "Learning dynamics": [
             XYZ,
             BOX,
-            ("model_a", "Trusted first MACE model · optional", "file", ""),
-            ("model_b", "Trusted second MACE model · optional", "file", ""),
+            ("model_a", "Trusted first model · optional", "file", ""),
+            ("model_b", "Trusted second model · optional", "file", ""),
             ("base", "Initial training data · extxyz", "file", ""),
             ("validation", "Independent validation · extxyz", "file", ""),
             ("steps", "MD steps", "number", 10),
@@ -188,12 +230,13 @@ PROTOCOLS = {
             BOX,
             ("stride", "Frame stride", "number", 1),
         ],
-        "MACE training": [("path", "Training data · extxyz", "file", ""), *TRAIN],
+        "MACE training": [("path", "Training data · extxyz", "file", ""), *TRAIN[1:]],
+        "Potential training": [("path", "Training data · extxyz", "file", ""), *TRAIN],
         "Active learning": [
             ("path", "Candidate XYZ frames", "file", ""),
             BOX,
-            ("model_a", "Trusted MACE model 1", "file", ""),
-            ("model_b", "Trusted MACE model 2", "file", ""),
+            ("model_a", "Trusted model 1", "file", ""),
+            ("model_b", "Trusted model 2", "file", ""),
             ("threshold", "Maximum force disagreement · eV/Å", "number", 0.15),
             ("retrain", "Refit after DFT labelling", ["No", "Yes"], "No"),
             ("base", "Existing labels for refit · extxyz", "file", ""),
@@ -255,6 +298,14 @@ PROTOCOLS = {
             ("orbitals", "Orbitals", "number", 2),
             ("electrons", "Electrons", "number", 2),
             ("mesh", "FFT points per direction", "number", 31),
+            ("cas_kmesh", "Uniform k mesh · active counts for folded supercell", "text", "1 1 1"),
+            (
+                "periodic_solver",
+                "Folded active-space solver",
+                ["PySCF FCI", "vibe-qc FCI", "block2 DMRG"],
+                "PySCF FCI",
+            ),
+            ("periodic_bond", "DMRG bond dimension", "number", 128),
         ],
     },
     "populations": {

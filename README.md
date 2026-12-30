@@ -9,7 +9,16 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
-## New in 1.3
+## New in 1.4
+
+Use the [scientific workflow guide](RESEARCH.md#active-spaces) for multistate
+FCI, spin-resolved natural orbitals and transition densities, SQD, PyBEST and
+staged block2 calculations. Fold a periodic active space to a supercell,
+differentiate a molecule in a point-charge field or run subtractive dynamics.
+Other additions include a radial force model, coherent wavepacket dynamics,
+electron–hole analysis, Landauer transport and automatic convergence scans.
+
+## block2 integration
 
 Choose **block2 DMRG** in the [active-space settings](#active-space) for
 restricted singlets, high-spin ROKS or UKS. The plugin now launches
@@ -36,7 +45,7 @@ licensed engines are installed separately.
 
 ## Version 1
 
-* [Install the wheel](#install-130) and use the same generator and
+* [Install the wheel](#install-140) and use the same generator and
   [versioned Python API](API.md) on a workstation or a cluster.
 * Open the current frame with the [workbench](#start-the-workbench).
   Sketcher also exposes an opt-in CP2K preview and exporter through its
@@ -271,13 +280,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 1.3.0
+## Install 1.4.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.3.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.4.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.3.0/vibe_cp2k-1.3.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.4.0/vibe_cp2k-1.4.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -285,8 +294,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.3.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.3.0/vibe_cp2k-1.3.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.4.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.4.0/vibe_cp2k-1.4.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -295,7 +304,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-1.3.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-1.4.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 1.0.1 and Viewer 4.1.11 support input generation. Use
@@ -469,7 +478,7 @@ In Viewer, select **Orbitals and active space** to inspect occupations and choos
 
 The results hook builds `embedded.qvf` from the actual inactive and active orbitals exported by CP2K and the solver's restricted or spin-resolved 1-RDM. Its natural orbitals reproduce the embedded density in this basis. Active energy entries are dressed one-body expectations, not quasiparticle energies. Use **Live CP2K jobs and restarts** to inspect jobs, compare matching solver inputs and start a fresh MD job from an available checkpoint. Restarts cover self-contained inputs with local files. Check external dependencies separately.
 
-For UKS use `vibe-qc CASCI`, `PySCF FCI`, [block2 DMRG](RESEARCH.md) or `Qiskit VQE` with a
+For UKS use `vibe-qc CASCI`, `vibe-qc FCI`, `PySCF FCI`, [block2 DMRG](RESEARCH.md) or `Qiskit VQE` with a
 two-channel socket. The plugin checks the spin-resolved reduced density matrices.
 The [workflow guide](PLUGIN.md#active-spaces-along-a-reaction) covers orbital
 tracking across a molecular trajectory, natural transition orbitals and separate

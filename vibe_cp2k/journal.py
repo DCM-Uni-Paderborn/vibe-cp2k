@@ -149,7 +149,7 @@ class Journal:
                             "qvf_version": 1,
                             "source": {
                                 "program": "vibe-cp2k",
-                                "version": "1.3.0",
+                                "version": "1.4.0",
                                 "calculation": "Coupled dynamics",
                             },
                             "extensions": {"x_cp2k": {"critical": False, "version": "1.0"}},

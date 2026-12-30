@@ -8,6 +8,7 @@ from . import research
 XYZ = ("xyz", "Structure · XYZ", "file", "@job/structure.xyz")
 BOX = ("box", "Cell · 3 lengths or 9 entries in Å", "text", "")
 VARIATIONAL = [
+    ("cas_charges", "Point charges · x y z (Å) and q (e) per row", "area", ""),
     ("cas_solver", "Variational solver", ["FCI", "block2 DMRG"], "FCI"),
     ("cas_basis", "PySCF molecular basis", "text", "cc-pVDZ"),
     ("bond_dimension", "DMRG bond dimension", "number", 128),
@@ -204,6 +205,7 @@ FORMS = {
                 "Active space",
                 "Molecular CASSCF",
                 "EMBED",
+                "Subtractive embedding",
                 "MiMiC",
                 "CP2K energy and forces",
             ],
@@ -229,6 +231,8 @@ FORMS = {
         ("alignment", "QM/MM reference energy", ["Manual", "Initial geometry"], "Manual"),
         ("qm_groups", "Adaptive groups · charge and atoms per row", "area", ""),
         ("offsets", "QM minus MM reference · Ha per adaptive group", "text", ""),
+        ("partition_cutoff", "Adaptive weight cutoff · 0 keeps all", "number", 0.0),
+        ("cluster_xc", "Subtractive cluster functional", ["PBE", "BLYP", "PBE0", "B3LYP"], "BLYP"),
         ("qm_enter", "Inner radius · Å", "number", 3),
         ("qm_leave", "Outer radius · Å", "number", 4),
         ("embed_indices", "EMBED fragment index lists", "text", ""),

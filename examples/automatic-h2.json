@@ -1,0 +1,10 @@
+{
+  "protocol": "Automatic calculation",
+  "values": {
+    "xyz": "active-h2.xyz",
+    "quality": "Fast",
+    "box": "7 7 7",
+    "tolerance": 0.0005,
+    "budget": 4
+  }
+}

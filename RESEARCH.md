@@ -1,4 +1,4 @@
-# Scientific workflows in 1.2
+# Scientific workflows in 1.4
 
 In the desktop workbench choose **Scientific workflows**, then a protocol.
 Structure forms start from the current structure. Wavefunction forms use a
@@ -78,6 +78,33 @@ stores restartable integration steps in steps.sqlite. For example,
 
 ## Active spaces
 
+For the socket workflows use the [CP2K clients at a0f3fc939e](https://github.com/cp2k/cp2k/tree/a0f3fc939e1805aa28f93fc52651bc962dcf38f9/tools/active_space)
+or compatible versions. Set CP2K_ACTIVE_SPACE_TOOLS and CP2K_SOLVER_PYTHON.
+A local suite can keep the clients in libexec/cp2k-active-space. Explicit
+paths take precedence. No CP2K sources or external solvers ship in this wheel.
+
+* Both **vibe-qc FCI** and **PySCF FCI** support separate spin orbitals.
+  Use as_roots and as_average=On for equal weights. For restricted vibe-qc
+  FCI, as_search sets the singlet search size. Track spin and residuals.
+  With as_transitions=On and at least two states, a separate PySCF FCI
+  diagonalization verifies the energies and averaged 1-RDM before export.
+  Budget for that extra exact solution. Rotations within degenerate spaces
+  and phases affect individual matrix elements. Inspect root_0, root_1, …
+  in embedded.qvf. The extension x_cp2k.states holds active MO coefficients,
+  root 1-RDMs and transition matrices in lexicographic bra < ket order.
+* **Qiskit SQD** takes shots and seed or an absolute path to a measured
+  counts JSON file. Specify sqd_complete for a spin-complete budget and
+  sqd_adaptive for expansion iterations. Follow the upstream bit ordering.
+  Install the CP2K client requirements, including qiskit-sqd and ffsim.
+* **PyBEST** requires PyBEST in the solver environment. Choose pccd or
+  oo-pccd. Both pair solvers and SQD use restricted singlet inputs here.
+* For **block2 DMRG** use dmrg_schedule with one bond dimension and sweep
+  count per line, for example 16 4 then 32 4, before the final 64 8 stage.
+  Stages reuse the MPS. Only the final stage is subject to final accuracy
+  thresholds. Allocate at least dmrg_threads CPUs per rank. One shared-memory
+  client serves the CP2K socket even for a multi-rank CP2K server.
+
+
 **Molecular CASSCF** uses PySCF in CP2K_SOLVER_PYTHON for the reference,
 integrals, two-step orbital updates and analytic nuclear gradients. Select
 one-based orbitals, electron count and multiplicity. Choose FCI or the
@@ -110,10 +137,29 @@ differences of converged socket energies in a fixed orbital window.
 Each force evaluation costs 6N+1 single points. Check state continuity,
 energy tolerances and the displacement. No analytic gradient is assumed.
 
-**Periodic CASCI** runs a separate neutral PySCF PBC singlet calculation at Γ
-with RHF, exxdiv=None, a frozen core and an active FCI window. Select the
-cell, pseudopotential, basis, FFT mesh and active size. Cost grows
-combinatorially. This leaves CP2K's molecular socket unchanged.
+**Periodic CASCI** uses PySCF PBC with exxdiv=None for a neutral crystal.
+Set cas_kmesh to three positive counts for a uniform Γ-centred mesh.
+The Bloch reference folds to a real orthonormal supercell basis. Choose
+active counts for the full supercell, including all partially occupied
+orbitals. Multiplicity refers to the primitive cell with aligned spins.
+Choose PySCF FCI, vibe-qc FCI or block2 DMRG. The latter two call CP2K
+client routines on the folded integrals. This is a separate calculation
+outside the molecular socket. Storage grows as the fourth power of the
+active size for the full integrals. FCI also scales combinatorially.
+
+For point-charge embedding set cas_charges in **Molecular CASSCF** to one
+row per fixed site (x y z in Å and charge in e). The output contains
+analytic gradients on nuclei and charge sites in Ha/bohr. For **Subtractive
+embedding** select a complete neutral, closed-shell fragment of an isolated
+singlet. The outer integrator combines CP2K forces for the whole system at
+the base functional and the fragment at both functionals, adding high
+minus low at the selected atoms. There are no link atoms in this mode.
+Native CP2K EMBED and the CP2K socket still use numerical differentiation.
+
+Adaptive QM/MM accepts a partition_cutoff below 0.5. Zero keeps all partitions.
+Positive values drop weights below the cutoff, smoothly restore them between
+one and two cutoffs and differentiate the renormalized weights. Check the
+error against zero cutoff, especially when many groups exchange at once.
 
 For **block2 DMRG** embedding, point `CP2K_ACTIVE_SPACE_TOOLS` at CP2K's
 `tools/active_space` with `client-dmrg.py` and install block2 in
@@ -199,7 +245,7 @@ Loading serialized models can execute code. Enable CP2K_TRUST_MACE=1 only
 for trusted models. No model is downloaded by the workflow.
 
 **Learning dynamics** starts with a labelled training file and a disjoint
-validation file in the same format, optionally with two trusted MACE
+validation file in the same format, optionally with two trusted compatible
 models. Without models it trains a pair with different seeds. Both models
 must pass the held-out energy RMSE per atom in eV and force-component
 RMSE in eV/Å. High disagreement or failed validation selects Quickstep.
@@ -281,3 +327,58 @@ reuse with --resume. Keep matching ORCA .engrad and .json files next to
 the log and retain the .gbw when available. Sites can provide a separate
 CP2K_PLUMED_LAUNCHER for an enabled build. Only enable CP2K_TRUST_PLUMED=1
 after reviewing the supplied PLUMED actions.
+
+## Additional training backends
+
+**Potential training**, **Active learning** and **Learning dynamics** share
+the same family selection. Set CP2K_MACE_PYTHON to the isolated Python with
+ASE. **Radial ridge** fits element offsets and Gaussian pair functions with
+a 5 Å cosine cutoff to energies and force components. It runs on CPU,
+uses the channel count for radial resolution and a seeded grid for each
+member. It refits from scratch and saves JSON. It cannot represent angular
+or long-range physics. Validate against independent reference data.
+
+DeepMD, NequIP and Allegro require a trusted Python module installed in
+the worker environment. Set CP2K_ML_PROVIDER to its import name and set
+CP2K_TRUST_ML=1 only after reviewing the module and model files. The
+module must implement train(family, path, output, cfg) for labelled
+extxyz, writing one model to output, and calculator(family, path, device)
+returning an ASE calculator in eV and Å. Paths are pathlib objects.
+The configuration supplies family, device, channels, epochs, foundation
+and seed. These site trainers are external. Keep both committee members
+in the same family. Only MACE uses CP2K_TRUST_MACE.
+
+## Electronic dynamics, excitons and transport
+
+* **Electronic dynamics** reads roots.npz from the FCI replay. Give
+  normalized complex initial amplitudes separated by spaces, e.g. 0.6 0.8j.
+  The static spectrum in Ha generates relative phases. With all transition
+  densities present the workflow reconstructs the complex active 1-RDM
+  and natural occupations at each time. Alternatively supply H_eV in an
+  NPZ file, a Hermitian matrix per interval in a fixed orthonormal basis.
+  The interval count determines the trajectory length. Each step uses the
+  exact exponential for a constant Hamiltonian over dt in fs. This is
+  closed subspace evolution without nuclear or self-consistent field updates.
+* **Exciton dynamics** also requires bse[state,occupied,empty] in the NPZ.
+  Supply orthonormal signed or complex resonant electron–hole amplitudes.
+  Squared weights printed by a solver cannot recover the relative phases.
+  The singular values squared, participation ratio and marginal populations
+  accompany the complex electron and hole vectors in dynamics.npz.
+* **Landauer transport** reads a CP2K .trans table with total and optional
+  spin channels in units of 2e²/h. The default energy unit is eV. A CP2K
+  a.u. header triggers conversion. Supply the Fermi level in eV and
+  symmetric biases in volts. Include at least 30 kBT beyond both chemical
+  potentials. Current and differential conductance assume fixed transmission.
+  Use NEGF bias sweep for self-consistent calculations at each voltage.
+
+## Automatic calculation
+
+This opt-in workflow chooses GPW for valence or GAPW for all-electron
+calculations. It scans EPS_SCF, REL_CUTOFF, CUTOFF and, for periodic GPW,
+the reciprocal mesh in sequence. It keeps each accepted setting and requires
+two consecutive changes within tolerance for the chosen energy or maximum
+force component. Inspect diagnosis.json for a failed calculation or exhausted
+budget. Only a successful sequence produces recommended.inp. Verify basis
+convergence, finite-size effects and coupling between numerical parameters
+independently. The procedure does not choose a functional or infer a spin
+state from the geometry.

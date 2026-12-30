@@ -1,4 +1,4 @@
-"""Train a MACE model or label uncertain structures with converged Quickstep data."""
+"""Train an interatomic potential or label uncertain structures with converged Quickstep data."""
 
 import json
 import os
@@ -66,6 +66,35 @@ def worker():
 def train(folder, path, cfg):
     if min(int(cfg["epochs"]), int(cfg["channels"])) < 1 or cfg["device"] not in ("cpu", "cuda"):
         raise ValueError("Check training configuration")
+    family = cfg.get("family", "MACE")
+    if family != "MACE":
+        if family == "Radial ridge" and cfg.get("foundation"):
+            raise ValueError("Radial ridge refits from labels, omit the foundation model")
+        trusted(family)
+        spec = {
+            "family": family,
+            "seed": int(cfg.get("seed", 17)),
+            "path": str(Path(path).resolve()),
+            "device": cfg["device"],
+            "channels": int(cfg["channels"]),
+            "epochs": int(cfg["epochs"]),
+            "foundation": str(cfg.get("foundation") or ""),
+        }
+        (folder / "fit.json").write_text(json.dumps(spec))
+        with (folder / "train.log").open("w") as log:
+            subprocess.run(
+                [worker(), "-IB", Path(__file__).with_name("ml_backend.py").resolve()],
+                cwd=folder,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
+        if (
+            not (folder / "potential.model").is_file()
+            or not (folder / "potential.model").stat().st_size
+        ):
+            raise ValueError("No potential.model output. Inspect train.log")
+        return {"family": family, "model": "potential.model", "finetuned": bool(spec["foundation"])}
     command = [
         worker(),
         "-IB",
@@ -105,7 +134,19 @@ def train(folder, path, cfg):
     }
 
 
-def trusted():
+def trusted(family="MACE"):
+    if family == "Radial ridge":
+        return
+    if family != "MACE":
+        if (
+            family not in ("NequIP", "Allegro", "DeepMD")
+            or not os.environ.get("CP2K_ML_PROVIDER")
+            or os.environ.get("CP2K_TRUST_ML") != "1"
+        ):
+            raise ValueError(
+                "Configure a trusted site module via CP2K_ML_PROVIDER and set CP2K_TRUST_ML=1"
+            )
+        return
     if os.environ.get("CP2K_TRUST_MACE") != "1":
         raise ValueError(
             "Model deserialization can execute code. Set CP2K_TRUST_MACE=1 only for trusted local models"
@@ -113,13 +154,16 @@ def trusted():
 
 
 def predict():
+    import sys
+
     from ase import Atoms
-    from mace.calculators import MACECalculator
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from ml_backend import calculator
 
     args = json.loads(Path("committee.json").read_text())
     models = [
-        MACECalculator(model_paths=path, device=args["device"], default_dtype="float64")
-        for path in args["models"]
+        calculator(path, args["device"], args.get("family", "MACE")) for path in args["models"]
     ]
     with open("structures.jsonl") as stream, open("predictions.jsonl", "w") as dest:
         for line in stream:
@@ -154,7 +198,8 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
     from .populations import ANG, EV
     from .qvf_output import digest
 
-    if mode == "MACE training":
+    family = cfg.get("family", "MACE")
+    if mode in ("MACE training", "Potential training"):
         return train(folder, cfg["path"], cfg)
     active = mode == "Active learning"
     stride = int(cfg.get("stride", 1))
@@ -169,12 +214,12 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
             yield i, st, symbols, r, cell, [a in axes for a in "XYZ"]
 
     if active:
-        trusted()
+        trusted(family)
         paths = [cfg["model_a"], cfg["model_b"]]
         if not all(paths) or digest(paths[0]) == digest(paths[1]):
-            raise ValueError("Choose two distinct MACE models")
+            raise ValueError("Choose two distinct compatible models")
         (folder / "committee.json").write_text(
-            json.dumps({"device": cfg["device"], "models": list(map(str, paths))})
+            json.dumps({"family": family, "device": cfg["device"], "models": list(map(str, paths))})
         )
         with (folder / "structures.jsonl").open("w") as f:
             for _, _, s, r, c, pbc in frames():
@@ -205,7 +250,7 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
                 pred = json.loads(next(stream))
                 delta, label = committee(**pred, threshold=cfg["threshold"])
                 row["force_disagreement_eV_A"] = delta
-                row["source"] = "CP2K" if label else "MACE"
+                row["source"] = "CP2K" if label else family
                 row["energy_eV"] = float(np.mean(pred["e"]))
                 row["forces_eV_A"] = np.mean(pred["f"], axis=0).tolist()
             if label:

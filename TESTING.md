@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-1.3.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-1.4.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-1.3.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-1.4.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -381,3 +381,22 @@ the DMRG solver. In the repeated H₂ cell verify that the q = (½,0,0)
 block connects the two distinct translation sectors. These small cells,
 coarse grids and illustrative bonded parameters test the interface.
 Production parameters need separate convergence and accuracy checks.
+
+## Short checks for 1.4
+
+Use the above client setup and the dependencies in RESEARCH.md. From
+the source archive run each experiment in a fresh directory.
+
+~~~sh
+vibe-cp2k --experiment examples/embedded-cas.json -o charged
+vibe-cp2k --experiment examples/periodic-cas.json -o folded
+vibe-cp2k --experiment examples/fragment-md.json -o fragment
+vibe-cp2k --experiment examples/automatic-h2.json -o automatic
+~~~
+
+Compare charge gradients with central energy differences after converting
+Å to bohr. Check the folded energy per cell against half the supercell
+energy. Repeat with the other periodic solvers for a small active space.
+The one-step fragment simulation needs six force evaluations. Inspect
+the automatic scan history before reusing its recommended input. All
+four examples are short interface checks with inexpensive settings.

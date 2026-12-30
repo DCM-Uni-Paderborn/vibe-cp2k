@@ -68,6 +68,128 @@ def pair_statistics(spins, g):
     }
 
 
+def spectrum(a):
+    if "root_energies" not in a:
+        return {}
+    e = a["root_energies"]
+    s = a["root_spin_square"]
+    r = a["root_residuals"]
+    w = int(a["averaged_roots"])
+    if (
+        e.ndim != 1
+        or not 1 <= w <= len(e)
+        or s.shape != e.shape
+        or r.shape != e.shape
+        or not np.isfinite([e, s, r]).all()
+        or np.any(r < 0)
+        or not np.isclose(e[:w].mean(), a["energy"], atol=1e-8, rtol=0)
+        or not np.isclose(s[:w].mean(), a["spin_square"], atol=1e-8, rtol=0)
+    ):
+        raise ValueError("Inconsistent FCI root energies, spins or weights")
+    return {
+        "root_energies_Ha": e.tolist(),
+        "root_gaps_eV": ((e - e[0]) * 27.211386245981).tolist(),
+        "root_spin2": s.tolist(),
+        "root_residuals_Ha": r.tolist(),
+        "averaged_roots": w,
+    }
+
+
+def add_roots(folder, builder, meta, summary, mos, inactive, shells):
+    """The CI basis is the CP2K active MO basis. Export a natural basis for each root."""
+    if not (folder / "roots.npz").exists():
+        return
+    with (
+        np.load(folder / "roots.npz", allow_pickle=False) as f,
+        np.load(folder / "casci.npz", allow_pickle=False) as a,
+    ):
+        d, t, e = f["density"], f["transition"], f["energies"]
+        n = summary["active_orbitals"]
+        ns = len(mos)
+        ref = a["rdm1"].reshape(ns, n, n)
+        if (
+            d.shape != (len(e), ns, n, n)
+            or t.shape != (len(e) * (len(e) - 1) // 2, ns, n, n)
+            or not np.allclose(e, a["root_energies"], atol=1.0e-8, rtol=0)
+            or not np.allclose(d[: summary["averaged_roots"]].mean(axis=0), ref, atol=1e-7, rtol=0)
+            or not np.allclose(
+                d.trace(axis1=-2, axis2=-1), ref.trace(axis1=-2, axis2=-1), atol=1.0e-7, rtol=0
+            )
+            or not np.isfinite(t).all()
+            or not np.allclose(t.trace(axis1=-2, axis2=-1), 0, atol=1.0e-8)
+        ):
+            raise ValueError("Incompatible FCI state archive")
+        h = a["h1"].reshape(ns, n, n)
+    summary.update(
+        transition_singular_values=np.linalg.svd(t, compute_uv=False).tolist(),
+        transition_reference="PySCF FCI replay, root pairs i < j in lexicographic order, real MO basis. Degenerate states can rotate.",
+    )
+    # Retain the transition matrices in the original active basis and its AO coefficients.
+    kind = "x_cp2k.states"
+    builder.add_json(
+        "ci_states",
+        kind,
+        "metadata",
+        {
+            "unit": "electron",
+            "order": "root,spin,p,q",
+            "pairs": "bra < ket, lexicographic",
+            "convention": "D[p,q] = <bra|a†_q a_p|ket>",
+            "energies_Ha": e.tolist(),
+        },
+        section_extra={"structure_ref": "structure", "critical": False},
+    )
+    builder.add_binary(
+        "ci_states",
+        kind,
+        "active_coefficients",
+        np.stack([mo.coefficients[inactive:] for mo in mos]),
+        "float64",
+    )
+    builder.add_binary("ci_states", kind, "rdm1", d, "float64")
+    builder.add_binary("ci_states", kind, "transition_rdm1", t, "float64")
+    for j, root in enumerate(d):
+        sid = f"root_{j}"
+        m = {
+            k: v
+            for k, v in meta.items()
+            if k not in ("alpha", "beta", "occupations", "energies", "n_mo", "x_embedding")
+        }
+        m.update(x_root=j, x_active_energy_Ha=float(e[j]))
+        builder.add_json(
+            sid,
+            "wavefunction.gto",
+            "basis",
+            {"n_ao": meta["n_ao"], "structure_ref": "structure", "pure": True, "shells": shells},
+            section_extra={
+                "structure_ref": "structure",
+                "label": f"FCI root {j} · {summary['root_gaps_eV'][j]:.5f} eV",
+            },
+        )
+        for i, mo in enumerate(mos):
+            occ, u = natural(root[i], 2 // ns)
+            c = mo.coefficients.copy()
+            c[inactive:] = u.T @ c[inactive:]
+            values = {
+                "occupations": np.r_[np.full(inactive, 2 // ns), occ].tolist(),
+                "energies": np.r_[mo.energies[:inactive], np.diag(u.T @ h[i] @ u)].tolist(),
+                "n_mo": len(c),
+            }
+            channel = ("alpha", "beta")[i]
+            if ns == 1:
+                m.update(values)
+            else:
+                m[channel] = values
+            builder.add_binary(
+                sid,
+                "wavefunction.gto",
+                "mo_coefficients" + ("" if ns == 1 else "_" + channel),
+                c,
+                "float64",
+            )
+        builder.add_json(sid, "wavefunction.gto", "mo_metadata", m)
+
+
 def validate_state(a, inp, log):
     """Cross-check a saved solution against the CP2K final energy and density sum rules."""
     d, g, h, v, spins = (a[k] for k in ("rdm1", "rdm2", "h1", "eri", "rdm1s"))
@@ -149,6 +271,11 @@ def validate_state(a, inp, log):
         or difference > 1e-7
     ):
         raise ValueError("Inconsistent solver, RDM or CP2K energy")
+    extra.update(spectrum(a))
+    if "method" in a:
+        extra["solver_method"] = str(a["method"].item())
+    if "warmup" in a:
+        extra.update(warmup=a["warmup"].tolist(), warmup_energies_Ha=a["warmup_energies"].tolist())
     if "sweep_energies" in a:
         extra.update(
             dmrg_symmetry=str(a["symmetry"].item()),
@@ -277,6 +404,7 @@ def embedded(folder):
                 "label": "Embedded density · " + summary["solver"],
             },
         )
+        add_roots(folder, builder, meta, summary, mos, inactive, shells)
         builder.add_json("wf", kind, "mo_metadata", meta)
         for key, coeff in channels.items():
             builder.add_binary("wf", kind, key, coeff, "float64")
@@ -288,6 +416,9 @@ def embedded(folder):
         validate_archive(out)
         with QVFReader(out) as reader:
             reader.read_wavefunction_gto("wf")
+            if reader.has_section("ci_states"):
+                for j in range(len(summary["root_energies_Ha"])):
+                    reader.read_wavefunction_gto(f"root_{j}")
         dest.hardlink_to(out)
     return dest
 

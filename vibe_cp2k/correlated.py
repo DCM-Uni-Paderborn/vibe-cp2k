@@ -39,10 +39,10 @@ def select(dm, indices, ne, enter, leave, previous):
 
 
 def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
-    from .active import WORKER
+    from .active import CLIENTS, WORKER
     from .generator import build, geometry, options
 
-    if mult != 1 or opts.get("spin") == "UKS":
+    if (mult != 1 and mode != "Periodic CASCI") or opts.get("spin") == "UKS":
         raise ValueError("Choose restricted singlets")
     if mode == "Periodic CASCI":
         if not cfg["box"]:
@@ -54,6 +54,8 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
             atoms=list(zip(symbols, pos.tolist(), strict=True)),
             cell=cell.tolist(),
             charge=charge,
+            spin=mult - 1,
+            clients=str(CLIENTS),
         )
         (folder / "periodic.json").write_text(json.dumps(spec, allow_nan=False))
         subprocess.run([WORKER, "-IB", Path(__file__).resolve()], cwd=folder, check=True)
@@ -122,42 +124,114 @@ def periodic():
 
     cfg = json.loads(Path("periodic.json").read_text())
     n, nel, m = (int(cfg[k]) for k in ("orbitals", "electrons", "mesh"))
+    kmesh = list(map(int, cfg.get("cas_kmesh", "1 1 1").split()))
+    if len(kmesh) != 3 or min(kmesh) < 1:
+        raise ValueError("Specify three positive k-point counts")
+    nk = int(np.prod(kmesh))
+    spin = cfg.get("spin", 0) * nk
     if (
-        not 2 <= n <= 14
-        or nel % 2
+        n < 2
+        or (n < 3 if cfg.get("periodic_solver") == "block2 DMRG" else n > 63)
+        or spin < 0
+        or (nel - spin) % 2
+        or spin > min(nel, 2 * n - nel)
         or not 0 < nel < 2 * n
         or not 9 <= m <= 201
         or cfg["charge"] != 0
     ):
-        raise ValueError("Check neutral periodic singlet, mesh and active size")
+        raise ValueError("Check neutral periodic spin sector, mesh and active size")
     cell = gto.M(
         atom=cfg["atoms"],
         a=cfg["cell"],
         unit="Angstrom",
         basis=cfg["basis"],
         pseudo=cfg["potential"],
+        spin=cfg.get("spin", 0),
         mesh=[m] * 3,
         verbose=3,
     )
-    mf = scf.RHF(cell, exxdiv=None).run(conv_tol=1e-9)
+    if nk > 1:
+        from pyscf.pbc.tools.k2gamma import k2gamma
+
+        kpts = cell.make_kpts(kmesh)
+        kmf = scf.KRHF(cell, kpts=kpts, exxdiv=None).run(conv_tol=1e-9)
+        if not kmf.converged:
+            raise ValueError("Unconverged Bloch reference")
+        mf = k2gamma(kmf, kmesh=kmesh)
+        cell = mf.cell
+        cell.spin = spin
+        cell.mesh = np.asarray(kmesh) * m
+        mf.with_df.mesh = cell.mesh
+        if np.max(np.abs(mf.mo_coeff.imag)) > 1.0e-8 or not np.allclose(
+            mf.mo_coeff.real.T @ mf.get_ovlp() @ mf.mo_coeff.real,
+            np.eye(mf.mo_coeff.shape[1]),
+            atol=2e-6,
+            rtol=0,
+        ):
+            raise ValueError("Folded orbitals must be real and orthonormal")
+        mf.mo_coeff = mf.mo_coeff.real
+        mf.e_tot = kmf.e_tot * nk
+        mf.converged = True
+    else:
+        mf = scf.RHF(cell, exxdiv=None).run(conv_tol=1e-9)
+    if (cell.nelectron - nel) % 2:
+        raise ValueError("A frozen closed shell requires an even inactive electron count")
     core = (cell.nelectron - nel) // 2
     if not mf.converged or core < 0 or core + n > mf.mo_coeff.shape[1]:
         raise ValueError("Unconverged periodic reference or unavailable bands")
     c = mf.mo_coeff[:, core : core + n]
     frozen = mf.mo_coeff[:, :core]
+    if np.any(mf.mo_occ[:core] != 2) or np.any(mf.mo_occ[core + n :] != 0):
+        raise ValueError("Folded active space must include all partially occupied states")
     dm = 2 * frozen @ frozen.T
     h = mf.get_hcore()
-    v = mf.get_veff(cell, dm)
+    j, k = mf.get_jk(cell, dm)
+    v = j - 0.5 * k
     e0 = cell.energy_nuc() + np.sum(dm * (h + 0.5 * v))
     h1 = c.T @ (h + v) @ c
     eri = mf.with_df.ao2mo(c, compact=False).reshape((n,) * 4)
-    solver = fci.direct_spin0.FCI()
-    e, ci = solver.kernel(h1, eri, n, nel, ecore=e0)
-    if not solver.converged:
-        raise ValueError("Periodic active space did not converge")
-    occ = np.linalg.eigvalsh(solver.make_rdm1(ci, n, nel))[::-1]
+    choice = cfg.get("periodic_solver", "PySCF FCI")
+    ne = ((nel + spin) // 2, (nel - spin) // 2)
+    if choice == "PySCF FCI":
+        solver = fci.direct_spin1.FCI() if spin else fci.direct_spin0.FCI()
+        if spin:
+            solver = fci.addons.fix_spin_(solver, shift=1.0, ss=spin * (spin + 2) / 4)
+        e, ci = solver.kernel(h1, eri, n, ne, ecore=e0)
+        if not solver.converged:
+            raise ValueError("Periodic active space did not converge")
+        d, g = solver.make_rdm12(ci, n, ne)
+    else:
+        import importlib
+        import sys
+
+        sys.path.insert(0, cfg["clients"])
+        dmrg = choice == "block2 DMRG"
+        client = importlib.import_module("client-dmrg" if dmrg else "client-fci")
+        flags = (
+            ["--bond-dimension", str(int(cfg["periodic_bond"]))] if dmrg else ["--backend", "vibe"]
+        )
+        if spin:
+            args = client.parse_args(flags + ["--uhf"] + (["--symmetry", "su2"] if dmrg else []))
+            state, _ = client.prepare(np.stack([eri] * 3), ne, args, np.eye(n))(np.stack([h1, h1]))
+            d = state.rdm1.sum(axis=0)
+            g = state.rdm2.sum(axis=0) + state.rdm2[1].transpose(2, 3, 0, 1)
+        else:
+            state, _ = client.prepare(eri, ne, client.parse_args(flags))(h1)
+            d, g = state.rdm1, state.rdm2
+        e = state.energy + e0
+    s2 = nel * (4 - nel) / 4 - 0.5 * np.einsum("pqqp", g)
+    if not np.isclose(s2, spin * (spin + 2) / 4, atol=1.0e-6, rtol=0) or not np.isclose(
+        e, e0 + np.sum(h1 * d) + 0.5 * np.sum(eri * g), atol=1.0e-7, rtol=0
+    ):
+        raise ValueError("Inconsistent periodic spin or active density")
+    occ = np.linalg.eigvalsh(d)[::-1]
+    np.savez_compressed("periodic-cas.npz", h1=h1, eri=eri, rdm1=d, rdm2=g, core=e0, coefficients=c)
     result = {
-        "engine": "PySCF PBC RHF + CASCI (Gamma, exxdiv=None)",
+        "engine": "PySCF PBC folded CASCI (exxdiv=None)",
+        "solver": choice,
+        "kmesh": kmesh,
+        "spin_square": float(s2),
+        "per_cell_Ha": float(e / nk),
         "reference_Ha": float(mf.e_tot),
         "energy_Ha": float(e),
         "occupations": occ.tolist(),

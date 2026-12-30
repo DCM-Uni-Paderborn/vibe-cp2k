@@ -4,7 +4,6 @@ import re
 import shutil
 import subprocess
 from contextlib import chdir
-from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +14,7 @@ from .dynamics import image
 from .generator import build, geometry, indices, options
 
 
-def partitions(x, cell, pbc, core, groups, inner, outer, charge):
+def partitions(x, cell, pbc, core, groups, inner, outer, charge, floor=0.0):
     """Quintic switch per whole group, including gradients of the mixing weights."""
     seen = set(core)
     active = list(core)
@@ -46,19 +45,72 @@ def partitions(x, cell, pbc, core, groups, inner, outer, charge):
             grad[a[i]] = -30 * t * t * (1 - t) ** 2 / (outer - inner) * d[i, j] / r
             grad[b[j]] = -grad[a[i]]
             transitions.append(((group, int(q), w, grad), ([], 0, 1 - w, -grad)))
-    for combination in product(*transitions):
-        atoms = active.copy()
-        q = charge
-        weight = 1.0
-        grad = np.zeros_like(x, float)
-        for group, dq, w, g in combination:
-            atoms.extend(group)
-            q += dq
-            grad = grad * w + weight * g
-            weight *= w
-        if len(atoms) == len(x):
-            raise ValueError("Keep at least one permanent MM atom")
-        yield sorted(atoms), q, weight, grad
+    if not 0 <= floor < 0.5:
+        raise ValueError("Choose a partition weight cutoff in [0,0.5)")
+    if len(active) + sum(len(pair[0][0]) for pair in transitions) >= len(x):
+        raise ValueError("Keep at least one permanent MM atom")
+
+    def walk(i, atoms, q, w, g):
+        if floor and w <= floor:
+            return
+        if i == len(transitions):
+            if floor and w < 2 * floor:
+                t = (w - floor) / floor
+                factor = t * t * (3 - 2 * t)
+                g = g * (factor + w * 6 * t * (1 - t) / floor)
+                w *= factor
+            yield sorted(atoms), q, w, g
+            return
+        for group, dq, wi, gi in transitions[i]:
+            yield from walk(i + 1, atoms + group, q + dq, w * wi, g * wi + w * gi)
+
+    def retained():
+        return walk(0, active, charge, 1.0, np.zeros_like(x, float))
+
+    if not floor:
+        yield from retained()
+        return
+    norm = 0.0
+    grad = np.zeros_like(x, float)
+    for _, _, w, g in retained():
+        norm += w
+        grad += g
+    if norm <= 1.0e-12:
+        raise ValueError("Decrease cutoff to retain adaptive partitions")
+    for atoms, q, w, g in retained():
+        yield atoms, q, w / norm, (g - grad * (w / norm)) / norm
+
+
+def gro_box(cell):
+    """GROMACS stores the diagonal first, then xy, xz, yx, yz, zx and zy."""
+    a = np.asarray(cell, float) / 10.0
+    if (
+        a.shape != (3, 3)
+        or not np.isfinite(a).all()
+        or np.min(np.diag(a)) <= 0
+        or np.max(abs(np.triu(a, 1))) > 1.0e-10
+        or abs(a[1, 0]) > a[0, 0] / 2
+        or abs(a[2, 0]) > a[0, 0] / 2
+        or abs(a[2, 1]) > a[1, 1] / 2
+    ):
+        raise ValueError("Supply a reduced lower triangular GROMACS cell")
+    if np.allclose(a, np.diag(np.diag(a)), rtol=0, atol=1.0e-12):
+        return np.diag(a)
+    return a.ravel()[[0, 4, 8, 1, 2, 3, 5, 6, 7]]
+
+
+def subtractive(r, symbols, selection, calculate):
+    """Mechanical embedding for a complete neutral, closed-shell fragment."""
+    ids = np.asarray(selection, int) - 1
+    if not 0 < len(ids) < len(r) or len(set(ids)) != len(ids) or min(ids) < 0 or max(ids) >= len(r):
+        raise ValueError("Choose a proper, nonempty fragment")
+    energy, force = calculate(r, symbols, "full")
+    sub = [symbols[i] for i in ids]
+    for label, sign in (("low", -1), ("high", 1)):
+        e, g = calculate(r[ids], sub, label)
+        energy += sign * e
+        force[ids] += sign * g
+    return energy, force
 
 
 def project(x, v, masses, bonds, cell, pbc):
@@ -90,18 +142,15 @@ def partner(folder, symbols, xyz, cell):
 
     folder = Path(folder)
     lines = (folder / "ions.gro").read_text().splitlines()
-    if (
-        int(lines[1]) != len(xyz)
-        or not np.allclose(cell, np.diag(np.diag(cell)))
-        or np.min(np.diag(cell)) <= 0
-    ):
-        raise ValueError("Check GRO atom count and use a positive orthorhombic MiMiC cell")
+    if int(lines[1]) != len(xyz):
+        raise ValueError("Check GRO atom count")
+    box = gro_box(cell)
     shutil.copyfile(folder / "mimic.toml", "mimic.toml")
     with open("state.gro", "x") as f:
         print(lines[0], len(xyz), sep="\n", file=f)
         for atom, r in zip(lines[2:-1], xyz, strict=True):
             print(atom[:20] + "".join(f"{z / 10:13.8f}" for z in r), file=f)
-        print(*np.diag(cell) / 10, file=f)
+        print(*box, file=f)
     with open("grompp.log", "xb") as f:
         subprocess.run(
             [
@@ -279,6 +328,30 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
             previous = wd / "casscf.npz"
             records.append([data])
             return data["energy_Ha"], -np.array(data["gradient_Ha_bohr"]) / BOHR
+        if mode == "Subtractive embedding":
+            from .learning import point as gradient
+
+            if any(pbc) or charge or mult != 1:
+                raise ValueError("Choose isolated neutral singlets for subtractive embedding")
+
+            def calc(coords, elements, label):
+                nonlocal calls
+                while (dest / f"call-{calls:06d}").exists():
+                    calls += 1
+                wd = dest / f"call-{calls:06d}"
+                calls += 1
+                obj = Structure([Atom(s, z) for s, z in zip(elements, coords, strict=True)])
+                model = opts | {
+                    "boundary": "NONE",
+                    "box": " ".join(map(str, np.linalg.norm(cell, axis=1))),
+                    "active": "Off",
+                }
+                if label == "high":
+                    model["xc"] = cfg["cluster_xc"]
+                return gradient(wd, obj, model, plan, 0, 1)
+
+            energy, force = subtractive(r, symbols, indices(cfg["qm_atoms"], len(r)), calc)
+            return energy, force / BOHR
         if mode in ("EMBED", "Active space"):
             delta = cfg["delta"]
             if not 1e-5 <= delta <= 0.1:
@@ -310,6 +383,7 @@ def simulate(st, cfg, opts, dest, plan, charge, mult):
                 cfg["qm_enter"],
                 cfg["qm_leave"],
                 int(opts.get("qm_charge", 0)),
+                float(cfg.get("partition_cutoff", 0)),
             ):
                 value, force = point(
                     r,

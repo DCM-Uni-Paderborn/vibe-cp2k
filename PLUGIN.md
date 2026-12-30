@@ -6,7 +6,7 @@ Install the wheel into the Python 3.12 environment shared by the two application
 both applications after installing or removing it.
 
 ```sh
-python -m pip install ./vibe_cp2k-1.3.0-py3-none-any.whl
+python -m pip install ./vibe_cp2k-1.4.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -412,7 +412,7 @@ channels. Leave equal numbers of inactive occupied orbitals. Use a matching
 CP2K two-channel socket and a client with unrestricted support. The dense
 vibe-qc CASCI worker uses disjoint orbital indices for the two spin bases.
 Its 63-bit masks allow up to 31 orbitals per channel and its dense limit
-is 2,500 determinants. PySCF FCI uses the CP2K client with `--uhf`.
+is 2,500 determinants. PySCF FCI and vibe-qc FCI use the CP2K client with `--uhf`.
 Qiskit VQE uses the local UCCSD statevector. Multiplicity fixes the spin
 projection. Check ⟨S²⟩ in the active space for spin contamination.
 
@@ -580,7 +580,7 @@ It includes RDKit, OpenFF Toolkit, Interchange, NAGL, OpenMM and ParmEd.
 NAGL uses PyTorch and the packaged AM1-BCC 1.0.0 charge model.
 
 ~~~sh
-python -m pip install './vibe_cp2k-1.3.0-py3-none-any.whl[ligand]'
+python -m pip install './vibe_cp2k-1.4.0-py3-none-any.whl[ligand]'
 vibe-cp2k --parameterize ligand.sdf -o ligand.prmtop
 vibe-cp2k --parameterize host.pdb --ligand ligand.sdf -o complex.prmtop
 ~~~

@@ -49,14 +49,14 @@ def serve():
 
     channel = sys.stdout
     with contextlib.redirect_stdout(sys.stderr):
-        from mace.calculators import MACECalculator
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from ml_backend import calculator
 
         for line in sys.stdin:
             cfg = json.loads(line)
             if "models" in cfg:
                 models = [
-                    MACECalculator(model_paths=p, device=cfg["device"], default_dtype="float64")
-                    for p in cfg["models"]
+                    calculator(p, cfg["device"], cfg.get("family", "MACE")) for p in cfg["models"]
                 ]
                 result = assess(models, cfg["train"], cfg["validation"])
             else:
@@ -91,7 +91,7 @@ def evaluator(folder):
             line = proc.stdout.readline()
             if not line:
                 raise ValueError(
-                    "MACE worker failed. Inspect prediction.log and the validation split"
+                    "ML worker failed. Inspect prediction.log and the validation split"
                 )
             return json.loads(line)
 
@@ -126,7 +126,8 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
     from .populations import EV
     from .qvf_output import digest
 
-    trusted()
+    family = cfg.get("family", "MACE")
+    trusted(family)
     steps, dt, batch = int(cfg["steps"]), float(cfg["dt"]), int(cfg["batch"])
     if (
         steps != cfg["steps"]
@@ -169,7 +170,7 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
                 labels,
                 cfg
                 | {
-                    "foundation": str(previous[i]) if previous else "",
+                    "foundation": str(previous[i]) if previous and family != "Radial ridge" else "",
                     "seed": int(cfg["seed"]) + i,
                 },
             )
@@ -181,6 +182,7 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
         def load(paths):
             return call(
                 models=list(map(str, paths)),
+                family=family,
                 device=cfg["device"],
                 train=str(labels),
                 validation=str(cfg["validation"]),
@@ -230,7 +232,7 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
                 x += dt * velocities
             pred = call(symbols=symbols, positions=x.tolist(), cell=cell.tolist(), pbc=pbc)
             delta, uncertain = committee(**pred, threshold=cfg["threshold"])
-            row = {"step": step, "disagreement_eV_A": delta, "source": "MACE"}
+            row = {"step": step, "disagreement_eV_A": delta, "source": family}
             if not step:
                 row["initial"] = initial
             if uncertain or not valid:
@@ -288,6 +290,7 @@ def run(mode, xyz, cfg, opts, folder, plan, charge, mult):
             shutil.copyfile(path, folder / target)
         summary = {
             "method": mode,
+            "family": family,
             "run_type": "MD",
             "labels": calls,
             "initial": initial,

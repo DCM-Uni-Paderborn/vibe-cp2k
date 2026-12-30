@@ -10,6 +10,9 @@ import numpy as np
 from .qvf_output import write
 
 AXES = {
+    "Electronic dynamics": "time_fs",
+    "Exciton dynamics": "time_fs",
+    "Landauer transport": "bias_V",
     "Bond populations": "energy_eV",
     "XAS": "excitation_eV",
     "RIXS": "excitation_eV",
