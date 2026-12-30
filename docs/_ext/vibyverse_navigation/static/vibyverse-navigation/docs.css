@@ -1,0 +1,10 @@
+/* Furo keeps its local search, contents, theme control and article layout. */
+.vv-theme-ready .theme-toggle-container{display:none}
+html,body{overflow-x:clip}
+.page{min-height:calc(100% - var(--vv-nav-height))}
+.sidebar-sticky,.toc-sticky{top:var(--vv-nav-height);height:calc(100vh - var(--vv-nav-height))}
+.mobile-header{top:var(--vv-nav-height)}
+@media(max-width:82em){.toc-drawer,#__toc:checked~.page .toc-drawer{top:var(--vv-nav-height);height:calc(100vh - var(--vv-nav-height))}.toc-drawer .toc-sticky{top:0;height:100%}}
+@media(max-width:63em){.sidebar-drawer,#__navigation:checked~.page .sidebar-drawer{top:var(--vv-nav-height);height:calc(100vh - var(--vv-nav-height))}.sidebar-drawer .sidebar-sticky{top:0;height:100%}html{scroll-padding-top:calc(var(--vv-nav-height) + var(--header-height,48px) + 24px)}}
+@media(max-width:900px){html:not(.vv-nav-ready){--vv-nav-height:0px}}
+@media print{.page{min-height:0}}

@@ -500,7 +500,7 @@ FIELDS = [
     ),
     field(
         "as_gradient",
-        "Analytical nuclear gradient · response build",
+        "Analytical nuclear gradient · AO response",
         "Off",
         ("Off", "On"),
         active="vibe-qc CASCI|vibe-qc FCI|PySCF FCI|block2 DMRG",
@@ -748,6 +748,15 @@ FIELDS = [
         "BSE diagonalization",
         "Full",
         ("Full", "TDA"),
+        bse="Singlet|Triplet",
+        correlation="G0W0",
+        **GAMMA,
+    ),
+    field(
+        "bse_vectors",
+        "Signed BSE vectors · exciton archive",
+        "Off",
+        ("Off", "On"),
         bse="Singlet|Triplet",
         correlation="G0W0",
         **GAMMA,
@@ -1759,6 +1768,16 @@ def installed_fields():
                         "EMBED": "Partition all atoms into fragments. Select the high-level group and specify spin and charge, or supply a native mapping.",
                     }
                 )
+        if key in ("bse_vectors", "as_gradient"):
+            from .response_io import labels
+
+            feature = "ao" if key == "as_gradient" else "bse"
+            status = labels().get(feature, "unavailable")
+            item["notes"] = {
+                "On": f"Local CP2K · {status}. Analytical socket gradients require one MPI rank."
+                if feature == "ao"
+                else f"Local CP2K · {status}. Full signed amplitudes are saved to exciton.npz."
+            }
         if key == "sirius_results":
             from .pw_fields import adapter
 

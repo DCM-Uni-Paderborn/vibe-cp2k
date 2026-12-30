@@ -21,3 +21,7 @@ recursive-include examples/mimic *.gro *.top *.ndx *.mdp *.toml
 include integration/local_fields.py
 
 include integration/native_reference.py
+include integration/response_protocol.py
+include scripts/build_site.sh CHANGELOG.md CONTRIBUTING.md CITATION.cff
+graft docs
+global-exclude *.pyc .DS_Store

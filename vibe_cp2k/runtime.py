@@ -124,6 +124,10 @@ def engine(inp):
 
     text = input_text(inp)
     prepare(text, Path(inp).parent)
+    from .response_io import input_engine
+
+    if special := input_engine(text):
+        return special
     if re.search(r"(?im)^\s*RUN_TYPE\s+MIMIC\b", text):
         return companion("mimic")
     if re.search(r"(?im)^\s*(?:GFN_TYPE[ \t]+TBLITE|&TBLITE)\b", text):
@@ -344,10 +348,9 @@ class Plan:
             raise ValueError("Submit a multi-node input through a cluster queue")
         cmd = [str(engine(inp)), "-i", inp, "-o", out]
         if "# VIBE_CP2K BSE_VECTORS" in text:
-            from .socket_gradient import binary
+            from .response_io import bse_command
 
-            cmd[0] = str(binary())
-            env["CP2K_BSE_VECTORS"] = "1"
+            cmd, env = bse_command(cmd, env, text)
         from . import pw_fields
 
         if pw_fields.DIRECTIVE in text:
@@ -445,6 +448,7 @@ def capabilities():
             env={**os.environ, "OMP_NUM_THREADS": "1"},
         )
         sirius = bool(re.search(r"(?im)^\s*cp2kflags:.*\bsirius\b", banner))
+    from . import response_io
     from .schema import supports_qvf
 
     native = "qvf" in flags and supports_qvf(paths)
@@ -452,6 +456,10 @@ def capabilities():
         "executable": str(ENGINE),
         "detected": [str(path) for path in AVAILABLE],
         "native_qvf": native,
+        "response": response_io.capabilities(),
+        **(
+            {"response_error": catalog()["response_error"]} if "response_error" in catalog() else {}
+        ),
         "version": version.splitlines()[0].strip(),
         "revision": next(
             (l.split()[-1] for l in version.splitlines() if "Source code revision" in l), None

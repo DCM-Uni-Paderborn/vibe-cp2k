@@ -40,7 +40,15 @@ def profile(target):
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
         raise ValueError("Expected CP2K execution profile version 1")
     public = {"version": 1}
-    for key in ("native_qvf", "mo_molden_nlumo", "mo_kp_export", "mo_kp_spinors"):
+    for key in (
+        "native_qvf",
+        "signed_bse",
+        "ao_response",
+        "projected_dfet",
+        "mo_molden_nlumo",
+        "mo_kp_export",
+        "mo_kp_spinors",
+    ):
         if key in data and type(data[key]) is not bool:
             raise ValueError(f"Invalid capability {key} for {target}")
         if key in data:

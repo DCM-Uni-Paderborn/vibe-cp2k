@@ -6,7 +6,7 @@ The isolated interpreter tests the installed package. The core suite needs no
 desktop application or CP2K binary.
 
 ```sh
-python -m pip install ../vibe_cp2k-1.5.0-py3-none-any.whl
+python -m pip install ../vibe_cp2k-1.6.0-py3-none-any.whl
 python -m pip check
 python integration/verify.py core
 vibe-cp2k --space-plan 10 10
@@ -22,7 +22,7 @@ can vary. Record the environment with each result.
 
 ```sh
 python -m pip install -r integration/requirements-ci.txt httpx
-python -m pip install '../vibe_cp2k-1.5.0-py3-none-any.whl[ligand,ipi]'
+python -m pip install '../vibe_cp2k-1.6.0-py3-none-any.whl[ligand,ipi]'
 python -m pip check
 python -m pip freeze > environment.txt
 vibe-cp2k --doctor > installation.json
@@ -400,3 +400,22 @@ energy. Repeat with the other periodic solvers for a small active space.
 The one-step fragment simulation needs six force evaluations. Inspect
 the automatic scan history before reusing its recommended input. All
 four examples are short interface checks with inexpensive settings.
+
+## Response protocols in 1.6
+
+The core suite runs tests for partial XML support, malformed or incomplete grids,
+density batches, Fourier fields and fallback selection without a CP2K installation.
+For the numerical checks install the wheel with the desktop packages and configure
+the CP2K data directory, active-space tools and solver Python with PySCF. Run the
+following commands from the unpacked source distribution with the matching builds.
+
+```sh
+CP2K_RESPONSE_EXECUTABLE=/path/to/native/cp2k.psmp python integration/response_protocol.py native
+CP2K_RESPONSE_EXECUTABLE=/path/to/patched/cp2k.psmp python integration/response_protocol.py legacy
+```
+
+The script runs a GAPW H2 FCI gradient, three TDA states, and a projected DFET
+calculation on two hydrogen fragments. It checks the queue postprocessor, QVF
+export, the orthogonality of signed transition vectors and the H-atom gradients
+against central differences in hartree/bohr. For degenerate states compare the
+subspaces, since individual eigenvectors can rotate within a degenerate pair.

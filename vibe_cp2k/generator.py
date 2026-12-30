@@ -1114,6 +1114,23 @@ def build(
         structure, values, charge, mult, frozen, ranks, hf_reference=hf_reference, target=target
     )
 
+    if (
+        values.get("bse_vectors") == "On"
+        and values.get("bse", "Off") != "Off"
+        and values.get("correlation") == "G0W0"
+    ):
+        from .response_io import select_engine, signed_input
+
+        if target != "Local":
+            from .targets import profile
+
+            if not profile(target).get("signed_bse"):
+                raise ValueError("Choose a target with native signed BSE vectors")
+        if target != "Local" or select_engine("bse")[1] == "native":
+            text = signed_input(text)
+        text = "# VIBE_CP2K BSE_VECTORS\n" + text
+    if values.get("as_gradient") == "On" and "# vibe-cp2k solver =" in text and integer(ranks) != 1:
+        raise ValueError("Analytical socket gradients require one MPI rank")
     nodes = integer(values.get("nodes", 1))
     if nodes < 1 or integer(ranks) % nodes:
         raise ValueError("Select equal MPI ranks on each cluster node")

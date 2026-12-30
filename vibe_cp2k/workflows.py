@@ -423,6 +423,10 @@ class Session:
 
     def request(self, data):
         action = data["action"]
+        if action == "response":
+            from .response_io import labels
+
+            return {"response": labels()}
         if action == "catalog":
             return {
                 "cards": list(self.cards.values()),

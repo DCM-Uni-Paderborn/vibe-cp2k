@@ -1,0 +1,73 @@
+/* Shared by the website and all published manuals. Keep theme rules scoped. */
+@font-face{font-family:VibyverseNav;src:url("manrope.ttf") format("truetype");font-weight:200 800;font-style:normal;font-display:swap}
+:root{--vv-nav-height:102px}
+html{scroll-padding-top:calc(var(--vv-nav-height) + 24px)}
+.vv-header,.vv-header *{box-sizing:border-box}
+.vv-header{position:sticky;top:0;z-index:100;background:var(--vv-surface,#fff);color:var(--vv-ink,#0f172a);border-bottom:1px solid var(--vv-line,#e2e8f0);font-family:VibyverseNav,Manrope,sans-serif;font-size:15px;line-height:1.65;isolation:isolate}
+.vv-nav-inner{width:min(1320px,calc(100% - 112px));min-height:101px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:24px;position:relative}
+.vv-header a{color:var(--vv-ink,#0f172a);text-decoration:none;border:0;box-shadow:none;font-style:normal}
+.vv-header a:hover{color:var(--vv-tool-qc,#007c78);text-decoration:none}
+.vv-header .vv-wordmark{display:inline-flex;align-items:center;gap:9px;font-size:22px;font-weight:600;letter-spacing:-.7px;line-height:1.5;white-space:nowrap;flex-shrink:0}
+.vv-wordmark img{display:block;width:32px;height:32px;max-width:none;margin:0;border:0}
+.vv-navigation{display:flex;align-items:center;gap:35px;margin:0;padding:0;font-size:12px;font-weight:550;line-height:1.5}
+.vv-navigation a{display:inline-block;white-space:nowrap;padding:10px 0}
+.vv-navigation a[aria-current]{text-decoration:underline;text-underline-offset:5px;text-decoration-color:var(--vv-tool-qc,#007c78)}
+.vv-dropdown{position:relative;margin:0;padding:0;border:0;background:transparent}
+.vv-dropdown>summary{display:flex;align-items:center;gap:8px;padding:10px 0;list-style:none;cursor:pointer;font:inherit;color:inherit;white-space:nowrap}
+.vv-dropdown>summary::-webkit-details-marker{display:none}
+.vv-dropdown>summary::after{content:'⌄';font-size:14px;line-height:1}
+.vv-dropdown[open]>summary::after{content:'⌃'}
+.vv-dropdown>summary:hover{color:var(--vv-tool-qc,#007c78)}
+.vv-dropdown:has(a[aria-current])>summary{text-decoration:underline;text-underline-offset:5px;text-decoration-color:var(--vv-tool-qc,#007c78)}
+.vv-dropdown-links a[aria-current]{text-decoration:none;color:var(--vv-tool-qc,#007c78)}
+.vv-dropdown-links{position:absolute;top:100%;left:-16px;min-width:220px;padding:8px;background:var(--vv-surface,#fff);border:1px solid var(--vv-line,#e2e8f0);border-radius:10px;box-shadow:0 8px 24px #0f172a20}
+.vv-dropdown-links a{display:block;padding:10px 12px;border-radius:5px}
+.vv-dropdown-links>a:last-child{margin-top:4px;border-top:1px solid var(--vv-line,#e2e8f0);border-radius:0}
+/* Documentation menu: one row per product, its manual first, then tutorials, roadmap and changelog. */
+.vv-docs .vv-dropdown-links{min-width:500px}
+.vv-doc-group{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.vv-doc-group .vv-doc-manual{flex:1 1 auto;font-weight:700}
+.vv-doc-pages{display:grid;grid-template-columns:repeat(3,92px);flex:0 0 auto}
+.vv-doc-pages a{padding:10px 8px;font-weight:500;color:var(--vv-ink-muted,#475569)}
+.vv-menu-toggle{display:none;font:550 13px/1.5 VibyverseNav,Manrope,sans-serif;color:var(--vv-ink,#0f172a);background:var(--vv-surface,#fff);border:1px solid var(--vv-line,#e2e8f0);border-radius:8px;padding:9px 12px;cursor:pointer;box-shadow:none}
+.vv-menu-toggle[hidden]{display:none}
+.vv-header :focus-visible,.vv-skip:focus{outline:2px solid var(--vv-tool-qc,#007c78);outline-offset:4px}
+.vv-skip{position:fixed;left:16px;top:-100px;z-index:110;padding:12px 18px;background:#0f172a;color:#fff;font:600 14px/1.5 VibyverseNav,sans-serif;border-radius:6px}
+.vv-skip:focus{top:12px;color:#fff}
+@media(max-width:1100px){.vv-nav-inner{width:calc(100% - 64px)}.vv-navigation{gap:22px}}
+@media(max-width:1100px){
+ :root{--vv-nav-height:76px}
+ .vv-nav-inner{width:calc(100% - 40px);min-height:75px;flex-wrap:wrap;gap:0}
+ .vv-nav-ready .vv-menu-toggle:not([hidden]){display:block}
+ .vv-navigation{width:100%;padding:12px 0 20px;gap:6px;flex-wrap:wrap}
+ .vv-navigation a{padding:10px 12px;min-height:42px}
+ .vv-dropdown{width:100%}
+ .vv-dropdown>summary{padding:10px 12px;min-height:42px;justify-content:space-between}
+ .vv-dropdown-links{position:static;min-width:0;margin:0 12px 8px;box-shadow:none}
+ .vv-docs .vv-dropdown-links{min-width:0}
+ .vv-doc-group{flex-wrap:wrap;gap:0;padding-bottom:4px}
+ .vv-doc-group .vv-doc-manual{flex-basis:100%}
+ .vv-doc-pages{grid-template-columns:repeat(3,minmax(0,auto));justify-content:start;padding-left:12px}
+ .vv-nav-ready .vv-navigation{display:none;position:absolute;top:100%;left:-20px;width:calc(100% + 40px);background:var(--vv-surface,#fff);border-bottom:1px solid var(--vv-line,#e2e8f0);padding:12px 20px 20px;max-height:calc(100dvh - 76px);overflow-y:auto;box-shadow:0 10px 20px #0f172a0a}
+ .vv-nav-ready .vv-navigation.is-open{display:flex;flex-direction:column;align-items:stretch}
+ html:not(.vv-nav-ready) .vv-header{position:relative}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{.vv-header,.vv-skip{display:none}:root{--vv-nav-height:0px}}
+
+.vv-nav-controls{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.vv-theme-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:76px;min-height:44px;padding:8px 10px;font:550 12px/1.5 VibyverseNav,Manrope,sans-serif;border:1px solid var(--vv-line,#e2e8f0);border-radius:8px;background:var(--vv-surface,#fff);color:var(--vv-ink,#0f172a);cursor:pointer;box-shadow:none}
+.vv-theme-toggle[hidden]{display:none}
+.vv-theme-toggle:hover{border-color:var(--vv-tool-qc,#007c78)}
+@media(min-width:1101px){.vv-navigation{margin-left:auto;gap:24px}}
+@media(min-width:1101px) and (max-width:1370px){.vv-navigation{gap:16px}.vv-nav-inner{gap:16px;width:calc(100% - 48px)}}
+@media(min-width:1101px) and (max-width:1220px){.vv-navigation{gap:10px}.vv-nav-inner{gap:12px}}
+@media(max-width:1100px){.vv-nav-controls{margin-left:auto}.vv-navigation{order:3}}
+@media(max-width:380px){.vv-header .vv-wordmark{font-size:18px;gap:6px}.vv-wordmark img{width:28px;height:28px}.vv-nav-controls{gap:6px}.vv-theme-toggle{min-width:64px;padding-inline:7px}.vv-menu-toggle{padding-inline:7px;font-size:12px;min-height:44px}}
+
+.vv-header .vv-navigation>a[href$="/support/"]{border:1px solid var(--vv-line,#e2e8f0);border-radius:8px;padding:10px 14px;text-align:center}
+@media(max-width:600px){
+ .vv-theme-toggle [data-theme-label]{display:none}
+ .vv-theme-toggle{min-width:44px;padding:8px}
+ .vv-nav-controls{gap:8px}
+}

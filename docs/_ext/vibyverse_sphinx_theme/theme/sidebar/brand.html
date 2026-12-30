@@ -1,0 +1,8 @@
+<a class="sidebar-brand vv-sidebar-brand" href="{{ pathto(master_doc) }}">
+  <span class="vv-product-icon">
+    <img class="only-light" src="{{ pathto('_static/vibyverse-theme/icons/' + vibyverse_product + '.svg', 1) }}" alt="" width="40" height="40">
+    <img class="only-dark" src="{{ pathto('_static/vibyverse-theme/icons/' + vibyverse_product + '-dark.svg', 1) }}" alt="" width="40" height="40">
+  </span>
+  <span><span class="vv-sidebar-eyebrow">Documentation</span><span class="sidebar-brand-text">{{ vibyverse_product_name }}</span></span>
+</a>
+{% if vibyverse_release %}<div class="vv-docs-version">{{ vibyverse_release|e }}</div>{% endif %}

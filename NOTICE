@@ -1,10 +1,16 @@
 vibe-cp2k
 
-The original Python package, tests and documentation are licensed under
-Apache-2.0. See LICENSE.
+Starting with version 1.6.0, this package, its tests and documentation are
+distributed under the Mozilla Public License, version 2.0. See LICENSE.
+Earlier releases retain their original terms.
 
 vibe_cp2k/sketch_panel.js is adapted from web/src/inputs.ts in
-vibesketcher 0.8.14. The modified file remains under MPL-2.0.
-See LICENSE-MPL-2.0 for the original copyright and license.
-The corresponding source is distributed in the wheel and is also at
-https://github.com/DCM-Uni-Paderborn/vibe-cp2k/tree/main/vibe_cp2k
+vibesketcher 0.8.14 (MPL-2.0).
+Copyright (c) 2026 Dr. Michael F. Peintinger.
+
+The corresponding source is available in the source distribution and at
+https://gitlab.peintinger.com/vibyverse/vibe-cp2k
+https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases
+
+The manual includes the Manrope font with its SIL Open Font License in
+docs/_ext/vibyverse_navigation/static/vibyverse-navigation/manrope-license.txt.

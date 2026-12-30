@@ -92,6 +92,18 @@ def collect(inp, log, *, density=False):
             band |= "Band task converged" in line
     if done != 1 or failed:
         return
+    if "# VIBE_CP2K BSE_VECTORS" in body or re.search(
+        r"(?im)^\s*PRINT_SIGNED_VECTORS\s+(T|TRUE|ON|YES|1)\b", body
+    ):
+        import numpy as np
+
+        from .bse_dynamics import vectors
+
+        archive = folder / "exciton.npz"
+        if not os.path.lexists(archive):
+            data = vectors(log.read_text(errors="replace"))
+            with archive.open("xb") as stream:
+                np.savez_compressed(stream, **data)
     project = project or "calculation"
     if run == "MD" and "# VIBE_CP2K SIRIUS_FIELDS PW" in body:
         from .pw_series import direct

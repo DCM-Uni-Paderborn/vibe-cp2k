@@ -259,8 +259,11 @@ def request(data):
     try:
         action = data["action"]
         if action == "start":
+            from .response_io import labels
+
             return {
                 "revision": schema.catalog()["revision"],
+                "response": labels(),
                 "basic": sorted(BASIC),
                 "limits": list(limits()),
                 "basisFiles": libraries(False),

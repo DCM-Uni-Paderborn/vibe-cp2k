@@ -465,17 +465,30 @@ def launch(command, env, out, text):
     args = worker_command(name, text)
     gradient = solver_controls(text).get("gradient", False)
     if gradient:
-        from .socket_gradient import binary
+        from .response_io import clean_environment, native_input, select_engine
 
         if len(command) != 5 or command[1] != "-i" or command[3] != "-o":
             raise ValueError("Analytical response requires one CP2K MPI rank")
         if any(
             Path(f).exists() or Path(f).is_symlink()
-            for f in ("response-grid.bin", "response-ao.bin", "gradient.npy")
+            for f in (
+                "response-grid.bin",
+                "response-ao.bin",
+                "gradient.npy",
+                "response-grid.dat",
+                "response-matrices.dat",
+                "response-export.inp",
+            )
         ):
             raise ValueError("Start a gradient calculation in a fresh directory")
-        command = [str(binary()), *command[1:]]
-        env = env | {"CP2K_AO_RESPONSE": "EXPORT"}
+        engine, protocol = select_engine("ao")
+        command = [str(engine), *command[1:]]
+        env = clean_environment(env)
+        if protocol == "native":
+            command[2] = "response-export.inp"
+            exported = native_input(text, "EXPORT", grid=True)
+        else:
+            env["CP2K_AO_RESPONSE"] = "EXPORT"
     if name == "block2 DMRG" and int(args[args.index("--threads") + 1]) > int(
         env.get("SLURM_CPUS_PER_TASK") or env.get("OMP_NUM_THREADS") or 1
     ):
@@ -491,6 +504,10 @@ def launch(command, env, out, text):
         raise ValueError(
             "Start CASCI in a clean job directory. Existing socket or CASCI results are preserved."
         )
+
+    if gradient and protocol == "native":
+        with Path(command[2]).open("x") as handle:
+            handle.write(exported)
 
     def cancel(*_):
         raise SystemExit(143)
@@ -530,15 +547,27 @@ def launch(command, env, out, text):
 
             from .socket_gradient import response
 
+            if protocol == "native":
+                from .response_io import pack_grid
+
+                pack_grid(Path.cwd())
+                Path("response-grid.dat").unlink()
             if not Path("response-grid.bin").is_file():
                 raise RuntimeError("The selected CP2K build has no AO response extension")
-            g = response(Path.cwd(), command[0], env)
+            g = response(Path.cwd(), command[0], env, protocol=protocol)
             with Path("gradient.npy").open("xb") as file:
                 np.save(file, g, allow_pickle=False)
             Path("response-grid.bin").unlink()
-            Path("response-ao.bin").unlink()
+            Path("response-matrices.dat" if protocol == "native" else "response-ao.bin").unlink()
         Path("solver.json").write_text(
-            json.dumps({"solver": name, "converged": True, "analytical_gradient": bool(gradient)})
+            json.dumps(
+                {
+                    "solver": name,
+                    "converged": True,
+                    "analytical_gradient": bool(gradient),
+                    **({"response_protocol": protocol} if gradient else {}),
+                }
+            )
             + "\n"
         )
     finally:

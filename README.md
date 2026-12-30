@@ -9,6 +9,20 @@ ring trajectories, force statistics, QM/MM regions, molecular post-SCF tables
 and active-space diagnostics. These records are also available with
 `vibe-cp2k --observables result.qvf`.
 
+See the [manual](docs/index.md), [changelog](CHANGELOG.md) and [contribution guide](CONTRIBUTING.md).
+
+## New in 1.6
+
+The [GitLab project](https://gitlab.peintinger.com/vibyverse/vibe-cp2k) hosts development.
+[GitHub releases](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases) include the wheel,
+source, checksums and desktop requirements.
+
+The shared Sketcher and Viewer editor reads the selected CP2K XML. A compatible build
+can provide signed BSE vectors, molecular AO response or projected embedding fields
+independently. Run `vibe-cp2k --capabilities` to see which executable handles each one.
+The [response guide](RESEARCH.md#optional-cp2k-response-build) explains the new inputs,
+the optional 1.5 patch and the one-rank limit for analytical socket gradients.
+
 ## New in 1.5
 
 Display transition densities and natural transition orbitals in the Viewer.
@@ -20,7 +34,7 @@ cover NequIP, Allegro and DeepMD.
 
 For analytical molecular socket gradients, projected DFET gradients
 and signed BSE export see the [optional CP2K build](RESEARCH.md#optional-cp2k-response-build).
-The source patch is a separate GPL-2.0-or-later release asset.
+The original CP2K patch remains a separate GPL-2.0-or-later asset of release 1.5.0.
 The [workflow guide](RESEARCH.md) describes the numerical conventions
 and applicable systems.
 
@@ -60,7 +74,7 @@ licensed engines are installed separately.
 
 ## Version 1
 
-* [Install the wheel](#install-140) and use the same generator and
+* [Install the wheel](#install-160) and use the same generator and
   [versioned Python API](API.md) on a workstation or a cluster.
 * Open the current frame with the [workbench](#start-the-workbench).
   Sketcher also exposes an opt-in CP2K preview and exporter through its
@@ -242,7 +256,7 @@ installed separately.
 
 ## Start the workbench
 
-After [installation](#install-0250), start the workbench with the public apps.
+After [installation](#install-160), start the workbench with the public apps.
 
 ```sh
 vibe-cp2k-viewer structure.qvf
@@ -295,13 +309,13 @@ vibe-cp2k-sketcher studio
   cycles, excited states, active spaces, reaction paths and spectra in the
   [analysis guide](PLUGIN.md#minimal-bases-and-orbital-free-calculations).
 
-## Install 1.5.0
+## Install 1.6.0
 
-Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.5.0)
+Install the [wheel](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.6.0)
 in the Python environment used by the applications. To upgrade an existing installation, run
 
 ```sh
-python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.5.0/vibe_cp2k-1.5.0-py3-none-any.whl
+python -m pip install https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.6.0/vibe_cp2k-1.6.0-py3-none-any.whl
 vibe-cp2k --doctor
 ```
 
@@ -309,8 +323,8 @@ For a **fresh** environment with the public Sketcher, Viewer and QVF sources, us
 following command instead. The requirements file pins the three source archives by hash.
 
 ```sh
-python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.5.0/requirements-desktop.txt \
-  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.5.0/vibe_cp2k-1.5.0-py3-none-any.whl
+python -m pip install -r https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.6.0/requirements-desktop.txt \
+  https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/download/v1.6.0/vibe_cp2k-1.6.0-py3-none-any.whl
 python -m pip check
 vibe-cp2k --doctor
 ```
@@ -319,7 +333,7 @@ For optional AMBER and i-PI workflows, install the downloaded wheel with
 the relevant extras in the same environment.
 
 ~~~sh
-python -m pip install './vibe_cp2k-1.5.0-py3-none-any.whl[amber,ipi]'
+python -m pip install './vibe_cp2k-1.6.0-py3-none-any.whl[amber,ipi]'
 ~~~
 
 Public Sketcher 1.0.1 and Viewer 4.1.11 support input generation. Use
@@ -548,4 +562,6 @@ In a disposable environment, uninstall the plugin and repeat with
 
 ## License
 
-The original Python code is licensed under [Apache-2.0](LICENSE). The adapted Sketcher panel retains its [MPL-2.0 license](LICENSE-MPL-2.0). See [NOTICE](NOTICE). CP2K changes are maintained separately and are excluded from the wheel and source distribution.
+Starting with 1.6.0, the plugin, its tests and documentation are available under the
+[Mozilla Public License 2.0](LICENSE). See [NOTICE](NOTICE) for the Sketcher attribution.
+Earlier versions retain their original terms. CP2K is installed and licensed separately.

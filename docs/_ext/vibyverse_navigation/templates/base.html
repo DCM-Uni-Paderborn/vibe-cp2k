@@ -1,0 +1,6 @@
+{% extends "!base.html" %}
+{% block body %}
+{# Replace Furo's unguarded storage read with the shared, storage-safe preference. #}
+<script>if (window.VibyverseTheme) window.VibyverseTheme.apply();</script>
+{{ vibyverse_header | safe }}
+{% endblock %}

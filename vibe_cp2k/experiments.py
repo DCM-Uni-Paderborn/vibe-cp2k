@@ -74,7 +74,7 @@ FORMS = {
         BOX,
         ("model", "BSE", ["Full", "TDA"], "Full"),
         ("states", "States", "number", 5),
-        ("vectors", "Signed BSE archive · response build", ["Off", "On"], "Off"),
+        ("vectors", "Signed BSE archive · exciton.npz", ["Off", "On"], "Off"),
         ("poles", "Quadrature points", "number", 32),
         ("nto", "Natural transition orbitals", ["Weights", "Cubes", "Off"], "Weights"),
     ],

@@ -1,0 +1,13 @@
+{% extends "furo/page.html" %}
+{% block extrahead %}
+{{ super() }}
+{{ vibyverse_theme_head | safe }}
+{% endblock %}
+{% block content %}
+<div class="vv-docs-kicker"><a href="https://vibyverse.com/{{ vibyverse_product }}">{{ vibyverse_product_name }}</a><span aria-hidden="true">/</span><span>Documentation</span></div>
+{{ super() }}
+{% endblock %}
+{% block footer %}
+{{ super() }}
+<div class="vv-docs-footer"><a href="https://vibyverse.com/documentation/">All Vibyverse manuals</a><a href="https://vibyverse.com/#support">Support the tools</a></div>
+{% endblock %}

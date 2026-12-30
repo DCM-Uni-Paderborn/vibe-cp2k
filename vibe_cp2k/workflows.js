@@ -256,6 +256,14 @@
         const schema = card.forms[mode.value] || [
           ["spec", "Experiment JSON", "file", ""],
         ];
+        if (schema.some(([key]) => key === "vectors" || key === "gradient")) {
+          const features = mode.value === "Excitons" ? ["bse"] : ["ao", "dfet"];
+          const info = add(body, "p", "Checking local CP2K…");
+          api("response").then(({ response }) => {
+            info.textContent = "Local CP2K — " + features
+              .map(key => key.toUpperCase() + " · " + (response[key] || "unavailable")).join(" / ");
+          }).catch(() => { info.textContent = "Local CP2K status unavailable"; });
+        }
         fields = schema.map(([k, label, kind, init]) => {
           const shared = [
             "box",

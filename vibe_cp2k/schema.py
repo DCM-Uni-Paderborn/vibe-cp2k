@@ -50,7 +50,9 @@ def fingerprint():
     if not ENGINE.is_file():
         raise ValueError("Select an installed CP2K with CP2K_EXECUTABLE")
     companion = sirius_engine()
-    overlay = []
+    from . import response_io
+
+    overlay = response_io.fingerprint()
     if companion != ENGINE:
         paths = [companion, *sorted(companion.parent.glob("libcp2k.*"))]
         for path in paths:
@@ -204,6 +206,9 @@ def _load(signature):
             if MO_KP_SPINORS in extra["paths"]:
                 data["paths"][MO_KP_SPINORS] = len(data["entries"])
                 data["entries"].append(extra["entries"][extra["paths"][MO_KP_SPINORS]])
+        from . import response_io
+
+        response_io.add_schema(data, Path(work))
         data["fingerprint"] = list(signature)
         temp = Path(work) / file.name
         with gzip.open(temp, "wt", compresslevel=3) as stream:
@@ -246,6 +251,7 @@ def topics():
                 "PRINT",
                 "RELATIVISTIC",
                 "ACTIVE_SPACE",
+                "AO_RESPONSE",
                 "REAL_TIME_PROPAGATION",
                 "EXCITED_STATES",
                 "EFIELD",

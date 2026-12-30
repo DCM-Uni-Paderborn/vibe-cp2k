@@ -788,7 +788,11 @@
       apply,
       discard,
     );
-    side.append(query, tree);
+    const protocols = Object.entries(info.response || {})
+      .map(([key, mode]) => key.toUpperCase() + " · " + mode);
+    side.append(query);
+    if (protocols.length) side.append(node("div", "Local CP2K — " + protocols.join(" / "), "help"));
+    side.append(tree);
     body.append(side, fields, editor);
     box.append(node("style", styles), bar, body, foot);
     box.oncancel = (e) => {

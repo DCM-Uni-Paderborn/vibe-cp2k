@@ -13,7 +13,15 @@ from pathlib import Path
 
 import numpy as np
 
-from .socket_gradient import adjoint, binary, canonical, read_ao, transpose
+from .response_io import (
+    clean_environment,
+    matrices,
+    native_input,
+    select_engine,
+    write_density,
+    write_field,
+)
+from .socket_gradient import adjoint, canonical, read_ao, transpose
 
 
 def modes(text):
@@ -36,7 +44,8 @@ class System:
         self.wd = Path(wd)
         self.wd.mkdir()
         self.q = q
-        self.env = os.environ | {
+        self.engine, self.protocol = select_engine("dfet")
+        self.env = clean_environment(os.environ) | {
             "CP2K_DATA_DIR": str(DATA),
             "OMP_NUM_THREADS": str(threads),
             "OPENBLAS_NUM_THREADS": "1",
@@ -59,26 +68,40 @@ class System:
             )
         with tempfile.TemporaryDirectory(dir=self.wd, prefix=".dfet-") as work:
             dest = Path(work)
-            (dest / "probe.inp").write_text(text)
+            native = self.protocol == "native"
             params = [coeff]
             if batch is not None:
                 m, ns, n, _ = batch.shape
                 params += [coeff] + list(fields if fields is not None else np.tile(coeff, (m, 1)))
-                with (dest / "response-input.bin").open("xb") as f:
-                    np.array([n, ns, m + 1], dtype="i4").tofile(f)
-                    self.p.tofile(f)
-                    np.asarray(batch, "f8").tofile(f)
-                    if w is not None:
-                        np.asarray(w, "f8").tofile(f)
-            with (dest / "response-fields.bin").open("xb") as f:
-                np.array([len(self.q), len(params) - 1], dtype="i4").tofile(f)
-                self.q.astype("f8").tofile(f)
-                np.array(params, dtype="f8").tofile(f)
+                if len(params) != m + 2:
+                    raise ValueError("DFET probe and field counts must agree")
+            if native:
+                text = native_input(text, "FOCK" if mode == "KERNEL" else mode, field=True)
+                write_field(dest, self.q, params)
+                if batch is not None:
+                    write_density(dest, np.concatenate((self.p[None], batch)), w)
+                field = "response-field.dat"
+                env = self.env
+            else:
+                if batch is not None:
+                    with (dest / "response-input.bin").open("xb") as f:
+                        np.array([n, ns, m + 1], dtype="i4").tofile(f)
+                        self.p.tofile(f)
+                        np.asarray(batch, "f8").tofile(f)
+                        if w is not None:
+                            np.asarray(w, "f8").tofile(f)
+                field = "response-fields.bin"
+                with (dest / field).open("xb") as f:
+                    np.array([len(self.q), len(params) - 1], dtype="i4").tofile(f)
+                    self.q.astype("f8").tofile(f)
+                    np.array(params, dtype="f8").tofile(f)
+                env = self.env | {"CP2K_AO_RESPONSE": "DFET_" + mode}
+            (dest / "probe.inp").write_text(text)
             with (self.wd / "last.out").open("w") as log:
                 run = subprocess.run(
-                    [binary(), "-i", "probe.inp"],
+                    [str(self.engine), "-i", "probe.inp"],
                     cwd=dest,
-                    env=self.env | {"CP2K_AO_RESPONSE": "DFET_" + mode},
+                    env=env,
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     check=False,
@@ -87,18 +110,22 @@ class System:
             if run.returncode or "SCF run NOT converged" in body:
                 raise RuntimeError(f"Unconverged CP2K DFET {mode}. See {self.wd}/last.out")
             if batch is None:
-                self.sizes, self.s, self.f, self.p = read_ao(dest / "response-ao.bin")
+                self.sizes, self.s, self.f, self.p = (
+                    matrices(dest) if native else read_ao(dest / "response-ao.bin")
+                )
                 self.e, self.c, self.occ = canonical(self.s, self.f, self.p)
                 self.energy = float(re.findall(r"(?m)^\s*ENERGY\|.*?\[hartree\]\s+(\S+)", body)[-1])
                 self.u = coeff.copy()
                 self.iteration += 1
                 (self.wd / "calculation.inp").write_text(text)
                 (self.wd / "calculation.out").write_text(body)
-                (self.wd / "response-fields.bin").write_bytes(
-                    (dest / "response-fields.bin").read_bytes()
-                )
+                (self.wd / field).write_bytes((dest / field).read_bytes())
                 return
-            data = np.fromfile(dest / "response-output.bin", "f8").reshape(m + 1, ns, n, n)
+            data = (
+                matrices(dest, (m + 1, ns, n, n))
+                if native
+                else np.fromfile(dest / "response-output.bin", "f8").reshape(m + 1, ns, n, n)
+            )
             if np.max(abs(data[0] - self.f)) > 1.0e-6:
                 raise ValueError("Inconsistent reference Fock matrix")
             if w is None:
@@ -245,7 +272,9 @@ def run(st, opts, cfg, wd, plan, charge, mult):
     if not np.isfinite(gradient).all():
         raise ValueError("Nonfinite DFET gradient")
     report.update(
-        gradient_Ha_bohr=gradient.tolist(), atom_maps_1based=[(m + 1).tolist() for m in maps]
+        response_protocol=systems[0].protocol,
+        gradient_Ha_bohr=gradient.tolist(),
+        atom_maps_1based=[(m + 1).tolist() for m in maps],
     )
     (wd / "dfet.json").write_text(json.dumps(report, indent=2) + "\n")
     return report

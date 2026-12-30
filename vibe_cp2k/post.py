@@ -150,7 +150,13 @@ def run(mode, xyz, cfg, opts, dest, plan, charge, mult):
     with chdir(dest):
         export = mode == "Excitons" and cfg.get("vectors") == "On"
         marker = "# VIBE_CP2K BSE_VECTORS\n" if export else ""
-        log = calculate(marker + "\n".join(tree.lines()) + "\n", plan)
+        text = marker + "\n".join(tree.lines()) + "\n"
+        if export:
+            from .response_io import select_engine, signed_input
+
+            if select_engine("bse")[1] == "native":
+                text = signed_input(text)
+        log = calculate(text, plan)
         result = summarize(mode, theory, log)
         if export:
             import numpy as np

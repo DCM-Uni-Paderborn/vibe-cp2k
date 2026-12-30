@@ -141,8 +141,8 @@ def adjoint(e, c, occ, y, kernel):
     return c @ (zmo + transpose(zmo)) @ transpose(c)
 
 
-def solve(folder, fock, force):
-    sizes, s, f, p = read_ao(folder / "response-ao.bin")
+def solve(folder, fock, force, reference=None):
+    sizes, s, f, p = reference if reference is not None else read_ao(folder / "response-ao.bin")
     e, c, occ = canonical(s, f, p)
     with np.load(folder / "casci.npz", allow_pickle=False) as archive:
         d = archive["rdm1"].reshape(len(f), *archive["h1"].shape[-2:])
@@ -192,19 +192,12 @@ def solve(folder, fock, force):
 
 
 def binary():
-    from .runtime import SUITE
+    from .response_io import select_engine
 
-    path = (
-        Path(os.environ.get("CP2K_RESPONSE_EXECUTABLE", SUITE / "libexec/cp2k-response/cp2k.psmp"))
-        .expanduser()
-        .absolute()
-    )
-    if not path.is_file() or not os.access(path, os.X_OK):
-        raise ValueError("Configure CP2K_RESPONSE_EXECUTABLE with the analytical response build")
-    return path
+    return select_engine("ao")[0]
 
 
-def response(folder, executable, env=None):
+def response(folder, executable, env=None, *, protocol=None):
     """Run analytic force contractions at a fixed nuclear geometry."""
     import tempfile
 
@@ -218,7 +211,13 @@ def response(folder, executable, env=None):
     if base == body:
         raise ValueError("Missing embedded socket section")
 
-    sizes, *_ = read_ao(folder / "response-ao.bin")
+    from .response_io import clean_environment, matrices, native_input, select_engine, write_density
+
+    if protocol is None:
+        protocol = select_engine("ao", executable)[1]
+    native = protocol == "native"
+    reference = matrices(folder) if native else read_ao(folder / "response-ao.bin")
+    sizes = reference[0]
 
     def probe(batch, w=None):
         m, ns, n, _ = batch.shape
@@ -231,26 +230,40 @@ def response(folder, executable, env=None):
             )
         with tempfile.TemporaryDirectory(dir=folder, prefix=".response-") as work:
             dest = Path(work)
+            probe_env = clean_environment(env or os.environ)
+            if native:
+                text = native_input(text, "FOCK" if w is None else "FORCE")
+                write_density(dest, batch, w)
+            else:
+                with (dest / "response-input.bin").open("xb") as f:
+                    np.array([n, ns, m], dtype="i4").tofile(f)
+                    np.asarray(batch, "f8").tofile(f)
+                    if w is not None:
+                        np.asarray(w, "f8").tofile(f)
+                probe_env["CP2K_AO_RESPONSE"] = "KERNEL" if w is None else "FORCE"
             (dest / "probe.inp").write_text(text)
-            with (dest / "response-input.bin").open("xb") as f:
-                np.array([n, ns, m], dtype="i4").tofile(f)
-                np.asarray(batch, "f8").tofile(f)
-                if w is not None:
-                    np.asarray(w, "f8").tofile(f)
-            mode = "KERNEL" if w is None else "FORCE"
             with (dest / "probe.log").open("w") as log:
                 run = subprocess.run(
                     [str(executable), "-i", "probe.inp"],
                     cwd=dest,
-                    env={**(env or os.environ), "CP2K_AO_RESPONSE": mode},
+                    env=probe_env,
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     check=False,
                 )
-            if run.returncode or not (dest / "response-output.bin").is_file():
+            if (
+                run.returncode
+                or not (
+                    dest / ("response-matrices.dat" if native else "response-output.bin")
+                ).is_file()
+            ):
                 (folder / "response-failure.log").write_bytes((dest / "probe.log").read_bytes())
                 raise RuntimeError("CP2K response build required. See response-failure.log")
-            if w is None:
+            if native:
+                output = matrices(dest, batch.shape)
+                if w is None:
+                    return output
+            elif w is None:
                 return np.fromfile(dest / "response-output.bin", "f8").reshape(batch.shape)
             grad = np.array(
                 [
@@ -263,4 +276,4 @@ def response(folder, executable, env=None):
                 raise ValueError("Missing or incomplete AO response forces")
             return grad
 
-    return solve(folder, probe, lambda p, w: probe(p[None], w))
+    return solve(folder, probe, lambda p, w: probe(p[None], w), reference)

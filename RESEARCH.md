@@ -1,4 +1,4 @@
-# Scientific workflows in 1.5
+# Scientific workflows in 1.6
 
 In the desktop workbench choose **Scientific workflows**, then a protocol.
 Structure forms start from the current structure. Wavefunction forms use a
@@ -78,33 +78,49 @@ stores restartable integration steps in steps.sqlite. For example,
 
 ## Optional CP2K response build
 
-The analytical socket and projected DFET gradients and the export of signed
-BSE amplitudes use a separate CP2K build. Reading existing archives,
-ordinary energies, finite differences and the other workflows do not need
-this extension. The [release](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.5.0)
-contains the CP2K source patch separately under GPL-2.0-or-later.
-The Python wheel does not contain CP2K source or binaries.
+Run `vibe-cp2k --capabilities` before choosing a workflow. Each available entry in
+`response` identifies its executable and protocol. The shared Sketcher and Viewer
+editor shows the local choices. Workflows reports them in the Excitons and coupled
+dynamics forms. A missing entry means this combination cannot run locally.
 
-Start in a clean CP2K source tree at commit
-`c9a0c4545c851bbd615c90b0c797340a67e0b904`, including the matching
-submodules. Verify the patch against SHA256SUMS. Apply it in the source
-tree, then configure a new build with your usual CP2K CMake options.
-Use the same data files and numerical libraries as for the reference run.
+| Entry | CP2K interface | What the plugin does |
+|---|---|---|
+| `bse` | [PRINT_SIGNED_VECTORS](https://github.com/cp2k/cp2k/pull/7561) in `BSE` | Checks all spin channels, X and Y counts and normalization. Writes `exciton.npz` from complete records. |
+| `ao` | [DFT / AO_RESPONSE](https://github.com/cp2k/cp2k/pull/7562) | Requests EXPORT, FOCK and FORCE. Contracts the FULL_GPW grid and solves the HF orbital response for the active-space solver. |
+| `dfet` | [AO_RESPONSE / FIELD_FILE_NAME](https://github.com/cp2k/cp2k/pull/7563) | Uses the AO interface and linearized XC response for the optimized fixed Fourier field. |
+
+These interfaces are **draft CP2K contributions**. Installing the plugin does not add
+keywords to CP2K. Build CP2K with the required changes and set, for example,
 
 ```sh
-git apply --check /path/to/cp2k-response-c9a0c45.patch
-git apply /path/to/cp2k-response-c9a0c45.patch
-cmake -S . -B response-build -DCMAKE_BUILD_TYPE=Release
-cmake --build response-build --target cp2k-bin --parallel 4
-export CP2K_RESPONSE_EXECUTABLE="$PWD/response-build/bin/cp2k.psmp"
+export CP2K_RESPONSE_EXECUTABLE=/path/to/response-build/bin/cp2k.psmp
+vibe-cp2k --capabilities
+vibe-cp2k --experiment examples/signed-excitons.json -o h2-excitons
 ```
 
-The Python driver selects this executable only when requested. Each response
-probe runs in a separate directory. Keep the unformatted AO records local to
-that build. For a standalone full-diagonalization BSE run, set
-`CP2K_BSE_VECTORS=1` for that process to print signed `BSE_VECTOR|` records
-alongside the regular summary. The extra output scales with the product of
-the number of printed states, occupied states and virtual states.
+Without an override the plugin checks the main executable and the optional response
+companion. The explicit variable selects one executable for all response requests.
+The XML catalogue is refreshed when the selected program or a nearby CP2K library
+changes. The editor adds only the new response entries to the primary catalogue.
+For BSE choose G0W0, a spin channel and **Signed BSE vectors**. Full diagonalization
+is required. The signed output includes terms below `EPS_X` and can be large.
+The analytical socket entry needs manual active orbitals, one rank and a compatible
+variational solver. The original job input is retained beside `response-export.inp`.
+The grid is converted in blocks for memory-mapped contraction. Allow disk space
+for the formatted and binary grids. All probes use separate temporary directories.
+
+### Compatibility with 1.5
+
+The separate [GPL-2.0-or-later source patch](https://github.com/DCM-Uni-Paderborn/vibe-cp2k/releases/tag/v1.5.0)
+targets CP2K `c9a0c4545c851bbd615c90b0c797340a67e0b904`. It uses unformatted
+binary records and environment switches. Keep those files local to that build.
+The plugin detects the old switches in the executable or associated library when
+the new XML entries are absent. If a wrapper hides the patched binary, set
+`CP2K_RESPONSE_PROTOCOL=legacy` with `CP2K_RESPONSE_EXECUTABLE` pointing to that
+wrapper. Use `native` to require the XML interface or `auto` for detection.
+Use either the native changes or the old patch in a given CP2K build.
+Ordinary energies, central differences and existing archives remain usable on
+standard CP2K. The wheel contains no CP2K source or binaries.
 
 ## Active spaces
 
